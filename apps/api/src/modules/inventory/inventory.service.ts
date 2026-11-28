@@ -34,7 +34,7 @@ import { createInventoryMutationAudit, type WorkspaceAdminAuthorizer } from "./i
 import { CompanyError } from "../company/company.errors"
 import { createAlgeriaTimestamp } from "../company/company-time"
 import { accumulateReportMoney, ageInDays, REPORT_MONEY_OVERFLOW_MESSAGE, resolveReportWindow, roundMoney } from "../company/report.helpers"
-import type { MutationAuditContext } from "../company/company.types"
+import type { InventoryPayableCreateInput, MutationAuditContext } from "../company/company.types"
 import type {
   InventoryAssetUnitCreateData,
   InventoryConsumableBalanceRecord,
@@ -46,6 +46,7 @@ import { InventoryAttachmentStorage } from "./inventory.storage"
 import type { AssetChargeService } from "./asset-charge.service"
 
 type DebtService = {
+  createInventoryPayable(input: InventoryPayableCreateInput, auditContext?: MutationAuditContext): { success: true; item: { id: string } }
   createDebtAccount(input: DebtAccountCreateInput, auditContext?: MutationAuditContext): { success: true; item: { id: string } }
   createDebtEntry(input: DebtEntryCreateInput, auditContext?: MutationAuditContext): { success: true; item: { id: string } }
 }
@@ -544,27 +545,17 @@ export class InventoryService {
             throw new InventoryError("BUSINESS_RULE", "خدمة الديون غير متاحة الآن.")
           }
 
-          const debtResult = this.debtService.createDebtAccount({
-            partyType: "EXTERNAL_COUNTERPARTY",
+          const debtResult = this.debtService.createInventoryPayable({
             externalCounterpartyId: input.externalCounterpartyId,
-            direction: "PAYABLE",
-            openingBalanceDzd: grossTotalDzd,
-            openingEntryDate: resolvedInvoiceDate,
+            grossAmount: grossMoney,
+            paidAmount: paidMoney,
+            entryDate: resolvedInvoiceDate,
             openingEntryNote: `إجمالي فاتورة شراء ${resolvedInvoiceNumber}`,
+            paymentEntryNote: `دفعة عند تسجيل الفاتورة ${resolvedInvoiceNumber}`,
             note: normalizeText(input.note),
           }, audit)
 
           debtAccountId = debtResult.item.id
-
-          if (paidAmountDzd > 0) {
-            this.debtService.createDebtEntry({
-              debtAccountId,
-              entryType: "PAYMENT",
-              signedAmountDzd: -paidAmountDzd,
-              entryDate: resolvedInvoiceDate,
-              note: `دفعة عند تسجيل الفاتورة ${resolvedInvoiceNumber}`,
-            }, audit)
-          }
         } catch (error) {
           if (error instanceof CompanyError) {
             throw new InventoryError(error.appError.code, error.appError.message, error.appError.fieldErrors)

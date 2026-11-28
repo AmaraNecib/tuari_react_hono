@@ -12,6 +12,7 @@ import type {
   EmployeeStateHistory,
   EmployeeWarehouseAssignment,
   ExternalCounterparty,
+  Money,
   Project,
   ProjectManagerOwnershipHistory,
   Role,
@@ -272,6 +273,17 @@ export type ExternalCounterpartyCreateData = {
 
 export type ExternalCounterpartyListFilters = {
   fullName?: string;
+};
+
+/** Internal purchase creation seam. Amounts have already passed invoice validation. */
+export type InventoryPayableCreateInput = {
+  externalCounterpartyId: string;
+  grossAmount: Money;
+  paidAmount: Money;
+  entryDate: string;
+  openingEntryNote: string;
+  paymentEntryNote: string;
+  note?: string | null;
 };
 
 export type DebtAccountCreateData = {
