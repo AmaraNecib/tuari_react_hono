@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 
-import { MAX_MONEY_DZD, UnitPrice } from "@tuari/contracts";
+import { MAX_MONEY_DZD, Money, UnitPrice } from "@tuari/contracts";
 
 import { ensureDatabaseSchema } from "../../infrastructure/database/schema";
 import { BetterSqlite3Executor } from "../../infrastructure/database/sqlite-executor";
@@ -23,13 +23,15 @@ async function createEnv() {
   db.pragma("journal_mode = MEMORY");
   db.pragma("foreign_keys = ON");
   await ensureDatabaseSchema(new BetterSqlite3Executor(db));
-  const company = new CompanyService(new SqliteCompanyRepository(db));
+  const companyRepo = new SqliteCompanyRepository(db);
+  const company = new CompanyService(companyRepo);
   const inventoryRepo = createInventoryRepository(db);
   const attachDir = mkdtempSync(join(tmpdir(), "debt-sign-"));
   const service = new InventoryService(inventoryRepo, new InventoryAttachmentStorage(attachDir), company);
   return {
     db,
     company,
+    companyRepo,
     inventoryRepo,
     service,
     teardown: () => {
@@ -62,6 +64,204 @@ describe("Inventory debt signs (D4/D8)", () => {
   }
 
   describe("D4 — a purchase debt keeps currentBalance === remainingDebtDzd", () => {
+    it.each([
+      { gross: 1000, percent: 40, paid: 400, remaining: 600 },
+      { gross: 0.05, percent: 50, paid: 0.03, remaining: 0.02 },
+      { gross: 100.01, percent: 33.33, paid: 33.33, remaining: 66.68 },
+      { gross: 10, percent: 0, paid: 0, remaining: 10 },
+      { gross: 10, percent: 100, paid: 10, remaining: 0 },
+    ])("keeps percentage purchase money and payable debt exact for $gross at $percent percent", ({ gross, percent, paid, remaining }) => {
+      const { supplier, warehouse, item } = setupPurchaseBase();
+      const created = env.service.createInvoiceGroup({
+        supplierName: "مورد",
+        warehouseId: warehouse.id,
+        externalCounterpartyId: supplier.id,
+        createDebt: true,
+        paymentInputType: "PERCENT",
+        paidPercent: percent,
+        entries: [{ kind: "CONSUMABLE", itemDefinitionId: item.id, warehouseId: warehouse.id, quantity: 1, unitPriceDzd: gross, totalPriceDzd: gross }],
+      }, AUDIT).item.group;
+
+      expect(created).toMatchObject({ grossTotalDzd: gross, paidAmountDzd: paid, remainingDebtDzd: remaining });
+      expect(env.inventoryRepo.getInvoiceGroupById(created.id)).toMatchObject({ paidAmountDzd: paid, remainingDebtDzd: remaining });
+      expect(env.company.getDebtAccount(created.debtAccountId!).item).toMatchObject({ direction: "PAYABLE", currentBalance: remaining, status: remaining === 0 ? "SETTLED" : "OPEN" });
+      const fresh = new CompanyService(new SqliteCompanyRepository(env.db));
+      expect(fresh.getDebtAccount(created.debtAccountId!).item).toMatchObject({ currentBalance: remaining, status: remaining === 0 ? "SETTLED" : "OPEN" });
+      const entries = fresh.listDebtEntries({ debtAccountId: created.debtAccountId! }).items;
+      const rawAudit = env.db.prepare('SELECT actor_user_id, actor_label, transaction_id FROM debt_entry WHERE debt_account_id = ?').all(created.debtAccountId);
+      expect(rawAudit).toHaveLength(paid > 0 ? 2 : 1);
+      for (const row of rawAudit) expect(row).toEqual({ actor_user_id: AUDIT.actorUserId, actor_label: AUDIT.actorLabel, transaction_id: AUDIT.transactionId });
+      expect(entries).toHaveLength(paid > 0 ? 2 : 1);
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ entryType: "OPENING", signedAmountDzd: gross, balanceAfterDzd: gross, reasonCategory: "INVOICE_DRIVEN", actorLabel: AUDIT.actorLabel }),
+        ...(paid > 0 ? [expect.objectContaining({ entryType: "PAYMENT", signedAmountDzd: -paid, balanceAfterDzd: remaining, reasonCategory: "INVOICE_DRIVEN", actorLabel: AUDIT.actorLabel })] : []),
+      ]));
+    });
+
+    it.each([
+      { prior: 0.01, afterGross: 0.06, expected: 0.03 },
+      { prior: 0, afterGross: 0.05, expected: 0.02 },
+      { prior: -0.02, afterGross: 0.03, expected: 0 },
+    ])("adds the canonical invoice remainder to reused payable balance $prior", ({ prior, afterGross, expected }) => {
+      const { supplier, warehouse, item } = setupPurchaseBase();
+      const account = env.company.createDebtAccount({ partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: supplier.id, direction: "PAYABLE", openingBalanceDzd: Math.abs(prior) }, AUDIT).item;
+      if (prior < 0) {
+        env.company.createDebtEntry({ debtAccountId: account.id, entryType: "PAYMENT", signedAmountDzd: 2 * prior }, AUDIT);
+      }
+      expect(env.company.getDebtAccount(account.id).item.currentBalance).toBe(prior);
+      const before = env.company.listDebtEntries({ debtAccountId: account.id }).items.map(entry => entry.id);
+      const created = env.service.createInvoiceGroup({
+        warehouseId: warehouse.id, externalCounterpartyId: supplier.id, createDebt: true,
+        paymentInputType: "PERCENT", paidPercent: 50,
+        entries: [{ kind: "CONSUMABLE", itemDefinitionId: item.id, warehouseId: warehouse.id, quantity: 1, unitPriceDzd: 0.05, totalPriceDzd: 0.05 }],
+      }, AUDIT).item.group;
+      expect(created).toMatchObject({ debtAccountId: account.id, paidAmountDzd: 0.03, remainingDebtDzd: 0.02 });
+      expect(env.inventoryRepo.getInvoiceGroupById(created.id)).toMatchObject({ paidAmountDzd: 0.03, remainingDebtDzd: 0.02 });
+      expect(env.company.getDebtAccount(account.id).item.currentBalance).toBe(expected);
+      const fresh = new CompanyService(new SqliteCompanyRepository(env.db));
+      expect(fresh.getDebtAccount(account.id).item).toMatchObject({ currentBalance: expected, status: expected === 0 ? "SETTLED" : "OPEN" });
+      const added = fresh.listDebtEntries({ debtAccountId: account.id }).items.filter(entry => !before.includes(entry.id));
+      expect(added).toHaveLength(2);
+      expect(added).toEqual(expect.arrayContaining([
+        expect.objectContaining({ entryType: "ADJUSTMENT", signedAmountDzd: 0.05, balanceAfterDzd: afterGross }),
+        expect.objectContaining({ entryType: "PAYMENT", signedAmountDzd: -0.03, balanceAfterDzd: expected }),
+      ]));
+    });
+
+    it.each([0.020000000000000004, 1000000000000000])("refuses a lossy prior or resulting balance without rewriting historical %s", (prior) => {
+      const { supplier, warehouse, item } = setupPurchaseBase();
+      const account = env.company.createDebtAccount({ partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: supplier.id, direction: "PAYABLE", openingBalanceDzd: 0 }, AUDIT).item;
+      env.db.prepare('UPDATE debt_account SET current_balance = ? WHERE id = ?').run(prior, account.id);
+      const beforeAccount = env.db.prepare('SELECT * FROM debt_account WHERE id = ?').get(account.id);
+      const beforeEntries = env.db.prepare('SELECT * FROM debt_entry').all();
+      expect(() => env.service.createInvoiceGroup({
+        warehouseId: warehouse.id, externalCounterpartyId: supplier.id, createDebt: true,
+        paymentInputType: "PERCENT", paidPercent: 50,
+        entries: [{ kind: "CONSUMABLE", itemDefinitionId: item.id, warehouseId: warehouse.id, quantity: 1, unitPriceDzd: 0.05, totalPriceDzd: 0.05 }],
+      }, AUDIT)).toThrow(expect.objectContaining({ appError: expect.objectContaining({ code: "BUSINESS_RULE" }) }));
+      expect(env.db.prepare('SELECT * FROM debt_account WHERE id = ?').get(account.id)).toEqual(beforeAccount);
+      expect(env.db.prepare('SELECT * FROM debt_entry').all()).toEqual(beforeEntries);
+      expect(env.db.prepare('SELECT count(*) AS count FROM inventory_invoice_group').get()).toEqual({ count: 0 });
+    });
+
+    it.each([
+      { gross: "0", paid: "0" },
+      { gross: "-0.05", paid: "0" },
+      { gross: "0.05", paid: "-0.01" },
+      { gross: "0.05", paid: "0.06" },
+    ])("rejects invalid internal payable amounts $gross / $paid before writing", ({ gross, paid }) => {
+      const { supplier } = setupPurchaseBase();
+      expect(() => env.company.createInventoryPayable({
+        externalCounterpartyId: supplier.id, grossAmount: Money.parse(gross), paidAmount: Money.parse(paid),
+        entryDate: new Date().toISOString(), openingEntryNote: "gross", paymentEntryNote: "payment",
+      }, AUDIT)).toThrow(expect.objectContaining({ appError: expect.objectContaining({ code: "VALIDATION" }) }));
+      expect(env.db.prepare('SELECT count(*) AS count FROM debt_account').get()).toEqual({ count: 0 });
+      expect(env.db.prepare('SELECT count(*) AS count FROM debt_entry').get()).toEqual({ count: 0 });
+    });
+
+    it.each([
+      { reused: false, failure: "OPENING" },
+      { reused: false, failure: "PAYMENT" },
+      { reused: true, failure: "ADJUSTMENT" },
+      { reused: true, failure: "PAYMENT" },
+      { reused: true, failure: "UPDATE" },
+    ])("rolls back internal payable creation after $failure insert/update, reused=$reused", ({ reused, failure }) => {
+      const { supplier } = setupPurchaseBase();
+      if (reused) {
+        env.company.createDebtAccount({ partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: supplier.id, direction: "PAYABLE", openingBalanceDzd: 0.01 }, AUDIT);
+      }
+      const snapshot = () => ({
+        accounts: env.db.prepare('SELECT * FROM debt_account ORDER BY id').all(),
+        entries: env.db.prepare('SELECT * FROM debt_entry ORDER BY id').all(),
+      });
+      const before = snapshot();
+      const insert = env.companyRepo.createDebtEntry.bind(env.companyRepo);
+      const update = env.companyRepo.updateDebtAccount.bind(env.companyRepo);
+      let failedAfterWrite = false;
+      const insertion = vi.spyOn(env.companyRepo, "createDebtEntry").mockImplementation((data, audit) => {
+        const result = insert(data, audit);
+        if (data.entryType === failure) {
+          failedAfterWrite = true;
+          expect(env.companyRepo.getDebtEntryById(result.id)).not.toBeNull();
+          throw new Error("injected failure after payable write");
+        }
+        return result;
+      });
+      const updating = vi.spyOn(env.companyRepo, "updateDebtAccount").mockImplementation((data, audit) => {
+        const result = update(data, audit);
+        if (failure === "UPDATE") {
+          failedAfterWrite = true;
+          expect(result?.currentBalance).toBe(0.03);
+          throw new Error("injected failure after payable write");
+        }
+        return result;
+      });
+      try {
+        expect(() => env.company.createInventoryPayable({
+          externalCounterpartyId: supplier.id, grossAmount: Money.parse("0.05"), paidAmount: Money.parse("0.03"),
+          entryDate: new Date().toISOString(), openingEntryNote: "gross", paymentEntryNote: "payment",
+        }, AUDIT)).toThrow("injected failure after payable write");
+        expect(failedAfterWrite).toBe(true);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        insertion.mockRestore();
+        updating.mockRestore();
+      }
+    });
+
+    it.each([false, true])("rolls payable audit and balances back when the enclosing invoice fails, reused=%s", (reused) => {
+      const { supplier, warehouse, item } = setupPurchaseBase();
+      if (reused) {
+        env.company.createDebtAccount({ partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: supplier.id, direction: "PAYABLE", openingBalanceDzd: 0.01 }, AUDIT);
+      }
+      const beforeAccounts = env.db.prepare('SELECT * FROM debt_account ORDER BY id').all();
+      const beforeEntries = env.db.prepare('SELECT * FROM debt_entry ORDER BY id').all();
+      const insert = env.inventoryRepo.createInvoiceGroup.bind(env.inventoryRepo);
+      let failedAfterInsert = false;
+      const insertion = vi.spyOn(env.inventoryRepo, "createInvoiceGroup").mockImplementation((data) => {
+        const invoice = insert(data);
+        expect(env.companyRepo.getDebtAccountById(data.debtAccountId!)?.currentBalance).toBe(reused ? 0.03 : 0.02);
+        expect(env.inventoryRepo.getInvoiceGroupById(invoice.id)).not.toBeNull();
+        failedAfterInsert = true;
+        throw new Error("injected failure after invoice insert");
+      });
+      try {
+        expect(() => env.service.createInvoiceGroup({
+          warehouseId: warehouse.id, externalCounterpartyId: supplier.id, createDebt: true,
+          paymentInputType: "PERCENT", paidPercent: 50,
+          entries: [{ kind: "CONSUMABLE", itemDefinitionId: item.id, warehouseId: warehouse.id, quantity: 1, unitPriceDzd: 0.05, totalPriceDzd: 0.05 }],
+        }, AUDIT)).toThrow("injected failure after invoice insert");
+        expect(failedAfterInsert).toBe(true);
+        expect(env.db.prepare('SELECT * FROM debt_account ORDER BY id').all()).toEqual(beforeAccounts);
+        expect(env.db.prepare('SELECT * FROM debt_entry ORDER BY id').all()).toEqual(beforeEntries);
+        expect(env.db.prepare('SELECT count(*) AS count FROM inventory_invoice_group').get()).toEqual({ count: 0 });
+      } finally {
+        insertion.mockRestore();
+      }
+    });
+
+    it("preserves audit attribution and rejects backdated reuse without changing prior rows", () => {
+      const { supplier, warehouse, item } = setupPurchaseBase();
+      const account = env.company.createDebtAccount({ partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: supplier.id, direction: "PAYABLE", openingBalanceDzd: 0.01, openingEntryDate: "2026-01-02T12:00:00Z" }, AUDIT).item;
+      const before = env.db.prepare('SELECT * FROM debt_entry ORDER BY id').all();
+      const request = {
+        warehouseId: warehouse.id, externalCounterpartyId: supplier.id, createDebt: true as const,
+        paymentInputType: "PERCENT" as const, paidPercent: 50,
+        entries: [{ kind: "CONSUMABLE" as const, itemDefinitionId: item.id, warehouseId: warehouse.id, quantity: 1, unitPriceDzd: 0.05, totalPriceDzd: 0.05 }],
+      };
+      expect(() => env.service.createInvoiceGroup({ ...request, invoiceDate: "2026-01-01T12:00:00Z" }, AUDIT)).toThrow();
+      expect(env.db.prepare('SELECT * FROM debt_entry ORDER BY id').all()).toEqual(before);
+      expect(env.company.getDebtAccount(account.id).item.currentBalance).toBe(0.01);
+      const audit = { actorUserId: "purchase-author", actorLabel: "purchase", transactionId: "purchase-transaction" };
+      env.service.createInvoiceGroup({ ...request, invoiceNumber: "AUDIT-PURCHASE", invoiceDate: "2026-01-03T12:00:00Z" }, audit);
+      const added = env.db.prepare('SELECT entry_type, signed_amount, balance_after, actor_user_id, actor_label, transaction_id, note, entry_date FROM debt_entry WHERE transaction_id = ? ORDER BY entry_type').all(audit.transactionId);
+      expect(added).toEqual([
+        expect.objectContaining({ entry_type: "ADJUSTMENT", entry_date: "2026-01-03T12:00:00Z", signed_amount: 0.05, balance_after: 0.06, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "إجمالي فاتورة شراء AUDIT-PURCHASE" }),
+        expect.objectContaining({ entry_type: "PAYMENT", entry_date: "2026-01-03T12:00:00Z", signed_amount: -0.03, balance_after: 0.03, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "دفعة عند تسجيل الفاتورة AUDIT-PURCHASE" }),
+      ]);
+      expect(env.db.prepare('SELECT * FROM debt_entry WHERE transaction_id = ? ORDER BY id').all(AUDIT.transactionId)).toEqual(before);
+    });
+
     it("signs OPENING +gross and PAYMENT -paid, so 1000 gross / 400 paid / 600 later reaches zero", () => {
       const { supplier, warehouse, item } = setupPurchaseBase();
 
