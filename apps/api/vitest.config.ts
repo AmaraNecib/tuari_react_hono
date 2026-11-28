@@ -51,6 +51,7 @@ export default defineConfig({
         "src/modules/session/**/*.ts",
         "src/modules/update/**/*.ts",
         "src/modules/version.ts",
+        "src/modules/attachments/**/*.ts",
       ],
       exclude: [
         "**/*.test.ts",
