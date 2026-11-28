@@ -47,6 +47,10 @@ export default defineConfig({
         "src/modules/rbac/**/*.ts",
         "src/modules/backup/**/*.ts",
         "src/modules/company/**/*.ts",
+        "src/modules/shared/**/*.ts",
+        "src/modules/session/**/*.ts",
+        "src/modules/update/**/*.ts",
+        "src/modules/version.ts",
       ],
       exclude: [
         "**/*.test.ts",
