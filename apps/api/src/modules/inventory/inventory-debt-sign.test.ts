@@ -84,9 +84,9 @@ describe("Inventory debt signs (D4/D8)", () => {
 
       expect(created).toMatchObject({ grossTotalDzd: gross, paidAmountDzd: paid, remainingDebtDzd: remaining });
       expect(env.inventoryRepo.getInvoiceGroupById(created.id)).toMatchObject({ paidAmountDzd: paid, remainingDebtDzd: remaining });
-      expect(env.company.getDebtAccount(created.debtAccountId!).item).toMatchObject({ direction: "PAYABLE", currentBalance: remaining });
+      expect(env.company.getDebtAccount(created.debtAccountId!).item).toMatchObject({ direction: "PAYABLE", currentBalance: remaining, status: remaining === 0 ? "SETTLED" : "OPEN" });
       const fresh = new CompanyService(new SqliteCompanyRepository(env.db));
-      expect(fresh.getDebtAccount(created.debtAccountId!).item.currentBalance).toBe(remaining);
+      expect(fresh.getDebtAccount(created.debtAccountId!).item).toMatchObject({ currentBalance: remaining, status: remaining === 0 ? "SETTLED" : "OPEN" });
       const entries = fresh.listDebtEntries({ debtAccountId: created.debtAccountId! }).items;
       const rawAudit = env.db.prepare('SELECT actor_user_id, actor_label, transaction_id FROM debt_entry WHERE debt_account_id = ?').all(created.debtAccountId);
       expect(rawAudit).toHaveLength(paid > 0 ? 2 : 1);
@@ -256,8 +256,8 @@ describe("Inventory debt signs (D4/D8)", () => {
       env.service.createInvoiceGroup({ ...request, invoiceNumber: "AUDIT-PURCHASE", invoiceDate: "2026-01-03T12:00:00Z" }, audit);
       const added = env.db.prepare('SELECT entry_type, signed_amount, balance_after, actor_user_id, actor_label, transaction_id, note, entry_date FROM debt_entry WHERE transaction_id = ? ORDER BY entry_type').all(audit.transactionId);
       expect(added).toEqual([
-        expect.objectContaining({ entry_type: "ADJUSTMENT", signed_amount: 0.05, balance_after: 0.06, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "إجمالي فاتورة شراء AUDIT-PURCHASE" }),
-        expect.objectContaining({ entry_type: "PAYMENT", signed_amount: -0.03, balance_after: 0.03, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "دفعة عند تسجيل الفاتورة AUDIT-PURCHASE" }),
+        expect.objectContaining({ entry_type: "ADJUSTMENT", entry_date: "2026-01-03T12:00:00Z", signed_amount: 0.05, balance_after: 0.06, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "إجمالي فاتورة شراء AUDIT-PURCHASE" }),
+        expect.objectContaining({ entry_type: "PAYMENT", entry_date: "2026-01-03T12:00:00Z", signed_amount: -0.03, balance_after: 0.03, actor_user_id: audit.actorUserId, actor_label: audit.actorLabel, transaction_id: audit.transactionId, note: "دفعة عند تسجيل الفاتورة AUDIT-PURCHASE" }),
       ]);
       expect(env.db.prepare('SELECT * FROM debt_entry WHERE transaction_id = ? ORDER BY id').all(AUDIT.transactionId)).toEqual(before);
     });
