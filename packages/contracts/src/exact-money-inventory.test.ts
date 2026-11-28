@@ -88,6 +88,7 @@ describe("exact-money import inventory", () => {
       "apps/api/src/modules/company/adapters/sqlite-exact-finance.repository.ts",
       "apps/api/src/modules/company/adapters/sqlite-manual-settlement.repository.ts",
       "apps/api/src/modules/company/exact-finance.service.ts",
+      "apps/api/src/modules/company/finance.service.ts",
       "apps/api/src/modules/company/manual-settlement.service.ts",
       "apps/api/src/modules/company/workforce.service.ts",
       "apps/api/src/modules/expenses/adapters/sqlite-exact-expenses.repository.ts",

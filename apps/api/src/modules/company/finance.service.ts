@@ -30,6 +30,7 @@ import {
   getDebtAccountNetContribution,
   getLockedDirectionForCategory,
   getNetDebtBalance,
+  Money,
 } from "@tuari/contracts";
 
 import { CompanyError } from "./company.errors";
@@ -52,6 +53,7 @@ import {
   type DebtEntryListFilters,
   type DebtEntryRecord,
   type ExternalCounterpartyListFilters,
+  type InventoryPayableCreateInput,
   type MutationAuditContext,
 } from "./company.types";
 import { createAlgeriaTimestamp, normalizeAlgeriaTimestamp } from "./company-time";
@@ -231,6 +233,80 @@ export class FinanceService {
   listDebtEntries(filters: DebtEntryListFilters) {
     requireDebtAccount(this.repository, filters.debtAccountId);
     return { items: this.repository.listDebtEntries(filters) };
+  }
+
+  /** Posts one purchase's gross and initial payment without binary balance arithmetic. */
+  createInventoryPayable(input: InventoryPayableCreateInput, auditContext?: MutationAuditContext) {
+    const audit = this.mutation.createMutationAuditContext(auditContext);
+    const zero = Money.parse("0");
+    if (input.grossAmount.compare(zero) <= 0 || input.paidAmount.compare(zero) < 0 || input.paidAmount.compare(input.grossAmount) > 0) {
+      throw new CompanyError("VALIDATION", "مبالغ فاتورة الشراء غير صالحة.");
+    }
+    const entryDate = normalizeAlgeriaTimestamp(input.entryDate);
+
+    return this.mutation.withTransaction(() => {
+      requireExternalCounterparty(this.repository, input.externalCounterpartyId, "externalCounterpartyId");
+      const existing = this.repository.getDebtAccountByExternalCounterpartyIdAndDirection(input.externalCounterpartyId, "PAYABLE");
+      const latest = existing ? this.repository.getLatestDebtEntry(existing.id) : null;
+      assertDebtEntryDateNotBackdated(entryDate, latest?.entryDate, "entryDate");
+
+      // Refuse lossy legacy storage conversion rather than repair historical money.
+      let afterGross: number;
+      let afterPayment: number;
+      try {
+        const prior = Money.parse(String(existing?.currentBalance ?? 0));
+        const grossBalance = prior.add(input.grossAmount);
+        const finalBalance = prior.add(input.grossAmount.subtract(input.paidAmount));
+        afterGross = Number(grossBalance.toWire());
+        afterPayment = Number(finalBalance.toWire());
+        if (Money.parse(String(afterGross)).compare(grossBalance) !== 0 || Money.parse(String(afterPayment)).compare(finalBalance) !== 0) {
+          throw new RangeError("Payable balance loses precision in numeric storage");
+        }
+      } catch (error) {
+        if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+        throw new CompanyError("BUSINESS_RULE", "لا يمكن تمثيل رصيد حساب الدين بدقة دون تغيير المبالغ السابقة.");
+      }
+      const status = getDebtAccountStatus(afterPayment);
+      const account = existing ?? this.repository.createDebtAccount({
+        partyType: "EXTERNAL_COUNTERPARTY",
+        externalCounterpartyId: input.externalCounterpartyId,
+        direction: "PAYABLE",
+        currentBalance: afterPayment,
+        status,
+        settledAt: status === "SETTLED" ? entryDate : null,
+        note: normalizeText(input.note),
+      }, audit);
+
+      this.repository.createDebtEntry({
+        debtAccountId: account.id,
+        entryType: existing ? "ADJUSTMENT" : "OPENING",
+        signedAmountDzd: Number(input.grossAmount.toWire()),
+        entryDate,
+        note: normalizeText(input.openingEntryNote) ?? normalizeText(input.note),
+        balanceAfterDzd: afterGross,
+        reasonCategory: "INVOICE_DRIVEN",
+      }, audit);
+      if (input.paidAmount.compare(zero) > 0) {
+        this.repository.createDebtEntry({
+          debtAccountId: account.id,
+          entryType: "PAYMENT",
+          signedAmountDzd: Number(input.paidAmount.negate().toWire()),
+          entryDate,
+          note: normalizeText(input.paymentEntryNote),
+          balanceAfterDzd: afterPayment,
+          reasonCategory: "INVOICE_DRIVEN",
+        }, audit);
+      }
+      if (existing) {
+        this.repository.updateDebtAccount({
+          id: account.id,
+          currentBalance: afterPayment,
+          status,
+          settledAt: status === "SETTLED" ? entryDate : null,
+        }, audit);
+      }
+      return successResult("تم تسجيل دين فاتورة الشراء بنجاح.", requireDebtAccount(this.repository, account.id));
+    });
   }
 
   createDebtAccount(input: DebtAccountCreateInput, auditContext?: MutationAuditContext) {
