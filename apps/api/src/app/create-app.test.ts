@@ -162,10 +162,15 @@ describe("expense wildcard middleware with encoded line terminators", () => {
       permissions: ["expenses:read", "expenses:update"],
     });
     const app = createApp(dependencies as never, transportSecurity);
-    const encodings = ["%0A", "%0D", "%E2%80%A8", "%E2%80%A9"];
+    const encodings = [
+      ["%0A", "\n"],
+      ["%0D", "\r"],
+      ["%E2%80%A8", "\u2028"],
+      ["%E2%80%A9", "\u2029"],
+    ] as const;
     const origin = { origin: "http://localhost:3000" };
 
-    for (const encoded of encodings) {
+    for (const [encoded, decoded] of encodings) {
       const base = `http://localhost/api/expenses/${encoded}/attachments`;
       const upload = () => {
         const form = new FormData();
@@ -178,6 +183,13 @@ describe("expense wildcard middleware with encoded line terminators", () => {
         await app.request(`${base}/file-1`, { headers: origin }),
       ];
       expect(authorized.map(response => response.status)).toEqual([200, 200, 200]);
+      expect(dependencies.expenseAttachments.list).toHaveBeenCalledExactlyOnceWith(decoded);
+      expect(dependencies.expenseAttachments.add).toHaveBeenCalledExactlyOnceWith(decoded, [
+        expect.objectContaining({
+          name: "receipt.pdf", type: "application/pdf", size: 7, bytes: expect.any(Function),
+        }),
+      ]);
+      expect(dependencies.expenseAttachments.download).toHaveBeenCalledExactlyOnceWith(decoded, "file-1");
 
       dependencies.sessionService.getCurrentUser.mockResolvedValue(null);
       dependencies.expenseAttachments.list.mockClear();
