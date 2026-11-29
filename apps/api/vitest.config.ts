@@ -4,10 +4,9 @@ import { defineConfig } from "vitest/config";
  * Vitest configuration for the API.
  *
  * - Uses v8 coverage provider (faster, more accurate branch tracking)
- * - Excludes test files, types, and adapters from coverage requirements
- * - Global coverage thresholds are 99% for statements, functions and lines,
- *   and 98% for branches under the narrow owner decision recorded in the
- *   #629 design note; the original 99% decision remains recorded in #543.
+ * - Includes eligible TypeScript source across src, including files with no hits
+ * - Excludes tests, type-only files, declaration files, and adapter directories
+ * - Coverage is reported as an indicator; no percentage threshold gates tests.
  */
 export default defineConfig({
   test: {
@@ -27,36 +26,14 @@ export default defineConfig({
     },
     coverage: {
       provider: "v8",
-      reporter: ["text", "html"],
-      thresholds: {
-        // Owner policy: branches 98%; statements, functions and lines remain
-        // 99%. Only the branch floor changed; scope and other gates are intact.
-        statements: 99,
-        branches: 98,
-        functions: 99,
-        lines: 99,
-      },
-      include: [
-        "src/modules/workforce/**/*.ts",
-        "src/modules/invoice/**/*.ts",
-        "src/modules/auth/**/*.ts",
-        "src/modules/account/**/*.ts",
-        "src/modules/payment/**/*.ts",
-        "src/modules/expenses/**/*.ts",
-        "src/modules/project-cost/**/*.ts",
-        "src/modules/rbac/**/*.ts",
-        "src/modules/backup/**/*.ts",
-        "src/modules/company/**/*.ts",
-        "src/modules/shared/**/*.ts",
-        "src/modules/session/**/*.ts",
-        "src/modules/update/**/*.ts",
-        "src/modules/version.ts",
-        "src/modules/attachments/**/*.ts",
-      ],
+      reporter: ["text", "html", "json", "json-summary"],
+      reportsDirectory: process.env.API_COVERAGE_DIR ?? "./coverage",
+      include: ["src/**/*.ts"],
       exclude: [
         "**/*.test.ts",
         "**/*.types.ts",
-        "**/adapters/**/*.ts", // Adapters are exercised through module tests
+        "**/*.d.ts",
+        "**/adapters/**/*.ts",
       ],
     },
   },

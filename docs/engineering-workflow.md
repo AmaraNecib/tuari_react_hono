@@ -185,6 +185,34 @@ skip only after a successful, explicit selector decision. Missing, failed,
 cancelled or malformed results are not green. Current-head acceptance is
 required before merge, separately from local readiness and protection.
 
+### API coverage policy
+
+API coverage is a reported indicator, not a gate. The owner-approved aspiration
+is roughly 80–90%; it is not a minimum, maximum, per-file threshold or merge
+condition. The CI runner executes the unchanged `test:coverage` command and
+returns its exact nonzero status without invoking the report consumer. Test
+assertion, collection and configuration failures cannot be masked by a valid
+report. After a zero test status, missing or invalid reports fail `Test API` and
+therefore `CI acceptance`.
+
+Vitest includes `src/**/*.ts`. The denominator excludes `*.test.ts`,
+`*.types.ts`, declaration-only `*.d.ts`, and files under `adapters/`. These are
+the existing test, type and adapter exclusions made explicit. Test helpers,
+fixtures and other files under `src` remain included unless they match one of
+those patterns; their names or locations do not create new exclusions. Files
+with no executed statements remain in the denominator.
+
+The API run writes text, HTML, JSON and JSON-summary reports to a unique,
+new directory under the runner's temporary path. The report validator compares
+the JSON summary with per-file JSON coverage and checks report paths against
+the eligible source list. The focused Vitest integration verifies one-to-one
+membership before that comparison is treated as established, because TypeScript
+files erased to no runtime statements may not appear in V8 output. Missing or
+extra paths, malformed data or inconsistent counts fail the current validator;
+no entries are fabricated and no paths are excluded to hide a mismatch. CI
+appends a deterministic table to the job summary and uploads raw reports. No
+coverage percentage is compared with the aspiration.
+
 ## Review depth and independence
 
 The tier follows the named reachable failure, not line count or a path alone.
