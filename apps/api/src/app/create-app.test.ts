@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 
 import { AccountServiceError } from "../modules/account/account.service";
@@ -915,10 +918,11 @@ describe("createApp request-failure logging", () => {
     expect(capturedLogLines([errorSpy, warnSpy, logSpy])).toHaveLength(0);
   });
 
-  it("logs a string backup failure reason once through the RPC transport", async () => {
+  it("logs a string backup failure reason once through the RPC transport", async ({ onTestFinished }) => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const failureReason = "Failed to persist the backup folder: permission denied";
-    const privatePath = "/private-backup-request-input-sentinel";
+    const privatePath = mkdtempSync(join(tmpdir(), "private-backup-request-input-sentinel-"));
+    onTestFinished(() => rmSync(privatePath, { recursive: true, force: true }));
     const dependencies = {
       ...adminDependencies(),
       backupService: { setBackupsRoot: vi.fn() },
