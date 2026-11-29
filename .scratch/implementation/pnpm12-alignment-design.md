@@ -4,7 +4,7 @@
 
 Owner-requested package-manager alignment in `D:/worktrees/tuari_react_hono/t3-3200abd0-e59288a8997eabf5`, branch `t3/3200abd0`, based on `2e73cc79e820fcb9c78d06a698124b6459b5f9a0`. Verification mode: `focused-local / CI-final-pending`, following the repository workflow. The owner authorized pnpm alignment to `12.23.0`; this does not authorize changing Node, native ABI, CI selectors, gates, or build permissions.
 
-Changed scope is the root `packageManager` pin, workspace build-script approval policy, and regression coverage for those settings and existing workflow selectors. The lockfile stays untouched. `pnpm/action-setup@v4` continues to inherit the root pin. Node 22 and frozen installs stay as configured.
+Changed scope is the root `packageManager` pin, workspace build-script approval policy, and regression coverage for those settings and existing workflow selectors. The lockfile includes pnpm 12's generated leading package-manager resolution document; the application dependency document remains unchanged. `pnpm/action-setup@v4` continues to inherit the root pin. Node 22 and frozen installs stay as configured.
 
 ## Build approval meaning
 
@@ -18,10 +18,10 @@ These config and source assertions protect the intended policy and workflow shap
 
 ## Verification and review
 
-Focused regression: `node --test tests/workflow-policy.test.mjs`. It checks the exact version pin, exact approved package set, absence of the SQLCipher package from approvals, setup-action version inheritance, Node 22, and frozen installs. These are textual/configuration checks, not proof of native execution. Run `git diff --check` and inspect the final diff. Keep `pnpm-lock.yaml` unchanged.
+Focused regression: `node --test tests/workflow-policy.test.mjs`. It checks the exact version pin, exact approved package set, absence of the SQLCipher package from approvals, setup-action version inheritance, Node 22, and frozen installs. These are textual/configuration checks, not proof of native execution. Run `git diff --check` and inspect the final diff. Preserve the generated package-manager boot document without application dependency resolution changes.
 
 This touches dependency build-script approval, an elevated security risk. It requires the repository's three distinct initial review lenses: `debate`, `test-audit`, then `code-review`. The worker does not dispatch reviewers. No interface or seam moved, so architecture review is not applicable.
 
 ## Remaining verification
 
-Actual pnpm 12.23.0 version/config validation, frozen install, and Windows SQLCipher/native prebuild behavior remain unverified until the parent supplies the vetted binary and CI runs. Do not claim full migration validation before those checks pass.
+The parent ran installed pnpm 12.23.0 and confirmed the exact `allowBuilds` map. A frozen install with `--ignore-scripts` completed in 25.2 seconds after an earlier network timeout. This proves dependency installation with scripts disabled, not ordinary lifecycle behavior or native readiness. The generated boot document records the package manager itself; application dependency resolutions are unchanged. Node 22 ordinary install behavior and Windows SQLCipher/prebuild checks remain required. Unapproved packages reported by pnpm remain unapproved; do not add grants merely to make the install pass.
