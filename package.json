@@ -2,7 +2,7 @@
   "name": "tuari_react_hono",
   "private": true,
   "bin": { "tuari-viewer": "./scripts/tuari-viewer.mjs" },
-  "packageManager": "pnpm@10.8.1",
+  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "tuari-viewer": "node ./scripts/tuari-viewer.mjs",
     "check:telemetry-viewer": "node --test ./tests/telemetry-viewer.test.mjs ./tests/viewer-dashboard.test.mjs",
