@@ -51,12 +51,12 @@ function setup() {
 function movementDetail(id = group.id, name = "Owned material", quantity = 0.000003) {
   return exactInventoryDetailSchema.parse({ ...detail(), group: { ...group, id, invoiceNumber: id === group.id ? "PUR-7" : "PUR-B" }, entries: [{ id: `${id}-entry`, invoiceGroupId: id, itemDefinitionId: "material", warehouseId: "warehouse", projectId: null, itemType: "CONSUMABLE", itemName: name, unit: "m", quantity: 100, unitPriceDzd: "1.0000", priceSource: { mode: "unit-price", price: "1.0000", quantity: "100" }, note: null, createdAt: date, updatedAt: date, assets: [] }], movements: [{ id: `${id}-movement`, movementType: "PURCHASE", itemType: "CONSUMABLE", inventoryEntryId: `${id}-entry`, assetUnitId: null, quantity, fromWarehouseId: null, fromProjectId: null, toWarehouseId: "warehouse", toProjectId: null, note: "receipt note", occurredAt: date, createdAt: date }] })
 }
-it("keeps stock invoices unchanged and exposes a separate experiment entry only when its capability is passed", async () => {
+it("keeps stock invoices unchanged and exposes ordinary invoices only when their capability is available", async () => {
   setup()
   const view = mount("invoices", null, true)
   expect(await screen.findByRole("region", { name: "جدول فواتير المخزون" })).toBeTruthy()
   expect(screen.getByRole("heading", { name: "المخزون والمشتريات" })).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "فتح فواتير التسوية التجريبية" }))
+  fireEvent.click(screen.getByRole("button", { name: "فتح الفواتير العادية" }))
   expect(view.goToExperimentalInvoices).toHaveBeenCalledTimes(1)
   expect(mocks.generic).not.toHaveBeenCalled()
   view.unmount()
@@ -64,7 +64,7 @@ it("keeps stock invoices unchanged and exposes a separate experiment entry only 
   setup()
   mount("invoices")
   expect(await screen.findByRole("region", { name: "جدول فواتير المخزون" })).toBeTruthy()
-  expect(screen.queryByRole("button", { name: "فتح فواتير التسوية التجريبية" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "فتح الفواتير العادية" })).toBeNull()
   expect(mocks.generic).not.toHaveBeenCalled()
 })
 

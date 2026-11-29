@@ -53,7 +53,7 @@ export function buildHomeViewBreadcrumbItems({
                 ? [{ label: t("shellCopy.catalog"), to: workspaceRoutes.inventory() }]
                 : page === "invoices" || page === "invoice-create" || page === "invoice-details"
                   ? experimentalInvoiceIntent
-                    ? [{ label: t("exactCommerce.experimentalInvoices"), to: workspaceRoutes.experimentalInvoices() }]
+                    ? [{ label: t("exactCommerce.ordinaryInvoices"), to: workspaceRoutes.ordinaryInvoices() }]
                     : [{ label: t("shellCopy.invoices"), to: workspaceRoutes.invoices() }]
                   : page === "outbound-transfers" || page === "outbound-transfer-create"
                     ? [{ label: t("shellCopy.outbound"), to: workspaceRoutes.outboundTransfers() }]
@@ -93,7 +93,7 @@ export function buildHomeViewBreadcrumbItems({
                    : page === "inventory"
                      ? [{ label: t("shellCopy.catalog") }]
                      : page === "invoices"
-                       ? [{ label: t(experimentalInvoiceIntent ? "exactCommerce.experimentalInvoices" : "shellCopy.allInvoices") }]
+                       ? [{ label: t(experimentalInvoiceIntent ? "exactCommerce.ordinaryInvoices" : "shellCopy.allInvoices") }]
                        : page === "invoice-create"
                          ? [{ label: t("shellCopy.createInvoice") }]
                          : page === "invoice-details"

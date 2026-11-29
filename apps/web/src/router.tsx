@@ -142,6 +142,7 @@ const warehousesRoute = createWorkspaceRoute("/warehouses", "warehouses")
 const warehousesCreateRoute = createWorkspaceRoute("/warehouses/create", "warehouse-create")
 const inventoryRoute = createWorkspaceRoute("/inventory", "inventory")
 const invoicesRoute = createWorkspaceRoute("/invoices", "invoices")
+const ordinaryInvoicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/ordinary-invoices", component: ExperimentalInvoicesRouteComponent })
 const experimentalInvoicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/experimental/invoices", component: ExperimentalInvoicesRouteComponent })
 const invoiceCreateRoute = createWorkspaceRoute("/invoices/create", "invoice-create")
 const outboundTransfersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/outbound-transfers", validateSearch: (search: Record<string, unknown>) => ({ source: typeof search.source === "string" ? search.source : undefined, party: typeof search.party === "string" ? search.party : undefined }), component: () => { const { source, party } = outboundTransfersRoute.useSearch(); return renderHomeView(<HomeView page="outbound-transfers" outboundId={source} counterpartyId={party} />) } })
@@ -166,6 +167,11 @@ const invoiceDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/invoices/$invoiceId",
   component: InvoiceDetailsRouteComponent,
+})
+const ordinaryInvoiceDetailsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/ordinary-invoices/$invoiceId",
+  component: ExperimentalInvoiceDetailsRouteComponent,
 })
 const experimentalInvoiceDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -283,6 +289,7 @@ const routeTree = rootRoute.addChildren([
   warehousesCreateRoute,
   inventoryRoute,
   invoicesRoute,
+  ordinaryInvoicesRoute,
   experimentalInvoicesRoute,
   invoiceCreateRoute,
   outboundTransfersRoute,
@@ -293,6 +300,7 @@ const routeTree = rootRoute.addChildren([
   warehouseDetailsRoute,
   warehouseEditRoute,
   invoiceDetailsRoute,
+  ordinaryInvoiceDetailsRoute,
   experimentalInvoiceDetailsRoute,
   rolesRoute,
   settingsRoute,

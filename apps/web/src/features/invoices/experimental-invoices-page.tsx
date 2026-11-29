@@ -32,7 +32,7 @@ function invoiceLabel(invoice: Pick<ExperimentalExactInvoice, "id" | "invoiceNum
   return invoice.invoiceNumber || invoice.id
 }
 
-/** Read-only invoice settlement projection. The server capability gates every experimental RPC. */
+/** Read-only ordinary invoice projection. The server capability gates every invoice read. */
 export function ExperimentalInvoicesPage({ client, initialInvoiceId, onBackToList, onOpenInvoice }: Props) {
   const { t, i18n } = useTranslation()
   const workspace = useCompositeWorkspaceQuery()
