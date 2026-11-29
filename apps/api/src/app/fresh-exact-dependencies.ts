@@ -1,6 +1,6 @@
 import type { WorkspaceMetadata } from "@tuari/contracts";
 import type { AppDependencies, CreateAppDependenciesConfig } from "./dependencies";
-import { createExperimentalFinancialDependencies, createFinancialDependencies, type ExperimentalFinancialDependencies, type FinancialDependencies } from "./financial-dependencies";
+import { createExperimentalFinancialDependencies, createFinancialDependencies, createSupportedFinancialDependencies, type ExperimentalFinancialDependencies, type FinancialDependencies, type SupportedFinancialDependencies } from "./financial-dependencies";
 import { createAppConfig, type AppConfig } from "../config";
 import { createCompanyRepository } from "../config/database";
 import { createAuth } from "../infrastructure/auth/auth";
@@ -9,6 +9,7 @@ import { createFifoLock } from "../infrastructure/database/fifo-lock";
 import { createDrizzleFromSqlite } from "../infrastructure/database/drizzle";
 import { ensureFreshManualSettlementApplicationSchema } from "../infrastructure/database/fresh-manual-settlement-schema";
 import { ensureFreshExperimentalInvoiceSettlementSchema } from "../infrastructure/database/fresh-experimental-invoice-settlement-schema";
+import { ensureFreshSupportedInvoiceSettlementSchema } from "../infrastructure/database/fresh-supported-invoice-settlement-schema";
 import type { ExperimentalInvoiceSettlementParticipant } from "../modules/invoice/experimental-invoice-settlement-participant";
 import { ManualSettlementService } from "../modules/company/manual-settlement.service";
 import { SqliteManualSettlementRepository } from "../modules/company/adapters/sqlite-manual-settlement.repository";
@@ -71,7 +72,7 @@ export type FreshExactAppDependencies = Omit<AppDependencies,
   payroll: { service: FinancialDependencies["payroll"]; opening: FinancialDependencies["opening"]; getEmployeePayroll: FinancialDependencies["lifecycle"]["getEmployeePayroll"] };
 };
 
-type SelectedFinancialServices = FinancialDependencies | ExperimentalFinancialDependencies;
+type SelectedFinancialServices = FinancialDependencies | ExperimentalFinancialDependencies | SupportedFinancialDependencies;
 type SelectedAppDependencies<TMode extends string, TServices extends SelectedFinancialServices> = Omit<FreshExactAppDependencies, "mode" | "financial"> & {
   mode: TMode;
   financial: { services: TServices; getMetadata(): Promise<WorkspaceMetadata>; reports: ExactReportCapability; manualSettlement?: ManualSettlementCapability };
@@ -175,6 +176,7 @@ export function createFreshExactAppDependencies(
 }
 
 export type FreshExperimentalInvoiceSettlementAppDependencies = SelectedAppDependencies<"fresh-experimental-invoice-settlement", ExperimentalFinancialDependencies>;
+export type FreshSupportedInvoiceSettlementAppDependencies = SelectedAppDependencies<"fresh-supported-invoice-settlement", SupportedFinancialDependencies>;
 
 /** Explicit, disposable-only application root. It never selects the cash-only invoice adapter. */
 export function createExperimentalInvoiceSettlementAppDependencies(
@@ -185,6 +187,20 @@ export function createExperimentalInvoiceSettlementAppDependencies(
     mode: "fresh-experimental-invoice-settlement",
     ensureSchema: connection => ensureFreshExperimentalInvoiceSettlementSchema(connection),
     createFinancial: createExperimentalFinancialDependencies,
+    invoiceParticipant: financial => financial.invoiceParticipant,
+    manualSettlementEnabled: () => true,
+  });
+}
+
+/** Explicit supported new-workspace root; it does not change normal startup selection. */
+export function createSupportedInvoiceSettlementAppDependencies(
+  config: CreateAppDependenciesConfig = {},
+  appConfig: AppConfig = createAppConfig(),
+): Promise<FreshSupportedInvoiceSettlementAppDependencies> {
+  return createSelectedAppDependencies(config, appConfig, {
+    mode: "fresh-supported-invoice-settlement",
+    ensureSchema: connection => ensureFreshSupportedInvoiceSettlementSchema(connection),
+    createFinancial: createSupportedFinancialDependencies,
     invoiceParticipant: financial => financial.invoiceParticipant,
     manualSettlementEnabled: () => true,
   });

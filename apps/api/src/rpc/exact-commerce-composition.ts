@@ -5,7 +5,7 @@ import { ExactFinanceService } from "../modules/company/exact-finance.service";
 import { SqliteExactFinanceRepository } from "../modules/company/adapters/sqlite-exact-finance.repository";
 import { ExactInvoiceService } from "../modules/invoice/invoice-exact.service";
 import { ExperimentalExactInvoiceService } from "../modules/invoice/experimental-invoice.service";
-import { SqliteExactInvoiceRepository, SqliteExperimentalInvoiceRepository } from "../modules/invoice/adapters/sqlite-exact-invoice.repository";
+import { SqliteExactInvoiceRepository, SqliteExperimentalInvoiceRepository, SqliteSupportedInvoiceRepository } from "../modules/invoice/adapters/sqlite-exact-invoice.repository";
 import { ExperimentalInvoiceSettlementParticipant } from "../modules/invoice/experimental-invoice-settlement-participant";
 import { ExactInventoryService } from "../modules/inventory/inventory-exact.service";
 import { SqliteExactInventoryRepository } from "../modules/inventory/adapters/sqlite-exact-inventory.repository";
@@ -31,6 +31,15 @@ export function createExactCommerceServices(db: BetterSqliteDatabase, lock: Fifo
 export function createExperimentalExactCommerceServices(db: BetterSqliteDatabase, lock: FifoLock, dependencies: { id(): string; now(): string }) {
   const base = createExactCommerceBase(db, lock, dependencies);
   const invoiceRepository = new SqliteExperimentalInvoiceRepository(db, lock);
+  const experimentalInvoices = new ExperimentalExactInvoiceService(invoiceRepository, base.finance, dependencies);
+  const invoiceParticipant = new ExperimentalInvoiceSettlementParticipant(invoiceRepository, base.finance, base.financeRepository, dependencies);
+  return { ...base, invoiceRepository, experimentalInvoices, invoiceParticipant };
+}
+
+/** Supported settled profile uses the same typed behavior with its own marker-bound adapter. */
+export function createSupportedExactCommerceServices(db: BetterSqliteDatabase, lock: FifoLock, dependencies: { id(): string; now(): string }) {
+  const base = createExactCommerceBase(db, lock, dependencies);
+  const invoiceRepository = new SqliteSupportedInvoiceRepository(db, lock);
   const experimentalInvoices = new ExperimentalExactInvoiceService(invoiceRepository, base.finance, dependencies);
   const invoiceParticipant = new ExperimentalInvoiceSettlementParticipant(invoiceRepository, base.finance, base.financeRepository, dependencies);
   return { ...base, invoiceRepository, experimentalInvoices, invoiceParticipant };

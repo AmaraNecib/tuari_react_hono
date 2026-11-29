@@ -10,12 +10,16 @@ const paymentFields = { id: "id", counterpartyType: "counterparty_type", counter
 const allocationFields = { id: "id", paymentId: "payment_id", invoiceId: "invoice_id", debtEntryId: "debt_entry_id", status: "status", createdAt: "created_at" } as const;
 const projection = (fields: Record<string, string>) => Object.entries(fields).map(([key, column]) => `"${column}" AS "${key}"`).join(",");
 
-/** Never selected by the active numeric dependency composition. */
+/** Shared exact invoice persistence logic selected only by profile-specific roots. */
 class SqliteInvoiceRepositoryCore<TInvoice extends ExactInvoice | ExperimentalExactInvoice> implements ExactInvoiceRepository<TInvoice> {
-  constructor(private readonly db: BetterSqliteDatabase, private readonly lock: FifoLock, private readonly experimental: boolean) {
-    if (this.experimental) {
-      const marker = db.prepare("SELECT version FROM exact_money_schema WHERE slice='invoice_experimental_settlement'").get() as { version: unknown } | undefined;
-      if (marker?.version !== 2) throw new TypeError("Experimental invoice settlement schema marker is required");
+  private readonly experimental: boolean;
+  constructor(private readonly db: BetterSqliteDatabase, private readonly lock: FifoLock, private readonly profile: "exact" | "experimental" | "supported") {
+    this.experimental = profile !== "exact";
+    if (profile === "experimental" || profile === "supported") {
+      const slice = profile === "experimental" ? "invoice_experimental_settlement" : "invoice_supported_settlement";
+      const version = profile === "experimental" ? 2 : 1;
+      const marker = db.prepare("SELECT version FROM exact_money_schema WHERE slice=?").get(slice) as { version: unknown } | undefined;
+      if (marker?.version !== version) throw new TypeError(`${profile} invoice settlement schema marker is required`);
     } else requireExactMoneySchema(db, "invoice");
     for (const [table, required, forbidden] of [
       ["invoice", { ...Object.fromEntries(Object.values(invoiceFields).map(name => [name, "TEXT"])), total_amount_minor: "INTEGER", paid_amount_minor: "INTEGER", ...(this.experimental ? { settled_amount_minor: "INTEGER" } : {}), remaining_amount_minor: "INTEGER" }, ["total_amount", "paid_amount", "remaining_amount", ...(this.experimental ? [] : ["settled_amount_minor"])]],
@@ -104,12 +108,17 @@ class SqliteInvoiceRepositoryCore<TInvoice extends ExactInvoice | ExperimentalEx
   }
 }
 
-/** Explicit adapter for the disposable invoice settlement graph only. */
+/** Cash-only exact invoice adapter. */
 export class SqliteExactInvoiceRepository extends SqliteInvoiceRepositoryCore<ExactInvoice> {
-  constructor(db: BetterSqliteDatabase, lock: FifoLock) { super(db, lock, false); }
+  constructor(db: BetterSqliteDatabase, lock: FifoLock) { super(db, lock, "exact"); }
 }
 
 /** Explicit adapter for the disposable invoice settlement graph only. */
 export class SqliteExperimentalInvoiceRepository extends SqliteInvoiceRepositoryCore<ExperimentalExactInvoice> {
-  constructor(db: BetterSqliteDatabase, lock: FifoLock) { super(db, lock, true); }
+  constructor(db: BetterSqliteDatabase, lock: FifoLock) { super(db, lock, "experimental"); }
+}
+
+/** Supported settled invoice adapter. It accepts only the supported profile marker. */
+export class SqliteSupportedInvoiceRepository extends SqliteInvoiceRepositoryCore<ExperimentalExactInvoice> {
+  constructor(db: BetterSqliteDatabase, lock: FifoLock) { super(db, lock, "supported"); }
 }
