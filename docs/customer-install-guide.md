@@ -17,8 +17,10 @@ This is the guide you hand a customer together with two files:
 ## 1. Install
 
 1. Run the installer (`tuari-<version>-stable-setup.exe`).
-2. Windows SmartScreen may warn that the publisher is unknown — the installer is
-   not code-signed yet. Choose **More info → Run anyway**.
+2. If Windows SmartScreen or another operating-system security warning appears,
+   stop. Do not choose **Run anyway** or install the file. Contact the release
+   owner and wait for approval of this exact signed installer under the
+   [manual-update runbook's approved-source gate](manual-update-runbook.md#approved-source-gate).
 3. Follow the installer, then launch **Tuari** from the Start menu.
 
 ## 2. First run — create the administrator
@@ -116,8 +118,10 @@ version by running its installer over the current one. Your data is preserved.
 
 ## Support
 
-Include the app version (Settings → About) and, for license problems, the
-**name and email the license was issued to** plus the edition and the exact
-error message — the License screen shows those. The internal license ID
-(`LCE-...`) is not displayed in the app, and the license file stores a
-base64url-encoded payload, so send that file if support asks for the ID.
+For license problems, use the existing support route and share only the app
+version (Settings → About), the issued-to name and email if you consent to
+sharing them, the edition, and the exact error message. The License screen
+shows the edition and error. Do not send `customer-license.lic` or any other
+license artifact. The app does not display the internal license ID (`LCE-...`);
+support can identify the issuance from the identifying details without receiving
+the `.lic` file. Never send private signing material.
