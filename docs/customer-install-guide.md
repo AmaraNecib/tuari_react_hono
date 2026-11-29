@@ -19,7 +19,7 @@ This is the guide you hand a customer together with two files:
 1. Run the installer (`tuari-<version>-stable-setup.exe`).
 2. If Windows SmartScreen or another operating-system security warning appears,
    stop. Do not choose **Run anyway** or install the file. Contact the release
-   owner and wait for approval of this exact signed installer under the
+   owner and wait for approval of this exact installer under the
    [manual-update runbook's approved-source gate](manual-update-runbook.md#approved-source-gate).
 3. Follow the installer, then launch **Tuari** from the Start menu.
 
