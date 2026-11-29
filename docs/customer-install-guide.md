@@ -122,6 +122,6 @@ For license problems, use the existing support route and share only the app
 version (Settings → About), the issued-to name and email if you consent to
 sharing them, the edition, and the exact error message. The License screen
 shows the edition and error. Do not send `customer-license.lic` or any other
-license artifact. The app does not display the internal license ID (`LCE-...`);
-support can identify the issuance from the identifying details without receiving
-the `.lic` file. Never send private signing material.
+license artifact. The app does not display the internal license ID (`LCE-...`). If support needs
+more information, ask for instructions through the existing support route
+without sending the `.lic` file. Never send private signing material.
