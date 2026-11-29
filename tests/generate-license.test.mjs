@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { statSync, chmodSync } from 'node:fs';
-import { mkdtemp, writeFile, readFile, rm, symlink, lstat, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, symlink, lstat, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,8 @@ import {
   normalizeValidUntil,
   assertExpiryForType,
   PRODUCTION_PUBLIC_KEY,
+  main,
+  writePrivateOutput,
 } from '../scripts/generate-license.mjs';
 
 const scriptPath = fileURLToPath(
@@ -37,19 +39,20 @@ async function makeTestKey(dir) {
   return keyPath;
 }
 
-function runCli(args) {
-  return spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
+function runCli(args, env = process.env) {
+  return spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8', env });
 }
 
 function readWindowsAcl(path) {
   const script = [
-    "$acl = Get-Acl -LiteralPath $env:TUARI_LICENSE_TEST_PATH",
+    "$acl = [IO.File]::GetAccessControl($env:TUARI_LICENSE_TEST_PATH)",
     "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
     "$sid = $identity.User.Value",
-    "$rules = @($acl.Access | ForEach-Object { [pscustomobject]@{ sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; type = $_.AccessControlType.ToString(); rights = [int]$_.FileSystemRights; inherited = $_.IsInherited } })",
-    "[pscustomobject]@{ owner = $acl.Owner; identity = $identity.Name; sid = $sid; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+    "$rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { [pscustomobject]@{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int]$_.FileSystemRights; inherited = $_.IsInherited } })",
+    "[pscustomobject]@{ owner = $acl.GetOwner([Security.Principal.NTAccount]).Value; identity = $identity.Name; sid = $sid; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
   ].join('; ');
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     env: { ...process.env, TUARI_LICENSE_TEST_PATH: path },
   });
@@ -353,7 +356,9 @@ test('--output writes the same license stdout would print', async (t) => {
     '--license-type', 'subscription',
     '--valid-until', '2027-06-30T00:00:00Z',
     '--output', outPath,
-  ]);
+  ], process.platform === 'win32'
+    ? { ...process.env, PSModulePath: join(dir, 'missing-powershell-modules') }
+    : process.env);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '', '--output must not also echo the license');
 
@@ -375,6 +380,54 @@ test('--output writes the same license stdout would print', async (t) => {
   } else {
     assert.equal(statSync(outPath).mode & 0o777, 0o600);
   }
+});
+
+test('--output keeps the old file and emits no customer summary after a post-write publication failure', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tuari-license-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const key = await makeTestKey(dir);
+  const destination = join(dir, 'existing.lic');
+  await writeFile(destination, 'original license bytes');
+  let capturedStderr = '';
+  const originalWrite = process.stderr.write;
+  process.stderr.write = function capture(chunk, ...args) {
+    capturedStderr += chunk;
+    return true;
+  };
+  try {
+    assert.throws(() => main([
+      '--edition', 'professional', '--issued-to', 'Output Co',
+      '--email', 'output@example.com', '--private-key', key,
+      NON_PRODUCTION, '--output', destination,
+    ], {
+      writeOutput: (path, contents) => writePrivateOutput(path, contents, {
+        renameSync: () => { throw new Error('injected rename failure'); },
+      }),
+    }), /injected rename failure/);
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.equal(await readFile(destination, 'utf8'), 'original license bytes');
+  assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+  assert.doesNotMatch(capturedStderr, /Output Co|output@example\.com|Generated license|Signed license written/);
+});
+
+test('--output accepts a long valid filename without lengthening its staging component', async (t) => {
+  const dir = process.platform === 'win32'
+    ? join(process.env.SystemDrive ?? 'C:', `lic-${process.pid}`)
+    : await mkdtemp(join(tmpdir(), 'lic-'));
+  if (process.platform === 'win32') await mkdir(dir);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const key = await makeTestKey(dir);
+  const outPath = join(dir, `${'a'.repeat(236)}.lic`);
+  const result = runCli([
+    '--edition', 'professional', '--issued-to', 'Long Name Co',
+    '--email', 'long@example.com', '--private-key', key,
+    NON_PRODUCTION, '--output', outPath,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.equal((await readFile(outPath, 'utf8')).trim().split('.').length, 2);
 });
 
 test('--output rejects symlink destinations without changing their target', async (t) => {

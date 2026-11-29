@@ -30,7 +30,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, basename, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LICENSE_TYPES = ["perpetual", "subscription", "trial"];
@@ -219,17 +219,25 @@ function createPrivateWindowsStage(path) {
     "  $acl.AddAccessRule($rule)",
     "  $stream = [IO.FileStream]::new($env:TUARI_LICENSE_OUTPUT_PATH, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough, $acl)",
     "  $created = $true",
-    "  $actual = Get-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -ErrorAction Stop",
-    "  $rules = @($actual.Access)",
-    "  if ($actual.Owner -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+    "  $actual = [IO.File]::GetAccessControl($env:TUARI_LICENSE_OUTPUT_PATH)",
+    "  $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))",
+    "  if ($actual.GetOwner([Security.Principal.NTAccount]).Value -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+
     "} catch {",
     "  if ($stream) { $stream.Dispose(); $stream = $null }",
     "  if ($created) { Remove-Item -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -Force -ErrorAction SilentlyContinue }",
     "  throw",
     "} finally { if ($stream) { $stream.Dispose() } }",
   ].join('; ');
-  const result = spawnSync(
+  const powershell = join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
     "powershell.exe",
+  );
+  const result = spawnSync(
+    powershell,
     ["-NoProfile", "-NonInteractive", "-Command", script],
     {
       encoding: "utf8",
@@ -244,7 +252,7 @@ function createPrivateWindowsStage(path) {
   }
 }
 
-function writePrivateOutput(outputPath, contents) {
+export function writePrivateOutput(outputPath, contents, operations = {}) {
   const target = resolve(outputPath);
   try {
     const existing = lstatSync(target);
@@ -257,7 +265,7 @@ function writePrivateOutput(outputPath, contents) {
 
   const stagingPath = join(
     dirname(target),
-    `.${basename(target)}.${process.pid}.${randomBytes(12).toString("hex")}.tmp`,
+    `.tuari-license-${randomBytes(12).toString("hex")}.tmp`,
   );
   let descriptor;
   let ownsStagingPath = false;
@@ -271,11 +279,11 @@ function writePrivateOutput(outputPath, contents) {
       ownsStagingPath = true;
       chmodSync(stagingPath, 0o600);
     }
-    writeFileSync(descriptor, contents, { encoding: "utf8" });
+    (operations.writeFileSync ?? writeFileSync)(descriptor, contents, { encoding: "utf8" });
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    renameSync(stagingPath, target);
+    (operations.renameSync ?? renameSync)(stagingPath, target);
   } catch (error) {
     if (descriptor !== undefined) {
       try { closeSync(descriptor); } catch {}
@@ -300,7 +308,7 @@ function generateId(length) {
   return result;
 }
 
-export function main(args = process.argv.slice(2)) {
+export function main(args = process.argv.slice(2), { writeOutput = writePrivateOutput } = {}) {
   if (args.includes("--help") || args.includes("-h") || args.length === 0) {
     process.stdout.write(usage());
     return 0;
@@ -398,7 +406,7 @@ export function main(args = process.argv.slice(2)) {
 
   if (outputPath) {
     // Publish only after the empty staging file has owner-only access controls.
-    writePrivateOutput(outputPath, `${license}\n`);
+    writeOutput(outputPath, `${license}\n`);
     process.stderr.write(summary);
     process.stderr.write(
       `Signed license written to ${outputPath}\nSend this file to the customer; they activate it in Settings → License.\n`,
