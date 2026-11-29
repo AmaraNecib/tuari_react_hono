@@ -49,3 +49,28 @@ it.each([
   })
   expect(breadcrumbs[1]).toEqual({ label, to: workspaceRoutes.ordinaryInvoices() })
 })
+
+const ordinaryInvoiceViewKeys = [
+  "exactCommerce.experimentalPageLabel", "exactCommerce.experimentalCheckingCapability", "exactCommerce.experimentalUnavailable",
+  "exactCommerce.experimentalLoadingInvoices", "exactCommerce.experimentalTitle", "exactCommerce.experimentalReadOnlyNotice",
+  "exactCommerce.experimentalInvoices", "exactCommerce.experimentalInvoiceTable", "exactCommerce.invoiceAndParty",
+  "exactCommerce.total", "exactCommerce.experimentalActualPayment", "exactCommerce.experimentalSettledAmount",
+  "exactCommerce.remaining", "exactCommerce.status", "exactCommerce.actions", "exactCommerce.purchasePayable",
+  "exactCommerce.saleReceivable", "exactCommerce.draft", "exactCommerce.received", "exactCommerce.experimentalSettled",
+  "exactCommerce.experimentalPaid", "exactCommerce.voidedInvoice", "exactCommerce.experimentalOpenInvoice",
+  "exactCommerce.experimentalNoInvoices", "exactCommerce.experimentalInvoiceDetails", "exactCommerce.experimentalBackToInvoices",
+  "exactCommerce.loadingInvoiceDetails", "exactCommerce.experimentalLines", "exactCommerce.lineNumber",
+  "exactCommerce.quantity", "exactCommerce.unitPrice", "exactCommerce.agreedTotal", "exactCommerce.experimentalPaymentAllocations",
+  "exactCommerce.experimentalUnallocatedNote", "exactCommerce.loadingPayments", "exactCommerce.experimentalNoAllocations",
+  "exactCommerce.cash", "exactCommerce.bankTransfer", "exactCommerce.check", "exactCommerce.amount",
+  "exactCommerce.experimentalAllocationToInvoice", "exactCommerce.voidedAllocation", "exactCommerce.unallocated",
+  "exactCommerce.voidedPayment", "common.invoiceDate", "common.none", "common.currency", "common.showMore", "common.retry",
+] as const
+
+it("has English translations for every ordinary invoice list and detail label", () => {
+  const untranslated = ordinaryInvoiceViewKeys.filter(key => {
+    const value = i18n.t(key, { lng: "en" })
+    return value === key || /[ء-ۿ]/u.test(value)
+  })
+  expect(untranslated).toEqual([])
+})
