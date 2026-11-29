@@ -393,18 +393,18 @@ export function main(args = process.argv.slice(2)) {
   const signature = ed25519Sign(null, payloadBytes, signingKey);
   const license = `${base64Url(payloadBytes)}.${base64Url(signature)}`;
 
-  // Summary is human-facing; keep it on stderr so stdout is exactly the license.
-  process.stderr.write(
-    `Generated license:\n  ID: ${licenseId}\n  Edition: ${edition}\n  Customer: ${issuedTo}\n  Type: ${licenseType}\n  Expires: ${validUntil ?? "never (perpetual)"}\n`,
-  );
+  // Keep customer details off stderr until private output publication succeeds.
+  const summary = `Generated license:\n  ID: ${licenseId}\n  Edition: ${edition}\n  Customer: ${issuedTo}\n  Type: ${licenseType}\n  Expires: ${validUntil ?? "never (perpetual)"}\n`;
 
   if (outputPath) {
     // Publish only after the empty staging file has owner-only access controls.
     writePrivateOutput(outputPath, `${license}\n`);
+    process.stderr.write(summary);
     process.stderr.write(
       `Signed license written to ${outputPath}\nSend this file to the customer; they activate it in Settings → License.\n`,
     );
   } else {
+    process.stderr.write(summary);
     process.stdout.write(`${license}\n`);
   }
 

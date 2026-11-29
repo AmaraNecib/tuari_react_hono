@@ -421,4 +421,5 @@ test('--output preserves an existing destination when publication fails', async 
   assert.notEqual(result.status, 0);
   assert.equal(await readFile(sentinel, 'utf8'), 'original bytes');
   assert.equal(result.stdout, '');
+  assert.doesNotMatch(result.stderr, /Output Co|output@example\.com|Generated license/);
 });
