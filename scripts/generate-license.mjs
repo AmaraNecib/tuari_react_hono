@@ -205,19 +205,28 @@ function getArg(args, name) {
   return value;
 }
 
-function makeWindowsOutputPrivate(path) {
+function createPrivateWindowsStage(path) {
   const script = [
-    "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
-    "$sid = $identity.User",
-    "$acl = New-Object Security.AccessControl.FileSecurity",
-    "$acl.SetAccessRuleProtection($true, $false)",
-    "$acl.SetOwner($sid)",
-    "$rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)",
-    "$acl.AddAccessRule($rule)",
-    "Set-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -AclObject $acl -ErrorAction Stop",
-    "$actual = Get-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -ErrorAction Stop",
-    "$rules = @($actual.Access)",
-    "if ($actual.Owner -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+    "$stream = $null",
+    "$created = $false",
+    "try {",
+    "  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "  $sid = $identity.User",
+    "  $acl = New-Object Security.AccessControl.FileSecurity",
+    "  $acl.SetAccessRuleProtection($true, $false)",
+    "  $acl.SetOwner($sid)",
+    "  $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)",
+    "  $acl.AddAccessRule($rule)",
+    "  $stream = [IO.FileStream]::new($env:TUARI_LICENSE_OUTPUT_PATH, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough, $acl)",
+    "  $created = $true",
+    "  $actual = Get-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -ErrorAction Stop",
+    "  $rules = @($actual.Access)",
+    "  if ($actual.Owner -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+    "} catch {",
+    "  if ($stream) { $stream.Dispose(); $stream = $null }",
+    "  if ($created) { Remove-Item -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -Force -ErrorAction SilentlyContinue }",
+    "  throw",
+    "} finally { if ($stream) { $stream.Dispose() } }",
   ].join('; ');
   const result = spawnSync(
     "powershell.exe",
@@ -230,7 +239,7 @@ function makeWindowsOutputPrivate(path) {
   );
   if (result.error || result.status !== 0) {
     throw new Error(
-      `cannot establish and verify owner-only Windows ACL for license output: ${result.error?.message ?? result.stderr.trim() ?? `exit ${result.status}`}`,
+      `cannot create and verify owner-only Windows license staging file: ${result.error?.message ?? result.stderr.trim() ?? `exit ${result.status}`}`,
     );
   }
 }
@@ -253,11 +262,13 @@ function writePrivateOutput(outputPath, contents) {
   let descriptor;
   let ownsStagingPath = false;
   try {
-    descriptor = openSync(stagingPath, "wx", 0o600);
-    ownsStagingPath = true;
     if (process.platform === "win32") {
-      makeWindowsOutputPrivate(stagingPath);
+      createPrivateWindowsStage(stagingPath);
+      ownsStagingPath = true;
+      descriptor = openSync(stagingPath, "r+");
     } else {
+      descriptor = openSync(stagingPath, "wx", 0o600);
+      ownsStagingPath = true;
       chmodSync(stagingPath, 0o600);
     }
     writeFileSync(descriptor, contents, { encoding: "utf8" });
