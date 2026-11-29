@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const manifest = (file) => JSON.parse(read(file));
-const lock = read('pnpm-lock.yaml').split('\nsnapshots:')[0];
+// pnpm 12 prepends a package-manager boot document; audit application packages.
+const lockDocuments = read('pnpm-lock.yaml').split(/^---\s*$/m);
+const lock = lockDocuments.at(-1).split('\nsnapshots:')[0];
 const versions = (name) => [...lock.matchAll(/^  '?([^\s']+)@(\d[^\s:']*)'?:$/gm)]
   .filter((match) => match[1] === name).map((match) => match[2]);
 
