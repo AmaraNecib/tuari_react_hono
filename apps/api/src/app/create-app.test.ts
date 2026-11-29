@@ -915,6 +915,39 @@ describe("createApp request-failure logging", () => {
     expect(capturedLogLines([errorSpy, warnSpy, logSpy])).toHaveLength(0);
   });
 
+  it("logs a string backup failure reason once through the RPC transport", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failureReason = "Failed to persist the backup folder: permission denied";
+    const dependencies = {
+      ...adminDependencies(),
+      backupService: { setBackupsRoot: vi.fn() },
+      backupFolderPersister: {
+        persistBackupsRoot: vi.fn().mockReturnValue({ success: false, error: failureReason }),
+      },
+    };
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(
+      new Request("http://localhost/rpc/setBackupsRoot", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ json: { path: "/backups" }, meta: [] }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      json: { success: false, error: failureReason },
+    });
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain(failureReason);
+    expect(failureLines[0]).toContain("setBackupsRoot");
+  });
+
   it("logs a thrown procedure error once with its real message and status", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const dependencies = adminDependencies();
