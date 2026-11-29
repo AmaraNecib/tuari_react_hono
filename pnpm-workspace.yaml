@@ -7,6 +7,14 @@ packages:
 allowBuilds:
   better-sqlite3: true
   prisma: true
+  # Preserve the previous policy: these lifecycle scripts must not run.
+  '@swc/core': false
+  agent-browser: false
+  esbuild@0.18.20: false
+  esbuild@0.25.12: false
+  esbuild@0.27.3: false
+  msw: false
+  puppeteer: false
 
 # Pin vetted compatible security fixes; keep separate major API lines intact.
 overrides:

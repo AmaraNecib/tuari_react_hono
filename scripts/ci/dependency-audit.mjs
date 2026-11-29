@@ -10,10 +10,13 @@ const SEVERITIES = new Set(['info', 'low', 'moderate', 'high', 'critical']);
 export function evaluateAudit(report, { now = new Date().toISOString(), expiresAt = EXPIRES_AT, exitCode = 0 } = {}) {
   const fail = (reason) => ({ pass: false, reason });
   if (!Number.isFinite(Date.parse(now)) || !Number.isFinite(Date.parse(expiresAt))) return fail('invalid audit clock or exception expiry');
-  if (!report || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join(',') !== 'actions,advisories,metadata,muted' || !Array.isArray(report.actions) || !Array.isArray(report.muted) || !report.metadata || !report.metadata.vulnerabilities || !report.advisories || typeof report.advisories !== 'object' || Array.isArray(report.advisories)) return fail('malformed pnpm audit report');
-  if (report.muted.length > 0) return fail('pnpm audit report contains muted advisories');
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return fail('malformed pnpm audit report');
+  const shape = Object.keys(report).sort().join(',');
+  const filteredReport = shape === 'advisories,metadata';
+  if ((!filteredReport && (shape !== 'actions,advisories,metadata,muted' || !Array.isArray(report.actions) || !Array.isArray(report.muted))) || !report.metadata || !report.metadata.vulnerabilities || !report.advisories || typeof report.advisories !== 'object' || Array.isArray(report.advisories)) return fail('malformed pnpm audit report');
+  if (report.muted?.length > 0) return fail('pnpm audit report contains muted advisories');
   const metadata = report.metadata;
-  if (Object.keys(metadata).sort().join(',') !== 'dependencies,devDependencies,optionalDependencies,totalDependencies,vulnerabilities' || !Number.isSafeInteger(metadata.dependencies) || !Number.isSafeInteger(metadata.devDependencies) || !Number.isSafeInteger(metadata.optionalDependencies) || !Number.isSafeInteger(metadata.totalDependencies)) return fail('malformed pnpm audit metadata');
+  if (Object.keys(metadata).sort().join(',') !== 'dependencies,devDependencies,optionalDependencies,totalDependencies,vulnerabilities' || ['dependencies', 'devDependencies', 'optionalDependencies', 'totalDependencies'].some((key) => !Number.isSafeInteger(metadata[key]) || metadata[key] < 0)) return fail('malformed pnpm audit metadata');
   const counts = metadata.vulnerabilities;
   if (!counts || typeof counts !== 'object' || Array.isArray(counts) || Object.keys(counts).sort().join(',') !== [...SEVERITIES].sort().join(',') || [...SEVERITIES].some((severity) => !Number.isSafeInteger(counts[severity]) || counts[severity] < 0)) return fail('missing or invalid vulnerability summary counts');
   const observed = Object.fromEntries([...SEVERITIES].map((severity) => [severity, 0]));
@@ -26,13 +29,17 @@ export function evaluateAudit(report, { now = new Date().toISOString(), expiresA
       findings.push({ id: advisory.github_advisory_id, module: advisory.module_name, severity: advisory.severity, version: finding.version });
     }
   }
-  if ([...SEVERITIES].some((severity) => observed[severity] !== counts[severity])) return fail('vulnerability counts do not match advisory findings');
+  // pnpm 12 filters advisory details by --audit-level but retains all counts.
+  // High/critical counts must still reconcile; lower counts stay visible.
+  const detailedSeverities = filteredReport ? ['high', 'critical'] : [...SEVERITIES];
+  if (detailedSeverities.some((severity) => observed[severity] !== counts[severity]) || [...SEVERITIES].some((severity) => observed[severity] > counts[severity])) return fail('vulnerability counts do not match advisory findings');
   if (![0, 1].includes(exitCode)) return fail(`unexpected pnpm audit exit code ${exitCode}`);
 
   const exceptionFindings = findings.filter(({ id }) => id === ALLOWED_ID);
   if (exceptionFindings.some(({ module, severity, version }) => module !== ALLOWED_PACKAGE || severity !== 'high' || !ALLOWED_VERSIONS.has(version))) return fail('picomatch exception advisory identity, severity, or version changed');
   const highOrCritical = findings.filter(({ severity }) => severity === 'high' || severity === 'critical');
   if (exitCode === 1 && findings.length === 0) return fail('pnpm audit exited nonzero without any advisory finding');
+  if (filteredReport && findings.length === 0 && (counts.info + counts.low + counts.moderate) > 0) return { pass: true, message: `${counts.info} info, ${counts.low} low and ${counts.moderate} moderate findings reported; no high or critical findings.` };
   if (exitCode === 0 && highOrCritical.length > 0) return fail('pnpm audit exited zero despite a high or critical finding');
   const allowed = highOrCritical.filter(({ id, module, severity, version }) => id === ALLOWED_ID && module === ALLOWED_PACKAGE && severity === 'high' && ALLOWED_VERSIONS.has(version));
   if (allowed.length !== highOrCritical.length) return fail('unapproved high or critical vulnerability remains');

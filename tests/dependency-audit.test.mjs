@@ -16,6 +16,45 @@ function report(advisories = [], overrides = {}) {
   return { actions: [], advisories: entries, muted: [], metadata: { vulnerabilities: { ...counts, ...(overrides.counts ?? {}) }, totalDependencies: 10, dependencies: 10, devDependencies: 0, optionalDependencies: 0 }, ...overrides.report };
 }
 const allowed = (versions) => ({ versions });
+const pnpm12Report = (vulnerabilities = { info: 0, low: 4, moderate: 13, high: 0, critical: 0 }) => ({
+  advisories: {},
+  metadata: {
+    vulnerabilities,
+    dependencies: 262,
+    devDependencies: 429,
+    optionalDependencies: 247,
+    totalDependencies: 876,
+  },
+});
+
+test('accepts pnpm 12 audit output with filtered low and moderate details', () => {
+  const result = evaluateAudit(pnpm12Report(), { now: '2026-11-30T00:00:00Z', expiresAt, exitCode: 0 });
+  assert.equal(result.pass, true);
+  assert.match(result.message, /4 low and 13 moderate/);
+});
+
+test('fails closed when pnpm 12 summary reports high or critical findings without details', () => {
+  for (const vulnerabilities of [
+    { info: 0, low: 0, moderate: 0, high: 1, critical: 0 },
+    { info: 0, low: 0, moderate: 0, high: 0, critical: 1 },
+  ]) {
+    assert.equal(evaluateAudit(pnpm12Report(vulnerabilities), { now: '2026-11-30T00:00:00Z', expiresAt, exitCode: 0 }).pass, false);
+  }
+});
+
+test('requires nonnegative safe-integer package totals and vulnerability counts', () => {
+  for (const changes of [
+    { metadata: { dependencies: -1 } },
+    { metadata: { totalDependencies: 1.5 } },
+    { vulnerabilities: { low: -1 } },
+    { vulnerabilities: { critical: Number.MAX_SAFE_INTEGER + 1 } },
+  ]) {
+    const input = structuredClone(pnpm12Report());
+    if (changes.metadata) Object.assign(input.metadata, changes.metadata);
+    if (changes.vulnerabilities) Object.assign(input.metadata.vulnerabilities, changes.vulnerabilities);
+    assert.equal(evaluateAudit(input, { now: '2026-11-30T00:00:00Z', expiresAt, exitCode: 0 }).pass, false);
+  }
+});
 
 test('allows only the exact advisory and known installed picomatch versions before expiry', () => {
   for (const version of ['2.3.2', '4.0.4', '4.0.7']) {

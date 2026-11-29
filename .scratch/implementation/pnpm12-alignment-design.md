@@ -22,6 +22,12 @@ Focused regression: `node --test tests/workflow-policy.test.mjs`. It checks the 
 
 This touches dependency build-script approval, an elevated security risk. It requires the repository's three distinct initial review lenses: `debate`, `test-audit`, then `code-review`. The worker does not dispatch reviewers. No interface or seam moved, so architecture review is not applicable.
 
+## Clean CI corrections
+
+Clean CI exposed pnpm 12's strict handling of unlisted build scripts. Explicit `false` decisions retain the prior denial of SWC, agent-browser, the three locked esbuild versions, msw and puppeteer; only better-sqlite3 and prisma remain allowed. Unknown scripts still fail closed. The policy guard rejects annotated/unreadable entries and duplicate keys, with regression cases for an inline-comment approval.
+
+pnpm 12 filters advisory details at `--audit-level high` while retaining all severity totals. The audit adapter accepts that documented two-field report shape, validates nonnegative counts, reconciles high/critical details and keeps low/moderate totals visible. Existing legacy-report, exact-exception expiry, malformed report and native-exit checks remain. No threshold or exception expiry changes.
+
 ## Remaining verification
 
 The parent ran installed pnpm 12.23.0 and confirmed the exact `allowBuilds` map. A frozen install with `--ignore-scripts` completed in 25.2 seconds after an earlier network timeout. This proves dependency installation with scripts disabled, not ordinary lifecycle behavior or native readiness. The generated boot document records the package manager itself; application dependency resolutions are unchanged. Node 22 ordinary install behavior and Windows SQLCipher/prebuild checks remain required. Unapproved packages reported by pnpm remain unapproved; do not add grants merely to make the install pass.

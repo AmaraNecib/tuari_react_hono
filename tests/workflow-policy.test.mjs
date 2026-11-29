@@ -6,16 +6,37 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = (file) => readFileSync(path.join(root, file), 'utf8');
+function parseBuildDecisions(workspace) {
+  const section = workspace.match(/^allowBuilds:\r?\n([\s\S]*?)(?=^[^\s#]|$(?![\s\S]))/m)?.[1];
+  assert.ok(section, 'allowBuilds policy must exist');
+  const decisions = [];
+  for (const line of section.split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    const match = line.match(/^  (?:'([^']+)'|"([^"]+)"|([^:\s]+)): (true|false)$/);
+    assert.ok(match, `unrecognized or annotated allowBuilds entry: ${line}`);
+    decisions.push([match[1] ?? match[2] ?? match[3], match[4]]);
+  }
+  assert.equal(new Set(decisions.map(([name]) => name)).size, decisions.length, 'duplicate allowBuilds keys are forbidden');
+  return decisions;
+}
 
 test('pnpm 12 pin inherits through setup actions without widening build approvals', () => {
   const manifest = JSON.parse(read('package.json'));
   const workspace = read('pnpm-workspace.yaml');
   assert.equal(manifest.packageManager, 'pnpm@12.23.0');
-  const buildPolicy = workspace.match(/^allowBuilds:\r?\n([\s\S]*?)(?=^[^\s#]|$(?![\s\S]))/m)?.[1];
-  assert.ok(buildPolicy, 'allowBuilds policy must exist');
-  const approvals = [...buildPolicy.matchAll(/^  ([^\s#][^:]*):\s*(true|false)\s*$/gm)]
-    .map(([, name, value]) => [name, value]);
-  assert.deepEqual(approvals, [['better-sqlite3', 'true'], ['prisma', 'true']]);
+  const decisions = parseBuildDecisions(workspace);
+  assert.deepEqual(decisions.filter(([, value]) => value === 'true').map(([name]) => name).sort(), ['better-sqlite3', 'prisma']);
+  assert.deepEqual(decisions.filter(([, value]) => value === 'false').map(([name]) => name).sort(), [
+    '@swc/core', 'agent-browser', 'esbuild@0.18.20', 'esbuild@0.25.12', 'esbuild@0.27.3', 'msw', 'puppeteer',
+  ]);
+  assert.throws(() => parseBuildDecisions(workspace.replace(
+    /^  better-sqlite3: true$/m,
+    '  better-sqlite3: true\n  esbuild: true # additional approval',
+  )), /unrecognized or annotated allowBuilds entry/);
+  assert.throws(() => parseBuildDecisions(workspace.replace(
+    /^  prisma: true$/m,
+    '  prisma: true\n  prisma: false',
+  )), /duplicate allowBuilds keys/);
   assert.doesNotMatch(workspace, /^onlyBuiltDependencies:/m);
   assert.doesNotMatch(workspace, /better-sqlite3-multiple-ciphers/);
 
