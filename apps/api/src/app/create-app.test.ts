@@ -951,7 +951,7 @@ describe("createApp request-failure logging", () => {
     expect(failureLines).toHaveLength(1);
     expect(failureLines[0]).toContain(failureReason);
     expect(failureLines[0]).toContain("setBackupsRoot");
-    expect(failureLines[0]).not.toContain(privatePath);
+    expect(failureLines[0]).not.toContain("private-backup-request-input-sentinel-");
   });
 
   it("logs a thrown procedure error once with its real message and status", async () => {
