@@ -918,6 +918,7 @@ describe("createApp request-failure logging", () => {
   it("logs a string backup failure reason once through the RPC transport", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const failureReason = "Failed to persist the backup folder: permission denied";
+    const privatePath = "/private-backup-request-input-sentinel";
     const dependencies = {
       ...adminDependencies(),
       backupService: { setBackupsRoot: vi.fn() },
@@ -934,7 +935,7 @@ describe("createApp request-failure logging", () => {
           "content-type": "application/json",
           origin: "http://localhost:3000",
         },
-        body: JSON.stringify({ json: { path: "/backups" }, meta: [] }),
+        body: JSON.stringify({ json: { path: privatePath }, meta: [] }),
       }),
     );
 
@@ -946,6 +947,7 @@ describe("createApp request-failure logging", () => {
     expect(failureLines).toHaveLength(1);
     expect(failureLines[0]).toContain(failureReason);
     expect(failureLines[0]).toContain("setBackupsRoot");
+    expect(failureLines[0]).not.toContain(privatePath);
   });
 
   it("logs a thrown procedure error once with its real message and status", async () => {
