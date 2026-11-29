@@ -27,10 +27,27 @@ const pnpm12Report = (vulnerabilities = { info: 0, low: 4, moderate: 13, high: 0
   },
 });
 
-test('accepts pnpm 12 audit output with filtered low and moderate details', () => {
+test('rejects filtered pnpm 12 output that conceals advisory identities', () => {
   const result = evaluateAudit(pnpm12Report(), { now: '2026-11-30T00:00:00Z', expiresAt, exitCode: 0 });
-  assert.equal(result.pass, true);
-  assert.match(result.message, /4 low and 13 moderate/);
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /counts do not match/);
+});
+
+test('pnpm 12 full details preserve low findings and reject a downgraded exception', () => {
+  const low = report([{ id: 'GHSA-other', severity: 'low' }]);
+  delete low.actions;
+  delete low.muted;
+  assert.equal(evaluateAudit(low, { exitCode: 1 }).pass, true);
+  for (const severity of ['low', 'moderate']) {
+    const downgraded = report([{ severity }]);
+    delete downgraded.actions;
+    delete downgraded.muted;
+    for (const now of ['2026-11-20T00:00:00Z', '2026-11-30T00:00:00Z']) {
+      assert.equal(evaluateAudit(downgraded, { now, expiresAt, exitCode: 1 }).pass, false);
+    }
+    const hidden = pnpm12Report({ info: 0, low: 0, moderate: 1, high: 0, critical: 0 });
+    assert.equal(evaluateAudit(hidden, { exitCode: 0 }).pass, false);
+  }
 });
 
 test('fails closed when pnpm 12 summary reports high or critical findings without details', () => {
@@ -130,8 +147,8 @@ test('CLI integration preserves JSON, stderr, and native exit status from a fake
   try {
     const fake = path.join(dir, 'fake-pnpm.mjs');
     const audit = report([allowed(['4.0.7'])]);
-    writeFileSync(fake, `if (process.argv.slice(2).join(' ') !== 'audit --json --audit-level high') process.exit(4); process.stdout.write(${JSON.stringify(JSON.stringify(audit))}); process.stderr.write(${JSON.stringify('audit reported vulnerabilities\\n')}); process.exit(1);`);
-    const result = auditOnce({ command: process.execPath, args: [fake, 'audit', '--json', '--audit-level', 'high'], platform: process.platform, now: '2026-11-20T00:00:00Z' });
+    writeFileSync(fake, `if (process.argv.slice(2).join(' ') !== 'audit --json --audit-level info') process.exit(4); process.stdout.write(${JSON.stringify(JSON.stringify(audit))}); process.stderr.write(${JSON.stringify('audit reported vulnerabilities\\n')}); process.exit(1);`);
+    const result = auditOnce({ command: process.execPath, args: [fake, 'audit', '--json', '--audit-level', 'info'], platform: process.platform, now: '2026-11-20T00:00:00Z' });
     assert.equal(result.pass, true);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, JSON.stringify(audit));

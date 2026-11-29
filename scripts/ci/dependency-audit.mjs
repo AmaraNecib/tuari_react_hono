@@ -29,17 +29,15 @@ export function evaluateAudit(report, { now = new Date().toISOString(), expiresA
       findings.push({ id: advisory.github_advisory_id, module: advisory.module_name, severity: advisory.severity, version: finding.version });
     }
   }
-  // pnpm 12 filters advisory details by --audit-level but retains all counts.
-  // High/critical counts must still reconcile; lower counts stay visible.
-  const detailedSeverities = filteredReport ? ['high', 'critical'] : [...SEVERITIES];
-  if (detailedSeverities.some((severity) => observed[severity] !== counts[severity]) || [...SEVERITIES].some((severity) => observed[severity] > counts[severity])) return fail('vulnerability counts do not match advisory findings');
+  // Request every severity so advisory identities cannot disappear behind a
+  // CLI filter and bypass the exact exception checks below.
+  if ([...SEVERITIES].some((severity) => observed[severity] !== counts[severity])) return fail('vulnerability counts do not match advisory findings');
   if (![0, 1].includes(exitCode)) return fail(`unexpected pnpm audit exit code ${exitCode}`);
 
   const exceptionFindings = findings.filter(({ id }) => id === ALLOWED_ID);
   if (exceptionFindings.some(({ module, severity, version }) => module !== ALLOWED_PACKAGE || severity !== 'high' || !ALLOWED_VERSIONS.has(version))) return fail('picomatch exception advisory identity, severity, or version changed');
   const highOrCritical = findings.filter(({ severity }) => severity === 'high' || severity === 'critical');
   if (exitCode === 1 && findings.length === 0) return fail('pnpm audit exited nonzero without any advisory finding');
-  if (filteredReport && findings.length === 0 && (counts.info + counts.low + counts.moderate) > 0) return { pass: true, message: `${counts.info} info, ${counts.low} low and ${counts.moderate} moderate findings reported; no high or critical findings.` };
   if (exitCode === 0 && highOrCritical.length > 0) return fail('pnpm audit exited zero despite a high or critical finding');
   const allowed = highOrCritical.filter(({ id, module, severity, version }) => id === ALLOWED_ID && module === ALLOWED_PACKAGE && severity === 'high' && ALLOWED_VERSIONS.has(version));
   if (allowed.length !== highOrCritical.length) return fail('unapproved high or critical vulnerability remains');
@@ -49,7 +47,7 @@ export function evaluateAudit(report, { now = new Date().toISOString(), expiresA
   return { pass: true, message: `${findings.length} advisory finding(s) reported; low and moderate findings remain visible.` };
 }
 
-export function auditOnce({ command = (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'), args = ['audit', '--json', '--audit-level', 'high'], platform = process.platform, now = new Date().toISOString(), spawn = spawnSync } = {}) {
+export function auditOnce({ command = (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'), args = ['audit', '--json', '--audit-level', 'info'], platform = process.platform, now = new Date().toISOString(), spawn = spawnSync } = {}) {
   const result = spawn(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, shell: platform === 'win32' });
   if (result.error) return { pass: false, reason: `pnpm audit could not run: ${result.error.message}`, stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status };
   if (result.signal || result.status === null) return { pass: false, reason: `pnpm audit terminated without an exit code${result.signal ? ` (${result.signal})` : ''}`, stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status };

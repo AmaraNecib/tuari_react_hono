@@ -26,7 +26,7 @@ This touches dependency build-script approval, an elevated security risk. It req
 
 Clean CI exposed pnpm 12's strict handling of unlisted build scripts. Explicit `false` decisions retain the prior denial of SWC, agent-browser, the three locked esbuild versions, msw and puppeteer; only better-sqlite3 and prisma remain allowed. Unknown scripts still fail closed. The policy guard rejects annotated/unreadable entries and duplicate keys, with regression cases for an inline-comment approval.
 
-pnpm 12 filters advisory details at `--audit-level high` while retaining all severity totals. The audit adapter accepts that documented two-field report shape, validates nonnegative counts, reconciles high/critical details and keeps low/moderate totals visible. Existing legacy-report, exact-exception expiry, malformed report and native-exit checks remain. No threshold or exception expiry changes.
+pnpm 12 filters advisory details at `--audit-level high` while retaining all severity totals. The CLI now requests `--audit-level info` so every advisory identity is available; the adapter still applies the existing high/critical acceptance policy. Both report shapes require full severity-count reconciliation. Missing lower-severity details fail closed rather than hiding a downgraded exception. Existing exact-exception severity, expiry, malformed-report and native-exit checks remain. A real pnpm 12 full report returned 17 low/moderate findings with exit 1, accepted with all identities visible. No acceptance threshold or exception expiry changes.
 
 ## Remaining verification
 
