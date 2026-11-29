@@ -72,3 +72,4 @@ No tests were run for the Vite 8 migration because this worktree still has the V
 - Applied `testing/phantom-test-failures-after-dependency-bumps-stale-node-modules-per-checkout-worktree`: after the parent authorizes a lockfile update, verify the installed package versions in this specific worktree before trusting test results.
 - Applied `testing/cap-the-test-worker-pool-the-default-takes-the-whole-machine`: keep Vitest's configured two-worker cap when testing the migration.
 - Applied `desktop/tauri-s-resource-dir-carries-the-prefix-and-node-cannot-use-it-as-the-main-script`: leave desktop runtime and Tauri path behavior out of scope; validate frontend output at the existing packaging path rather than changing the Tauri app.
+- No repeated Vite-migration lesson candidate emerged from this assessment.
