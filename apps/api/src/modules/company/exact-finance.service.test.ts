@@ -9,8 +9,58 @@ function harness() {
   return { repo, service };
 }
 const party = { partyType: "EXTERNAL_COUNTERPARTY" as const, externalCounterpartyId: "00000000-0000-4000-8000-000000000999", direction: "PAYABLE" as const, currency: "DZD" as const };
+type LifecycleStep = "payment" | "void-opening" | "settle" | "void-settlement";
+type EntryState = { entryType: string; signedAmountDzd: string; balanceAfterDzd: string; status: "LIVE" | "VOIDED" };
+const lifecycleCases: {
+  name: string;
+  openingBalanceDzd: string;
+  steps: LifecycleStep[];
+  expectedAccount: { currentBalance: string; status: "OPEN" | "SETTLED" };
+  expectedEntries: EntryState[];
+}[] = [
+  { name: "empty history", openingBalanceDzd: "0.00", steps: [], expectedAccount: { currentBalance: "0.00", status: "SETTLED" }, expectedEntries: [] },
+  { name: "opening", openingBalanceDzd: "10.00", steps: [], expectedAccount: { currentBalance: "10.00", status: "OPEN" }, expectedEntries: [
+    { entryType: "OPENING", signedAmountDzd: "10.00", balanceAfterDzd: "10.00", status: "LIVE" },
+  ] },
+  { name: "payment", openingBalanceDzd: "10.00", steps: ["payment"], expectedAccount: { currentBalance: "7.00", status: "OPEN" }, expectedEntries: [
+    { entryType: "OPENING", signedAmountDzd: "10.00", balanceAfterDzd: "10.00", status: "LIVE" },
+    { entryType: "PAYMENT", signedAmountDzd: "-3.00", balanceAfterDzd: "7.00", status: "LIVE" },
+  ] },
+  { name: "void cascade", openingBalanceDzd: "10.00", steps: ["payment", "void-opening"], expectedAccount: { currentBalance: "0.00", status: "SETTLED" }, expectedEntries: [
+    { entryType: "OPENING", signedAmountDzd: "10.00", balanceAfterDzd: "10.00", status: "VOIDED" },
+    { entryType: "PAYMENT", signedAmountDzd: "-3.00", balanceAfterDzd: "7.00", status: "VOIDED" },
+  ] },
+  { name: "settlement reversal reopens the account", openingBalanceDzd: "10.00", steps: ["payment", "settle", "void-settlement"], expectedAccount: { currentBalance: "7.00", status: "OPEN" }, expectedEntries: [
+    { entryType: "OPENING", signedAmountDzd: "10.00", balanceAfterDzd: "10.00", status: "LIVE" },
+    { entryType: "PAYMENT", signedAmountDzd: "-3.00", balanceAfterDzd: "7.00", status: "LIVE" },
+    { entryType: "SETTLEMENT", signedAmountDzd: "-7.00", balanceAfterDzd: "0.00", status: "VOIDED" },
+  ] },
+];
 
 describe("opt-in exact debt lifecycle", () => {
+  it.each(lifecycleCases)("records $name balance and status history", ({ openingBalanceDzd, steps, expectedAccount, expectedEntries }) => {
+    const { service } = harness();
+    const account = service.createAccount({ ...party, requestId: "lifecycle-account", openingBalanceDzd });
+    const opening = service.listEntries(account.id)[0];
+    let settlementId: string | undefined;
+    for (const step of steps) {
+      if (step === "payment") {
+        if (!opening) throw new Error("payment case requires an opening entry");
+        service.recordPayment({ requestId: "lifecycle-payment", debtEntryId: opening.id, amountDzd: "3.00" });
+      } else if (step === "void-opening") {
+        if (!opening) throw new Error("void case requires an opening entry");
+        service.voidEntry({ requestId: "lifecycle-void-opening", entryId: opening.id, voidReason: "Opening reversed" });
+      } else if (step === "settle") {
+        settlementId = service.settleAccount({ requestId: "lifecycle-settle", debtAccountId: account.id })[0]?.id;
+        if (!settlementId) throw new Error("settlement case produced no posting");
+      } else {
+        if (!settlementId) throw new Error("settlement reversal requires a settlement posting");
+        service.voidEntry({ requestId: "lifecycle-void-settlement", entryId: settlementId, voidReason: "Settlement reversed" });
+      }
+    }
+    expect(service.getAccount(account.id)).toMatchObject(expectedAccount);
+    expect(service.listEntries(account.id).map(({ entryType, signedAmountDzd, balanceAfterDzd, status }) => ({ entryType, signedAmountDzd, balanceAfterDzd, status }))).toEqual(expectedEntries);
+  });
   it("corrects a selected obligation without reassigning payments and voids only linked effects", () => {
     const { service } = harness();
     const account = service.createAccount({ ...party, requestId: "account", openingBalanceDzd: "10.00" });

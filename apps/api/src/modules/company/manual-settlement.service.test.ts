@@ -87,11 +87,18 @@ it("settles both manual originals once across reopen and restores both recorded 
     expect(f.finance.remaining(r)).toBe("60.00");
     expect(db.prepare("SELECT COUNT(*) AS count FROM manual_debt_settlement").get()).toEqual({ count: 0 });
     f.ledger.saveAggregateCommand = save;
+    const beforeSecondPosting = snapshot();
     const saveEntry = f.ledger.saveEntry.bind(f.ledger);
     f.ledger.saveEntry = entry => { if (entry.debtAccountId === receivable.id && entry.entryType === "SETTLEMENT") throw new Error("Second posting failure"); saveEntry(entry); };
     expect(() => f.service.confirm(input)).toThrow(/Second posting failure/);
     expect(f.finance.remaining(p)).toBe("100.00");
     expect(f.finance.remaining(r)).toBe("60.00");
+    expect(f.finance.getAccount(payable.id)).toMatchObject({ currentBalance: "100.00", status: "OPEN" });
+    expect(f.finance.getAccount(receivable.id)).toMatchObject({ currentBalance: "60.00", status: "OPEN" });
+    const entryState = (accountId: string) => f.finance.listEntries(accountId).map(({ entryType, signedAmountDzd, balanceAfterDzd, status }) => ({ entryType, signedAmountDzd, balanceAfterDzd, status }));
+    expect(entryState(payable.id)).toEqual([{ entryType: "OPENING", signedAmountDzd: "100.00", balanceAfterDzd: "100.00", status: "LIVE" }]);
+    expect(entryState(receivable.id)).toEqual([{ entryType: "OPENING", signedAmountDzd: "60.00", balanceAfterDzd: "60.00", status: "LIVE" }]);
+    expect(snapshot()).toEqual(beforeSecondPosting);
     f.ledger.saveEntry = saveEntry;
     const result = f.service.confirm(input);
     expect(f.finance.remaining(p)).toBe("75.00");
