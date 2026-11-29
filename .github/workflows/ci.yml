@@ -39,6 +39,7 @@ jobs:
       # prose gate and the issue-closing harness would silently pass CI.
       - run: pnpm check:unslop
       - run: node --test tests/ci-final.test.mjs tests/workflow-policy.test.mjs tests/dependency-audit.test.mjs
+      - run: pnpm check:api-coverage-report
       - run: pnpm check:web-hygiene
       - run: pnpm check:i18n-keys
       - run: pnpm check:repo-hygiene
@@ -210,10 +211,23 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test API
         if: needs.detect.outputs.api == 'true'
+        env:
+          API_COVERAGE_DIR: ${{ runner.temp }}/tuari-api-coverage-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          set -euo pipefail
+          mkdir "$API_COVERAGE_DIR"
           pnpm --filter @tuari/contracts build
           pnpm --filter @tuari/contracts test
-          pnpm --filter @tuari/api test:coverage
+          node scripts/ci/api-coverage-run.mjs --api-root apps/api --coverage-dir "$API_COVERAGE_DIR" -- pnpm --filter @tuari/api test:coverage
+
+      - name: Upload API coverage reports
+        if: always() && needs.detect.outputs.api == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: api-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-api-coverage-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: API skipped (no api/contracts changes)
         if: needs.detect.outputs.api != 'true'
