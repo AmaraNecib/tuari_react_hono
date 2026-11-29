@@ -33,8 +33,12 @@ function readCounts(values, label, file) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) {
     throw new Error(`invalid ${label} coverage map in ${file}`);
   }
-  const counts = Object.values(values).flat().map(Number);
-  if (counts.some(value => !Number.isFinite(value) || value < 0)) {
+  const entries = Object.values(values);
+  if (label === 'branch' && entries.some(value => !Array.isArray(value))) {
+    throw new Error(`invalid ${label} coverage map in ${file}`);
+  }
+  const counts = label === 'branch' ? entries.flat() : entries;
+  if (counts.some(value => !Number.isSafeInteger(value) || value < 0)) {
     throw new Error(`invalid ${label} count in ${file}`);
   }
   return counts;
@@ -51,7 +55,7 @@ function sourceMetrics(coverage) {
     if (!Number.isInteger(line) || line < 1 || !Object.hasOwn(coverage.s, key)) {
       throw new Error(`invalid statement map in ${file}`);
     }
-    linesByNumber.set(line, (linesByNumber.get(line) ?? 0) + Number(coverage.s[key]));
+    linesByNumber.set(line, (linesByNumber.get(line) ?? 0) + coverage.s[key]);
   }
   const lines = [...linesByNumber.values()];
   return { statements, functions, branches, lines };

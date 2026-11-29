@@ -119,6 +119,31 @@ test('missing, malformed, empty, inconsistent, and wrong-denominator reports fai
   } finally { rmSync(wrongDenominator.root, { recursive: true, force: true }); }
 });
 
+test('malformed hit types and branch shapes fail closed without coercion', () => {
+  const invalid = [
+    ['s', '0', true], ['s', '0', '1'], ['s', '0', null],
+    ['s', '0', [1]], ['s', '0', 0.5], ['s', '0', -1],
+    ['f', '0', true], ['f', '0', '1'], ['f', '0', null],
+    ['f', '0', [1]], ['f', '0', 0.5], ['f', '0', -1],
+    ['b', '0', 1], ['b', '0', true], ['b', '0', '1'],
+    ['b', '0', [true, 1]], ['b', '0', ['1', 1]],
+    ['b', '0', [null, 1]], ['b', '0', [0.5, 1]],
+    ['b', '0', [-1, 1]], ['b', '0', [[1], 1]],
+  ];
+  for (const [map, key, value] of invalid) {
+    const data = fixture();
+    try {
+      const reportPath = join(data.coverageDir, 'coverage-final.json');
+      const coverage = JSON.parse(readFileSync(reportPath, 'utf8'));
+      coverage[join(data.apiRoot, 'src/runtime.ts')][map][key] = value;
+      writeFileSync(reportPath, JSON.stringify(coverage));
+      const result = run(data);
+      assert.equal(result.status, 1, `${map}.${key} must reject ${JSON.stringify(value)}`);
+      assert.match(result.stderr, /invalid (statement|function|branch) (count|coverage map)/);
+    } finally { rmSync(data.root, { recursive: true, force: true }); }
+  }
+});
+
 test('the CI runner preserves a real assertion failure and never lets a good report mask it', () => {
   const data = fixture({ counts: { 'src/runtime.ts': [1, 0] } });
   const summaryPath = join(data.root, 'step-summary.md');

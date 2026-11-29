@@ -43,6 +43,14 @@ Focused evidence on the draft source:
 
 This design is committed and under review. The three parent-owned initial review lenses are complete. Their only finding was stale draft-status wording, corrected here. The bounded correction review, full API execution and current-head hosted CI acceptance remain pending. Full API execution remains CI-final; local readiness does not establish merge readiness.
 
+## Hosted hit-count correction
+
+Hosted review of `85c1ad94` found that numeric coercion accepted malformed hit counts such as `true` and `"1"`. This conflicts with the fail-closed report contract even when a normal Vitest report uses numbers. The parent accepted the finding and fixed it directly in the bound publication tree.
+
+Statement and function hits must now be nonnegative safe integers. Branch entries must be arrays whose hits meet the same rule. Values are checked before flattening or summing; booleans, strings, nulls, scalar branch entries, fractions, negative values and nested arrays are rejected rather than coerced. No policy aspiration, denominator, production code, dependency or CI acceptance rule changed.
+
+A new subprocess regression first failed against the published source because a boolean statement hit returned success. Its cases then exercise each malformed shape through the real report CLI. Existing successful-low-coverage, failed-assertion and missing-report tests remain intact. The earlier full-denominator V8 artifacts are retained; the correction needs affected consumer proof, not another coverage run. Parent-owned bounded review and current-head hosted CI/verdict remain required before merge.
+
 ## Pre-commit manifest
 
 Stage exactly these eight paths:
