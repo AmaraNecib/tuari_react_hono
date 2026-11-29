@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 
 import type { AppDependencies } from "./dependencies";
-import type { FreshExactAppDependencies } from "./fresh-exact-dependencies";
+import type { FreshExactAppDependencies, FreshSupportedInvoiceSettlementAppDependencies } from "./fresh-exact-dependencies";
 import { isLocalHostname, normalizeOrigin } from "../infrastructure/config/url";
 import {
   createRpcFailureStore,
@@ -125,7 +125,10 @@ type RpcInterceptorOptions = { request: RpcRequestInfo; path?: readonly string[]
 type RpcInterceptorState = [unknown, RpcHandleResult | unknown, boolean]
 
 export function createApp(
-  dependencies: AppDependencies | FreshExactAppDependencies,
+  dependencies:
+    | AppDependencies
+    | FreshExactAppDependencies
+    | FreshSupportedInvoiceSettlementAppDependencies,
   transportSecurity: TransportSecurityConfig,
 ) {
   const app = new Hono();

@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 
 import { createApp } from "./app/create-app";
-import { createFreshExactAppDependencies } from "./app/fresh-exact-dependencies";
+import { createSupportedInvoiceSettlementAppDependencies } from "./app/fresh-exact-dependencies";
 import { installShutdownHook } from "./app/shutdown";
 import { createAppConfig } from "./config";
 import { createStartupBackup } from "./modules/backup/backup.scheduler";
@@ -18,10 +18,10 @@ async function main() {
   // one injected AppConfig instead of separate env singletons.
   const config = createAppConfig();
 
-  // The normal server entry selects the exact financial root. Unsupported or
-  // incompatible databases fail closed; startup never falls back to legacy.
+  // Ordinary startup creates or opens the supported invoice-settlement profile.
+  // Unsupported or incompatible databases fail closed; startup never falls back.
   eventSink.emit({ severity: "info", source: "api", message: "database initialization started", lifecycle: true });
-  const appDependencies = await createFreshExactAppDependencies({}, config);
+  const appDependencies = await createSupportedInvoiceSettlementAppDependencies({}, config);
   eventSink.emit({ severity: "info", source: "api", message: "database initialization complete", lifecycle: true });
 
   const app = createApp(appDependencies, {

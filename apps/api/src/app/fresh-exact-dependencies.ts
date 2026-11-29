@@ -90,7 +90,7 @@ async function createSelectedAppDependencies<TMode extends string, TServices ext
   appConfig: AppConfig,
   composition: SelectedComposition<TMode, TServices>,
 ): Promise<SelectedAppDependencies<TMode, TServices>> {
-  if (appConfig.dbAdapter !== "sqlite") throw new Error("Selected exact root requires sqlite metadata on the shared connection");
+  if (appConfig.dbAdapter !== "sqlite") throw new Error("Selected financial root requires sqlite metadata on the shared connection");
   const databasePath = config.databasePath?.trim() ? config.databasePath : appConfig.databasePath;
   const databaseKey = config.databaseKey ?? appConfig.databaseKey;
   const connection = createDatabaseConnection(databasePath, databaseKey, { journalMode: "preserve" });
