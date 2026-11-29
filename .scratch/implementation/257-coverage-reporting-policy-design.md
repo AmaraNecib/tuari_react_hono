@@ -41,7 +41,7 @@ Focused evidence on the draft source:
 - `node scripts/prose/check-unslop.ts` with Node 26 passed: 352 Markdown files, zero error-tier findings. The Node 22.14 attempt exited 1 because that runtime does not load `.ts` entry points without a loader. The warning tier reported 1,573 advisory findings.
 - The Node 22.14 unslop command failure is preserved separately from the Node 26 pass. The earlier ESLint path error and the nested-test `NODE_TEST_CONTEXT` failure above are also preserved with their successful corrections.
 
-This remains an uncommitted draft. It is ready for Guard Phase 1 and commit, not independent review or merge readiness. Three parent-owned initial review lenses and current-head CI acceptance remain pending. Full API execution remains CI-final.
+This design is committed and under review. The three parent-owned initial review lenses are complete. Their only finding was stale draft-status wording, corrected here. The bounded correction review, full API execution and current-head hosted CI acceptance remain pending. Full API execution remains CI-final; local readiness does not establish merge readiness.
 
 ## Pre-commit manifest
 
