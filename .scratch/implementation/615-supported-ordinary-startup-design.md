@@ -30,6 +30,10 @@ The profile identity changes from exact-v1 to supported settlement v1. Startup s
 
 The module interface remains the explicit server-side factory; ordinary startup chooses one fixed adapter. This is a small composition-root change with a high-impact behavior difference. No module seam or public contract rename is needed. Applied wisdom: the two matching startup lessons about readiness-gated side effects and fail-soft composition reads do not change this selection path; preserve their existing behavior. Excluded: migration/recovery lessons and all local-only recovery experiments because this task introduces neither migration nor recovery.
 
+## Built-artifact proof correction
+
+Hosted encryption proof reached keyed write/read and normal sidecar startup, then rejected the application rows because its independent oracle still expected the old cash-only invoice marker. Update only the proof's literal expected marker set to the supported ordinary profile, including manual settlement. Preserve exact row/version matching and rejection of empty, incomplete, old-profile and experimental-profile graphs. This does not change encryption, schemas or acceptance policy. The observable seam is `assertApplicationRows`, used for both live sidecar and daily backup proof. Its focused regression must accept the supported marker set and reject other profiles. The full built-artifact proof remains a hosted gate.
+
 ## Completion
 
 Commit the reviewable source and focused proof, then stop for parent reviews. Record exact committed SHA, selected verification, native test codes/counts/durations, ignored logs, source fingerprint, selector result and any remaining actual-route acceptance gap. Do not claim hosted acceptance or a review verdict.

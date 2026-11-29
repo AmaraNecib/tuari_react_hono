@@ -53,11 +53,17 @@ test("reusing the written binding database for app startup is rejected", () => {
   });
 });
 
-test("application and backup data proof rejects empty, missing, and altered startup rows", () => {
-  const rows = ["debt", "expenses", "inventory", "invoice", "workforce"]
+test("application and backup data proof requires the supported ordinary startup rows", () => {
+  const rows = ["debt", "expenses", "inventory", "invoice_supported_settlement", "manual_settlement", "workforce"]
     .map((slice) => ({ slice, version: 1 }));
   assert.doesNotThrow(() => assertApplicationRows(rows, "live"));
-  for (const bad of [[], rows.slice(1), rows.map((row) => ({ ...row, version: 2 }))]) {
+  assert.doesNotThrow(() => assertApplicationRows(rows, "backup"));
+  for (const bad of [
+    [], rows.slice(1), rows.map((row) => ({ ...row, version: 2 })),
+    rows.filter((row) => row.slice !== "manual_settlement"),
+    rows.map((row) => row.slice === "invoice_supported_settlement" ? { slice: "invoice", version: 1 } : row),
+    rows.map((row) => row.slice === "invoice_supported_settlement" ? { slice: "invoice_experimental_settlement", version: 2 } : row),
+  ]) {
     assert.throws(() => assertApplicationRows(bad, "backup"), /expected persisted application rows/);
   }
 });
