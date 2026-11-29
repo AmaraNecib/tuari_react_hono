@@ -10,10 +10,13 @@ const SEVERITIES = new Set(['info', 'low', 'moderate', 'high', 'critical']);
 export function evaluateAudit(report, { now = new Date().toISOString(), expiresAt = EXPIRES_AT, exitCode = 0 } = {}) {
   const fail = (reason) => ({ pass: false, reason });
   if (!Number.isFinite(Date.parse(now)) || !Number.isFinite(Date.parse(expiresAt))) return fail('invalid audit clock or exception expiry');
-  if (!report || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join(',') !== 'actions,advisories,metadata,muted' || !Array.isArray(report.actions) || !Array.isArray(report.muted) || !report.metadata || !report.metadata.vulnerabilities || !report.advisories || typeof report.advisories !== 'object' || Array.isArray(report.advisories)) return fail('malformed pnpm audit report');
-  if (report.muted.length > 0) return fail('pnpm audit report contains muted advisories');
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return fail('malformed pnpm audit report');
+  const shape = Object.keys(report).sort().join(',');
+  const filteredReport = shape === 'advisories,metadata';
+  if ((!filteredReport && (shape !== 'actions,advisories,metadata,muted' || !Array.isArray(report.actions) || !Array.isArray(report.muted))) || !report.metadata || !report.metadata.vulnerabilities || !report.advisories || typeof report.advisories !== 'object' || Array.isArray(report.advisories)) return fail('malformed pnpm audit report');
+  if (report.muted?.length > 0) return fail('pnpm audit report contains muted advisories');
   const metadata = report.metadata;
-  if (Object.keys(metadata).sort().join(',') !== 'dependencies,devDependencies,optionalDependencies,totalDependencies,vulnerabilities' || !Number.isSafeInteger(metadata.dependencies) || !Number.isSafeInteger(metadata.devDependencies) || !Number.isSafeInteger(metadata.optionalDependencies) || !Number.isSafeInteger(metadata.totalDependencies)) return fail('malformed pnpm audit metadata');
+  if (Object.keys(metadata).sort().join(',') !== 'dependencies,devDependencies,optionalDependencies,totalDependencies,vulnerabilities' || ['dependencies', 'devDependencies', 'optionalDependencies', 'totalDependencies'].some((key) => !Number.isSafeInteger(metadata[key]) || metadata[key] < 0)) return fail('malformed pnpm audit metadata');
   const counts = metadata.vulnerabilities;
   if (!counts || typeof counts !== 'object' || Array.isArray(counts) || Object.keys(counts).sort().join(',') !== [...SEVERITIES].sort().join(',') || [...SEVERITIES].some((severity) => !Number.isSafeInteger(counts[severity]) || counts[severity] < 0)) return fail('missing or invalid vulnerability summary counts');
   const observed = Object.fromEntries([...SEVERITIES].map((severity) => [severity, 0]));
@@ -26,6 +29,8 @@ export function evaluateAudit(report, { now = new Date().toISOString(), expiresA
       findings.push({ id: advisory.github_advisory_id, module: advisory.module_name, severity: advisory.severity, version: finding.version });
     }
   }
+  // Request every severity so advisory identities cannot disappear behind a
+  // CLI filter and bypass the exact exception checks below.
   if ([...SEVERITIES].some((severity) => observed[severity] !== counts[severity])) return fail('vulnerability counts do not match advisory findings');
   if (![0, 1].includes(exitCode)) return fail(`unexpected pnpm audit exit code ${exitCode}`);
 
@@ -42,7 +47,7 @@ export function evaluateAudit(report, { now = new Date().toISOString(), expiresA
   return { pass: true, message: `${findings.length} advisory finding(s) reported; low and moderate findings remain visible.` };
 }
 
-export function auditOnce({ command = (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'), args = ['audit', '--json', '--audit-level', 'high'], platform = process.platform, now = new Date().toISOString(), spawn = spawnSync } = {}) {
+export function auditOnce({ command = (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'), args = ['audit', '--json', '--audit-level', 'info'], platform = process.platform, now = new Date().toISOString(), spawn = spawnSync } = {}) {
   const result = spawn(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, shell: platform === 'win32' });
   if (result.error) return { pass: false, reason: `pnpm audit could not run: ${result.error.message}`, stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status };
   if (result.signal || result.status === null) return { pass: false, reason: `pnpm audit terminated without an exit code${result.signal ? ` (${result.signal})` : ''}`, stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status };
