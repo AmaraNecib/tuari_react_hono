@@ -2,21 +2,21 @@
 
 ## Scope and state
 
-This assessment uses the isolated worktree `D:/worktrees/tuari_react_hono/t3-fda16603-90dbbdab8f8a1ead`, branch `t3/fda16603`, based at `2e73cc79e820fcb9c78d06a698124b6459b5f9a0`. The worktree was clean at start. Verification mode is affected-local / CI-final. Review tier is elevated integration risk: a major bundler change affects generated assets, dynamic imports, dev-server behavior, and Tauri packaging.
+This work uses the isolated worktree `D:/worktrees/tuari_react_hono/t3-fda16603-90dbbdab8f8a1ead`, branch `t3/fda16603`, based at `2e73cc79e820fcb9c78d06a698124b6459b5f9a0`. The worktree was clean at initial assessment. The parent then merged `origin/develop` at `6e1936d20a39aae8b1b49bd764849808492f4928` and changed the web manifest and lockfile. Verification mode is focused-local / CI-final-pending. Review tier is elevated integration risk: a major bundler change affects generated assets, dynamic imports, dev-server behavior, and Tauri packaging.
 
-This is a migration assessment, not an executed upgrade. The package and lockfile changes needed to install Vite 8 are not authorized in this lane. No Vite configuration or dependency files were changed. `apps/web/vite.config.ts` still configures Vite 7 with Rollup-compatible options.
+The parent completed transitive vetting and installed the frozen Vite 8 lockfile. This lane has not changed `apps/web/package.json` or `pnpm-lock.yaml`. The config migration and output assertions passed the focused build, dev-server, and type checks recorded below.
 
 ## Current package state
 
-`apps/web/package.json` declares Vite `7.3.7`, `@vitejs/plugin-react-swc` `^4.2.3`, `@tailwindcss/vite` `^4.2.1`, and Tailwind CSS `^4.2.1`. The lockfile resolves Vite `7.3.7`, plugin-react-swc `4.2.3`, Tailwind Vite `4.2.1`, Tailwind CSS `4.2.1`, and Vitest `5.1.0`.
+The parent's current `apps/web/package.json` pins Vite `8.3.8`, `@vitejs/plugin-react-swc` `4.3.0`, `@tailwindcss/vite` `4.2.2`, and Tailwind CSS `4.2.2`. The generated lock resolves those versions with Vitest `5.1.0`.
 
-The locked plugin peers do not admit Vite 8:
+Before the pin update, the lock resolved Vite `7.3.7`, plugin-react-swc `4.2.3`, and Tailwind Vite/Tailwind CSS `4.2.1`. Their peers excluded Vite 8. Vitest `5.1.0` already accepts Vite `^6.4.0 || ^7.0.0 || ^8.0.0`, so its version did not change.
 
-- `@vitejs/plugin-react-swc@4.2.3` accepts Vite `^4 || ^5 || ^6 || ^7`.
-- `@tailwindcss/vite@4.2.1` accepts Vite `^5.2.0 || ^6 || ^7`.
-- `vitest@5.1.0` already accepts Vite `^6.4.0 || ^7.0.0 || ^8.0.0`. No Vitest version change is currently indicated.
+The parent vetted the four direct versions and the full resolved transitive set, including Rolldown `1.2.19`, which Vite resolves through its `~1.2.18` range.
 
-Candidate minimum direct-package set for the parent to vet and authorize:
+The lock's `tinyglobby`/`fdir` peer pair is partly pre-existing: the base lock already contains `tinyglobby@0.2.17` with `fdir@6.5.0(picomatch@4.0.7)` and the `fdir` peer snapshot. The new Vite importer moves from `tinyglobby@0.2.15` and `picomatch@4.0.4` to `tinyglobby@0.2.17` and `picomatch@4.0.7`. Do not treat the pair's pre-existence as proof that the Vite importer's change is harmless.
+
+Parent-vetted direct package set:
 
 | Package | Candidate version | Reason |
 | --- | --- | --- |
@@ -25,7 +25,13 @@ Candidate minimum direct-package set for the parent to vet and authorize:
 | `@tailwindcss/vite` | `4.2.2` | First queried stable version whose Vite peer range includes `^8`. It depends on matching Tailwind `4.2.2` packages. |
 | `tailwindcss` | `4.2.2` | Align the direct Tailwind package with the selected Vite plugin's exact `4.2.2` dependencies. |
 
-These are candidates, not authorization to fetch or install. The parent must vet each candidate and the complete resolved transitive bundle before authorizing the frozen-lockfile dependency step. The existing ranges in `apps/web/package.json` allow these compatible versions, but the lock currently pins the older releases. No package manifest or lockfile was edited.
+The parent owns the exact package pins and generated lockfile. The parent completed the transitive review and installed the frozen lockfile with pnpm `12.23.0` under Node `22.14.0` (native ABI `127`). The first install attempt timed out after 180 seconds on registry requests; the preserved retry completed in two seconds with all 716 packages reused and no downloads. `prepare` ran Husky only. The install log also reports that `agent-browser` and `impeccable` require Node 24; do not run those tools under Node 22.
+
+The install logs are `C:/Users/sensei57/AppData/Local/Temp/vite8-parent-install.log` and `C:/Users/sensei57/AppData/Local/Temp/vite8-parent-install-retry.log`. The parent recorded the package review in `C:/Users/sensei57/AppData/Local/Temp/vite8-transitive-vet.json`.
+
+The parent reviewed 69 newly resolved packages. OSV and deps.dev returned no advisories for the queried versions, and the GitHub advisory checks for Rolldown, Lightning CSS, PostCSS, source-map-js, and the direct packages found none. No new package name or unestablished lookalike entered the lock.
+
+Three resolved packages lack registry build attestations: `lightningcss@1.32.0` and `1.33.0` from the official Parcel repository, `source-map-js@1.2.4`, and `@tybys/wasm-util@0.10.5`. The vet records one maintainer and substantial weekly downloads for each. The parent accepted these residuals for this requested toolchain update. `@emnapi` 2 beta packages belong to an optional WASM branch, have attestations, and are not direct runtime dependencies of the web app.
 
 ## Migration facts from official documentation
 
@@ -45,7 +51,7 @@ The Vite 8 migration guide also updates the default `baseline-widely-available` 
 
 ## Existing behavior to preserve
 
-`apps/web/vite.config.ts` is the Vite config interface for the web app and is merged into `apps/web/vite.connected-exact.config.ts`. The migration should leave these contracts intact:
+`apps/web/vite.config.ts` configures the web app and is merged into `apps/web/vite.connected-exact.config.ts`. The migration retains these contracts:
 
 - Vendor grouping by package root and the current named chunks (`vendor-react`, `vendor-tanstack`, `vendor-i18next`, `vendor-zod`, `vendor-fuse`, `vendor-orpc`, `vendor-auth`, and `vendor-ui`). The current function also normalizes Windows separators and avoids grouping unrecognized packages.
 - Build-time Arabic font preload injection. `apps/web/src/web-hygiene/prod-html.test.ts` builds the real app and checks the emitted preload URL against the hashed CSS font asset.
@@ -55,17 +61,25 @@ The Vite 8 migration guide also updates the default `baseline-widely-available` 
 - `apps/desktop/src-tauri/tauri.conf.json`'s `frontendDist: ../../web/dist` and build commands. The packaged frontend must contain all referenced JS, CSS, route chunks, and fonts.
 - Vitest 5.1.0 compatibility. Its current Vite peer range includes Vite 8, but its tests must run with the exact Vite instance selected by the updated lock.
 
-Architecture: no module, seam, or interface changed in this assessment. If the later migration only replaces bundler options in the existing config, record `architecture: no seam moved` in the completed migration design. Keep any architecture review scoped to changed config behavior and direct callers.
+Architecture: no module, seam, or application interface moved. Changes are limited to bundler configuration, the Vitest config path expression recommended by Vite's native-loader warning, the emitted-output regression test, and the lock-version expectations. Record `architecture: no seam moved`; scope architecture review to these config behaviors and their direct callers.
 
-## Proof required after dependency authorization
+## Verification results
 
-1. In Node 22.14, run the focused web config and production-HTML tests with the approved Vite and plugin versions. Confirm the actual emitted vendor chunks by building a real app entry, and verify dynamic routes still load as separate output chunks.
-2. Run focused dev-server checks for HMR, host binding, and strict-port collision behavior. Exercise both the base config and connected-exact merged config.
-3. Build the web app and inspect emitted JS, CSS, route chunks, and Arabic WOFF2. Confirm the static preload points at the same font referenced by emitted CSS.
-4. Check the generated `apps/web/dist` tree against the Tauri `frontendDist` path and existing packaging configuration. Do not build a Tauri installer unless a concrete gap requires it and the parent authorizes the heavy run.
-5. Run affected lint, typecheck, and Vitest checks. Full suite and production build remain CI-final unless a named CI gap or migration uncertainty justifies a queued local heavy run.
+All commands below used Node `22.14.0` and native ABI `127`. Vite resolved to `8.3.8`, Rolldown to `1.2.19`, plugin-react-swc to `4.3.0`, and Vitest to `5.1.0`.
 
-No tests were run for the Vite 8 migration because this worktree still has the Vite 7.3.7 lock and the parent has not authorized dependency changes. Existing test behavior is documented above; it is not evidence of Vite 8 compatibility.
+1. **Production HTML and chunk graph.** `pnpm --filter @tuari/web exec vitest run src/web-hygiene/prod-html.test.ts --reporter=verbose` passed 2/2 tests. The real Vite build emitted all eight named vendor groups, kept `home-view.tsx` and `inventory-exact-page.tsx` behind dynamic imports, and preserved the static Arabic font preload against emitted CSS. The focused Vitest run took 2.32 seconds. Log: `D:/worktrees/tuari_react_hono/t3-fda16603-90dbbdab8f8a1ead/.scratch/reviews/vite8/prod-html-20261130-002026.log`.
+
+   The first assertion incorrectly required `inventory-exact-page.tsx` itself to be marked as a dynamic entry. Rolldown emits it as a chunk reached through a dynamic import edge instead. The test now checks the emitted chunk graph and passes. Vitest initially warned that `vitest.config.ts` used `__dirname` with the future native config loader. Replacing it with `import.meta.dirname` removed the warning; the passing rerun had no warning.
+
+2. **Dev server.** The focused probe ran against both `vite.config.ts` and `vite.connected-exact.config.ts`. Both served `/` with HTTP 200 from `127.0.0.1`, completed the HMR WebSocket handshake and an update after a source change, and rejected a port collision. The probe took 675 ms for base HMR and 228 ms for connected-exact HMR. Log: `D:/worktrees/tuari_react_hono/t3-fda16603-90dbbdab8f8a1ead/.scratch/reviews/vite8/dev-server-20261130-001623.log`.
+
+3. **Tauri frontend output.** `pnpm --filter @tuari/web run build` passed, including `tsc --noEmit`. The build took 1.48 seconds and emitted 68 JavaScript chunks. A post-build check found eight referenced assets on disk, verified the Arabic preload against its CSS font file, and resolved Tauri's `frontendDist` to the generated `apps/web/dist` directory. Log: `D:/worktrees/tuari_react_hono/t3-fda16603-90dbbdab8f8a1ead/.scratch/reviews/vite8/web-build-20261130-001819.log`. No Tauri installer was built.
+
+4. **Type, lint, and dependency checks.** Direct TypeScript checking passed with exit 0 in 61.1 seconds. ESLint passed for `vite.config.ts`, `vitest.config.ts`, and `src/web-hygiene/prod-html.test.ts` with exit 0 in 4.8 seconds. The dependency-security tests passed 6/6 and dependency-audit tests passed 16/16. Logs are in `.scratch/reviews/vite8/` with the `web-tsc-direct`, `web-eslint-direct`, `dependency-security`, and `dependency-audit` prefixes. `git diff --check` passed.
+
+   The first web typecheck ran before `packages/contracts/dist` existed and before the package-root helper rejected an undefined path segment. It failed with missing `@tuari/contracts` declarations and `TS2345` at `vite.config.ts`. The production test's setup built contracts, the helper now guards that path, and the later typechecks passed. Preserved failure log: `.scratch/reviews/vite8/web-typecheck-initial-failure.log`.
+
+The full web test suite, browser navigation tests, CI checks, and Tauri packaging were not run. The route check proves emitted dynamic import edges, not a browser navigation through every route. CI acceptance remains pending; this lane did not run a full suite, browser suite, Tauri build, or installer.
 
 ## Applied lessons
 
