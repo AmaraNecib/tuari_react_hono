@@ -15,9 +15,22 @@
 import {
   createPrivateKey,
   createPublicKey,
+  randomBytes,
   sign as ed25519Sign,
 } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LICENSE_TYPES = ["perpetual", "subscription", "trial"];
@@ -192,6 +205,81 @@ function getArg(args, name) {
   return value;
 }
 
+function makeWindowsOutputPrivate(path) {
+  const script = [
+    "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "$sid = $identity.User",
+    "$acl = New-Object Security.AccessControl.FileSecurity",
+    "$acl.SetAccessRuleProtection($true, $false)",
+    "$acl.SetOwner($sid)",
+    "$rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)",
+    "$acl.AddAccessRule($rule)",
+    "Set-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -AclObject $acl -ErrorAction Stop",
+    "$actual = Get-Acl -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -ErrorAction Stop",
+    "$rules = @($actual.Access)",
+    "if ($actual.Owner -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+  ].join('; ');
+  const result = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      encoding: "utf8",
+      env: { ...process.env, TUARI_LICENSE_OUTPUT_PATH: path },
+      windowsHide: true,
+    },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `cannot establish and verify owner-only Windows ACL for license output: ${result.error?.message ?? result.stderr.trim() ?? `exit ${result.status}`}`,
+    );
+  }
+}
+
+function writePrivateOutput(outputPath, contents) {
+  const target = resolve(outputPath);
+  try {
+    const existing = lstatSync(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error("--output must name a regular file, not a symlink or directory");
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  const stagingPath = join(
+    dirname(target),
+    `.${basename(target)}.${process.pid}.${randomBytes(12).toString("hex")}.tmp`,
+  );
+  let descriptor;
+  let ownsStagingPath = false;
+  try {
+    descriptor = openSync(stagingPath, "wx", 0o600);
+    ownsStagingPath = true;
+    if (process.platform === "win32") {
+      makeWindowsOutputPrivate(stagingPath);
+    } else {
+      chmodSync(stagingPath, 0o600);
+    }
+    writeFileSync(descriptor, contents, { encoding: "utf8" });
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(stagingPath, target);
+  } catch (error) {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch {}
+    }
+    if (ownsStagingPath) {
+      try { unlinkSync(stagingPath); } catch (cleanupError) {
+        if (cleanupError.code !== "ENOENT") {
+          throw new AggregateError([error, cleanupError], "license output failed and private staging cleanup failed");
+        }
+      }
+    }
+    throw error;
+  }
+}
+
 function generateId(length) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   let result = "";
@@ -300,11 +388,8 @@ export function main(args = process.argv.slice(2)) {
   );
 
   if (outputPath) {
-    // The license carries the customer's name, email, and a transferable
-    // value. Keep it owner-only; chmod covers a pre-existing file whose mode
-    // writeFileSync would otherwise leave untouched.
-    writeFileSync(outputPath, `${license}\n`, { encoding: "utf8", mode: 0o600 });
-    chmodSync(outputPath, 0o600);
+    // Publish only after the empty staging file has owner-only access controls.
+    writePrivateOutput(outputPath, `${license}\n`);
     process.stderr.write(
       `Signed license written to ${outputPath}\nSend this file to the customer; they activate it in Settings → License.\n`,
     );

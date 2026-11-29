@@ -10,8 +10,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { statSync, chmodSync } from 'node:fs';
+import { mkdtemp, writeFile, readFile, rm, symlink, lstat, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,22 @@ async function makeTestKey(dir) {
 
 function runCli(args) {
   return spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
+}
+
+function readWindowsAcl(path) {
+  const script = [
+    "$acl = Get-Acl -LiteralPath $env:TUARI_LICENSE_TEST_PATH",
+    "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "$sid = $identity.User.Value",
+    "$rules = @($acl.Access | ForEach-Object { [pscustomobject]@{ sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; type = $_.AccessControlType.ToString(); rights = [int]$_.FileSystemRights; inherited = $_.IsInherited } })",
+    "[pscustomobject]@{ owner = $acl.Owner; identity = $identity.Name; sid = $sid; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+  ].join('; ');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    env: { ...process.env, TUARI_LICENSE_TEST_PATH: path },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim());
 }
 
 function decodePayload(license) {
@@ -324,7 +340,9 @@ test('--output writes the same license stdout would print', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tuari-license-cli-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const key = await makeTestKey(dir);
-  const outPath = join(dir, 'customer-license.lic');
+  const outPath = join(dir, 'Customer & (private).lic');
+  await writeFile(outPath, 'pre-existing permissive contents');
+  if (process.platform !== 'win32') chmodSync(outPath, 0o644);
 
   const result = runCli([
     '--edition', 'professional',
@@ -343,9 +361,64 @@ test('--output writes the same license stdout would print', async (t) => {
   assert.equal(fileContents.trim().split('.').length, 2);
   assert.match(result.stderr, /Signed license written to/);
 
-  // The file carries customer identity; it must not be group/other readable.
-  // Windows does not map POSIX modes, so the check is POSIX-only.
-  if (process.platform !== 'win32') {
+  // The file carries customer identity; verify the platform's actual access control.
+  if (process.platform === 'win32') {
+    const acl = readWindowsAcl(outPath);
+    assert.equal(acl.owner, acl.identity);
+    assert.equal(acl.rules.length, 1);
+    assert.deepEqual(acl.rules[0], {
+      sid: acl.sid,
+      type: 'Allow',
+      rights: 2032127,
+      inherited: false,
+    });
+  } else {
     assert.equal(statSync(outPath).mode & 0o777, 0o600);
   }
+});
+
+test('--output rejects symlink destinations without changing their target', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tuari-license-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const key = await makeTestKey(dir);
+  const target = join(dir, 'existing.lic');
+  const link = join(dir, 'customer-link.lic');
+  await writeFile(target, 'original license bytes');
+  if (process.platform === 'win32') {
+    await symlink(dir, link, 'junction');
+  } else {
+    await symlink(target, link);
+  }
+
+  const result = runCli([
+    '--edition', 'professional', '--issued-to', 'Output Co',
+    '--email', 'output@example.com', '--private-key', key,
+    NON_PRODUCTION, '--output', link,
+  ]);
+
+  assert.notEqual(result.status, 0, 'symlink output must fail closed');
+  assert.match(result.stderr, /symlink|symbolic link/i);
+  assert.equal(await readFile(target, 'utf8'), 'original license bytes');
+  assert.equal((await lstat(link)).isSymbolicLink(), true);
+  assert.equal(result.stdout, '');
+});
+
+test('--output preserves an existing destination when publication fails', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tuari-license-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const key = await makeTestKey(dir);
+  const destination = join(dir, 'existing.lic');
+  const sentinel = join(destination, 'do-not-change.txt');
+  await mkdir(destination);
+  await writeFile(sentinel, 'original bytes');
+
+  const result = runCli([
+    '--edition', 'professional', '--issued-to', 'Output Co',
+    '--email', 'output@example.com', '--private-key', key,
+    NON_PRODUCTION, '--output', destination,
+  ]);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(await readFile(sentinel, 'utf8'), 'original bytes');
+  assert.equal(result.stdout, '');
 });

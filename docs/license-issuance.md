@@ -58,9 +58,14 @@ pass `--allow-nonproduction-key`; the runbook path never needs it.
 The output is the signed wire format the app verifies:
 `<base64url(payload JSON)>.<base64url(signature)>`. The license is the only
 thing printed to stdout, so `> customer.lic` (no `--output`) produces a file the
-app accepts; the human summary goes to stderr. `--output` writes the file with
-owner-only permissions (0600) because it carries the customer's name, email,
-and a transferable license value.
+app accepts; the human summary goes to stderr. `--output` stages the license
+beside its destination and publishes it only after securing the staging file.
+POSIX uses mode `0600`; Windows applies and verifies an ACL granting access only
+to the current user. Failure to establish privacy aborts before license bytes
+are written. Publication replaces an existing regular file atomically; symlinks
+and directories are rejected, and failures before publication leave an existing
+destination unchanged. The file carries the customer's name, email, and a
+transferable license value.
 
 ## Verifying a minted license before sending it
 
