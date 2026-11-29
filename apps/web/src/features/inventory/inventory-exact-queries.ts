@@ -11,14 +11,20 @@ export type ExactInventoryAction =
   | { kind: "createOutbound"; input: ExactInventoryOutboundInput }
   | { kind: "updateCharge"; input: ExactInventoryChargeUpdate }
   | { kind: "voidCharge"; input: ExactInventoryChargeVoid }
-export async function invalidateExactInventoryDebtQueries(queries: QueryClient, owner: string) {
+export async function invalidateExactInventoryDebtQueries(
+  queries: QueryClient,
+  owner: string,
+  refresh = { debts: true, settlements: true, transferHistory: true, commerceDebtViews: true },
+) {
   await queries.invalidateQueries({
     predicate: query => {
       const key = query.queryKey
-      const commerceDebtView = key[0] === "phase1" && key[1] === "workspace" && key[2] === "exact-commerce" && key[4] === owner
+      const commerceDebtView = refresh.commerceDebtViews && key[0] === "phase1" && key[1] === "workspace" && key[2] === "exact-commerce" && key[4] === owner
         && ["invoices", "invoice", "outbounds", "outbound"].includes(String(key[5]))
-      const transferHistory = key[0] === "inventory" && key[1] === "transfer-history" && key[2] === owner
-      return commerceDebtView || transferHistory
+      const exactDebt = refresh.debts && key[0] === "phase1" && key[1] === "workspace" && key[2] === "debts-exact" && key[4] === owner
+      const settlement = refresh.settlements && key[0] === "manual-settlement" && key[3] === owner
+      const transferHistory = refresh.transferHistory && key[0] === "inventory" && key[1] === "transfer-history" && key[2] === owner
+      return commerceDebtView || exactDebt || settlement || transferHistory
     },
   })
 }
@@ -67,5 +73,18 @@ export function useExactInventoryAction(client: ExactInventoryClient) {
       case "updateCharge": return client.updateCharge(command.input)
       case "voidCharge": return client.voidCharge(command.input)
     }
+  }, async (queries, owner, command) => {
+    if (command.kind === "updateCharge" || command.kind === "voidCharge") return
+    const debtChanged = command.kind === "recordPayment"
+      || command.kind === "recordOutboundPayment"
+      || (command.kind === "createInvoice" && command.input.createDebt === true)
+      || (command.kind === "createOutbound" && Number(command.input.debtAmountDzd ?? 0) > 0)
+    await invalidateExactInventoryDebtQueries(queries, owner, {
+      debts: debtChanged,
+      settlements: debtChanged,
+      transferHistory: true,
+      commerceDebtViews: command.kind === "createInvoice" || command.kind === "recordPayment"
+        || command.kind === "recordOutboundPayment" || command.kind === "createOutbound",
+    })
   })
 }

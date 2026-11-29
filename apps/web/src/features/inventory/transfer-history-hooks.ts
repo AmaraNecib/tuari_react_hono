@@ -7,7 +7,7 @@ import { rpcLink } from "@/lib/orpc-client"
 
 const exactHistoryClient = createORPCClient<{ financial: { inventory: ExactInventoryClient } }>(rpcLink)
 
-const transferHistoryKeys = {
+export const transferHistoryKeys = {
   filtered: (owner: string | null, filters: TransferHistoryFilters) => ["inventory", "transfer-history", owner, filters] as const,
   location: (owner: string | null, locationId: string, locationType: "WAREHOUSE" | "PROJECT") =>
     ["inventory", "transfer-history", owner, locationType, locationId] as const,
