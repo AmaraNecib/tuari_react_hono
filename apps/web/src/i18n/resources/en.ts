@@ -10,6 +10,7 @@ export const en = {
       experimentalUnavailable: "Ordinary invoices are not available for this account.",
       experimentalLoadingInvoices: "Loading ordinary invoices…",
       experimentalInvoices: "Ordinary invoices",
+      ordinaryInvoices: "Ordinary invoices",
       experimentalInvoiceTable: "Ordinary invoices table",
       experimentalActualPayment: "Actual paid / received",
       experimentalSettledAmount: "Settled without payment",

@@ -688,6 +688,7 @@ export const ar = {
       "experimentalUnavailable": "الفواتير العادية غير متاحة لهذا الحساب.",
       "experimentalLoadingInvoices": "جار تحميل الفواتير العادية…",
       "experimentalInvoices": "الفواتير العادية",
+      "ordinaryInvoices": "الفواتير العادية",
       "experimentalInvoiceTable": "جدول الفواتير العادية",
       "experimentalActualPayment": "مدفوع / مقبوض فعليًا",
       "experimentalSettledAmount": "مسوّى دون دفع",

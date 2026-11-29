@@ -171,7 +171,7 @@ const invoiceDetailsRoute = createRoute({
 const ordinaryInvoiceDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/ordinary-invoices/$invoiceId",
-  component: ExperimentalInvoiceDetailsRouteComponent,
+  component: OrdinaryInvoiceDetailsRouteComponent,
 })
 const experimentalInvoiceDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -260,6 +260,11 @@ function InvoiceDetailsRouteComponent() {
 
 function ExperimentalInvoicesRouteComponent() {
   return renderHomeView(<HomeView experimentalInvoiceIntent page="invoices" />)
+}
+
+function OrdinaryInvoiceDetailsRouteComponent() {
+  const { invoiceId } = ordinaryInvoiceDetailsRoute.useParams()
+  return renderHomeView(<HomeView experimentalInvoiceIntent invoiceId={invoiceId} page="invoice-details" />)
 }
 
 function ExperimentalInvoiceDetailsRouteComponent() {

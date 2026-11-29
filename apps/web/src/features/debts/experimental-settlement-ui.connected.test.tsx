@@ -158,7 +158,7 @@ function mountOwner(f: Awaited<ReturnType<typeof createFixture>>, client: AppCli
   return bound
 }
 
-it("confirms and reverses an invoice settlement, refreshes the mounted detail, and links invoice history to the experimental route", async () => {
+it("confirms and reverses an invoice settlement, refreshes the mounted detail, and links invoice history to the ordinary route", async () => {
   const f = await createFixture()
   const bound = mountOwner(f, f.ownerClient)
   const invoiceClient = bound.financial.experimentalInvoices
@@ -187,7 +187,7 @@ it("confirms and reverses an invoice settlement, refreshes the mounted detail, a
   const paymentReadsBeforeReverse = vi.mocked(invoiceClient.listPayments).mock.calls.length
   const settlementArticle = await screen.findByRole("article", { name: "تسوية مسجلة" })
   const invoiceLink = within(settlementArticle).getByRole("link", { name: /EXP-615-UI/ })
-  expect(invoiceLink.getAttribute("href")).toBe(`/experimental/invoices/${encodeURIComponent(f.invoice.id)}`)
+  expect(invoiceLink.getAttribute("href")).toBe(`/ordinary-invoices/${encodeURIComponent(f.invoice.id)}`)
   expect(settlementArticle.textContent).toContain("اعكس هذه التسوية قبل إلغاء الفاتورة المرتبطة بها.")
 
   const readsBeforeReverse = vi.mocked(invoiceClient.getInvoice).mock.calls.length
