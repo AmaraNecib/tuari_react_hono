@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createDatabaseConnection } from "./factory";
 import { ensureFreshExactApplicationSchema } from "./fresh-exact-schema";
@@ -37,13 +41,19 @@ it("creates and reattests only the supported profile identity on the settled phy
 });
 
 it.each(["exact", "experimental"] as const)("refuses the existing %s profile without writes", async kind => {
-  const db = createDatabaseConnection(":memory:", "", { journalMode: "preserve" });
+  const path = join(mkdtempSync(join(tmpdir(), `tuari-615-supported-refuse-${kind}-`)), "app.sqlite");
+  let db = createDatabaseConnection(path, "", { journalMode: "preserve" });
   try {
     if (kind === "exact") await ensureFreshExactApplicationSchema(db);
     else await ensureFreshExperimentalInvoiceSettlementSchema(db);
+    db.close();
+    const beforeHash = createHash("sha256").update(readFileSync(path)).digest("hex");
+    db = createDatabaseConnection(path, "", { journalMode: "preserve" });
     const before = snapshot(db);
     await expect(ensureFreshSupportedInvoiceSettlementSchema(db)).rejects.toThrow(/supported invoice settlement schema/i);
     expect(snapshot(db)).toEqual(before);
+    db.close();
+    expect(createHash("sha256").update(readFileSync(path)).digest("hex")).toBe(beforeHash);
   } finally {
     db.close();
   }
