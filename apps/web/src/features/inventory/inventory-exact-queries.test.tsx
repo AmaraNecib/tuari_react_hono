@@ -7,7 +7,8 @@ import { sessionQueryKey } from "@/features/app-shell/workspace-keys"
 import { useExactDebtDetail, useExactDebtSummary } from "@/features/debts/debts-exact-queries"
 import { settlementClientPrefix } from "@/features/debts/settlement-client"
 import { transferHistoryKeys } from "./transfer-history-hooks"
-import { useExactInventoryAction } from "./inventory-exact-queries"
+import { useExactInventoryAction, type ExactInventoryAction } from "./inventory-exact-queries"
+import { exactCommercePrefix } from "@/features/shared/exact-commerce-queries"
 
 const clients: QueryClient[] = []
 afterEach(() => { cleanup(); clients.splice(0).forEach(query => query.clear()) })
@@ -23,6 +24,9 @@ function fixture() {
   const recordPayment = vi.fn(async () => "saved")
   const inventoryClient = {
     recordPayment,
+    recordOutboundPayment: vi.fn(async () => "saved"),
+    createInvoice: vi.fn(async () => "created"),
+    createOutbound: vi.fn(async () => "created"),
     transferAsset: vi.fn(async () => "transferred"),
     updateCharge: vi.fn(async () => "updated"),
   } as unknown as ExactInventoryClient
@@ -146,4 +150,42 @@ it("refreshes filtered and location transfer history without refetching debt rea
   expect(query.getQueryState(otherHistoryKey)?.isInvalidated).toBe(false)
   expect(query.getQueryState(detailKey)?.isInvalidated).toBe(false)
   expect(debt.result.current.data).toEqual({ balance: 100 })
+})
+
+const invoiceInput = {
+  requestId: "pending", warehouseId: "warehouse-1",
+  entries: [{ kind: "CONSUMABLE" as const, itemDefinitionId: "item-1", quantity: 1, unitPriceDzd: "100.00" }],
+}
+const outboundInput = {
+  requestId: "pending", fromType: "WAREHOUSE" as const, fromId: "warehouse-1",
+  counterpartyId: "party-1", transferType: "SALE" as const,
+  items: [{ itemId: "item-1", optionId: "balance-1", quantity: 1, unitPriceDzd: "100.00" }],
+}
+const creationCases: { name: string; command: ExactInventoryAction; changesDebt: boolean }[] = [
+  { name: "outbound payment", command: { kind: "recordOutboundPayment", input: { requestId: "pending", transferId: "transfer-1", amountDzd: "40.00" } }, changesDebt: true },
+  { name: "debt invoice", command: { kind: "createInvoice", input: { ...invoiceInput, createDebt: true, externalCounterpartyId: "party-1", paymentInputType: "AMOUNT", paidAmountDzd: "0.00" } }, changesDebt: true },
+  { name: "paid invoice", command: { kind: "createInvoice", input: { ...invoiceInput, createDebt: false } }, changesDebt: false },
+  { name: "outbound debt", command: { kind: "createOutbound", input: { ...outboundInput, debtAmountDzd: "100.00" } }, changesDebt: true },
+  { name: "zero outbound debt", command: { kind: "createOutbound", input: { ...outboundInput, debtAmountDzd: "0.00" } }, changesDebt: false },
+  { name: "absent outbound debt", command: { kind: "createOutbound", input: outboundInput }, changesDebt: false },
+]
+
+it.each(creationCases)("refreshes the affected owner caches after $name", async ({ command, changesDebt }) => {
+  balance.value = 100
+  const { query, wrapper, inventoryClient, debt, debtKey } = fixture()
+  await waitFor(() => expect(debt.result.current.data).toEqual({ balance: 100 }))
+  const detailKey = [...debtKey.slice(0, 5), "detail", "debt-1"]
+  const settlementPrefix = settlementClientPrefix(settlementClient as never, "owner")
+  const candidateKey = [...settlementPrefix, "party-1", "originals"]
+  const settlementHistoryKey = [...settlementPrefix, "party-1", "history", 0]
+  const transferKeys = [transferHistoryKeys.filtered("owner", filters), transferHistoryKeys.location("owner", "warehouse-1", "WAREHOUSE")]
+  const commerce = [...exactCommercePrefix(inventoryClient), "owner"]
+  const outboundKeys = [[...commerce, "outbounds"], [...commerce, "outbound", "transfer-1"]]
+  const otherOwnerKey = [...debtKey.slice(0, 4), "other", "detail", "debt-1"]
+  for (const key of [detailKey, candidateKey, settlementHistoryKey, ...transferKeys, ...outboundKeys, otherOwnerKey]) query.setQueryData(key, { marker: "cached" })
+  const mutation = renderHook(() => useExactInventoryAction(inventoryClient), { wrapper })
+  await act(async () => { await mutation.result.current.mutateAsync(command) })
+  for (const key of [detailKey, candidateKey, settlementHistoryKey]) expect(query.getQueryState(key)?.isInvalidated).toBe(changesDebt)
+  for (const key of [...transferKeys, ...outboundKeys]) expect(query.getQueryState(key)?.isInvalidated).toBe(true)
+  expect(query.getQueryState(otherOwnerKey)?.isInvalidated).toBe(false)
 })
