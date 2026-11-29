@@ -194,6 +194,23 @@ describe("expense wildcard middleware with encoded line terminators", () => {
       expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
 
       dependencies.sessionService.getCurrentUser.mockResolvedValue({
+        id: "unprivileged",
+        permissions: [],
+      });
+      dependencies.expenseAttachments.list.mockClear();
+      dependencies.expenseAttachments.add.mockClear();
+      dependencies.expenseAttachments.download.mockClear();
+      const denied = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(denied.map(response => response.status)).toEqual([403, 403, 403]);
+      expect(dependencies.expenseAttachments.list).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.add).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue({
         id: "reader-writer",
         permissions: ["expenses:read", "expenses:update"],
       });
