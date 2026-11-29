@@ -15,9 +15,22 @@
 import {
   createPrivateKey,
   createPublicKey,
+  randomBytes,
   sign as ed25519Sign,
 } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LICENSE_TYPES = ["perpetual", "subscription", "trial"];
@@ -192,6 +205,100 @@ function getArg(args, name) {
   return value;
 }
 
+function createPrivateWindowsStage(path) {
+  const script = [
+    "$stream = $null",
+    "$created = $false",
+    "try {",
+    "  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "  $sid = $identity.User",
+    "  $acl = New-Object Security.AccessControl.FileSecurity",
+    "  $acl.SetAccessRuleProtection($true, $false)",
+    "  $acl.SetOwner($sid)",
+    "  $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)",
+    "  $acl.AddAccessRule($rule)",
+    "  $stream = [IO.FileStream]::new($env:TUARI_LICENSE_OUTPUT_PATH, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough, $acl)",
+    "  $created = $true",
+    "  $actual = [IO.File]::GetAccessControl($env:TUARI_LICENSE_OUTPUT_PATH)",
+    "  $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))",
+    "  if ($actual.GetOwner([Security.Principal.NTAccount]).Value -ne $identity.Name -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) { throw 'Could not verify owner-only license output ACL' }",
+
+    "} catch {",
+    "  if ($stream) { $stream.Dispose(); $stream = $null }",
+    "  if ($created) { Remove-Item -LiteralPath $env:TUARI_LICENSE_OUTPUT_PATH -Force -ErrorAction SilentlyContinue }",
+    "  throw",
+    "} finally { if ($stream) { $stream.Dispose() } }",
+  ].join('; ');
+  const powershell = join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const result = spawnSync(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      encoding: "utf8",
+      env: { ...process.env, TUARI_LICENSE_OUTPUT_PATH: path },
+      windowsHide: true,
+    },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `cannot create and verify owner-only Windows license staging file: ${result.error?.message ?? result.stderr.trim() ?? `exit ${result.status}`}`,
+    );
+  }
+}
+
+export function writePrivateOutput(outputPath, contents, operations = {}) {
+  const target = resolve(outputPath);
+  try {
+    const existing = lstatSync(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error("--output must name a regular file, not a symlink or directory");
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  const stagingPath = join(
+    dirname(target),
+    `.tuari-license-${randomBytes(12).toString("hex")}.tmp`,
+  );
+  let descriptor;
+  let ownsStagingPath = false;
+  try {
+    if (process.platform === "win32") {
+      createPrivateWindowsStage(stagingPath);
+      ownsStagingPath = true;
+      descriptor = openSync(stagingPath, "r+");
+    } else {
+      descriptor = openSync(stagingPath, "wx", 0o600);
+      ownsStagingPath = true;
+      chmodSync(stagingPath, 0o600);
+    }
+    (operations.writeFileSync ?? writeFileSync)(descriptor, contents, { encoding: "utf8" });
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+    (operations.renameSync ?? renameSync)(stagingPath, target);
+  } catch (error) {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch {}
+    }
+    if (ownsStagingPath) {
+      try { unlinkSync(stagingPath); } catch (cleanupError) {
+        if (cleanupError.code !== "ENOENT") {
+          throw new AggregateError([error, cleanupError], "license output failed and private staging cleanup failed");
+        }
+      }
+    }
+    throw error;
+  }
+}
+
 function generateId(length) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   let result = "";
@@ -201,7 +308,7 @@ function generateId(length) {
   return result;
 }
 
-export function main(args = process.argv.slice(2)) {
+export function main(args = process.argv.slice(2), { writeOutput = writePrivateOutput } = {}) {
   if (args.includes("--help") || args.includes("-h") || args.length === 0) {
     process.stdout.write(usage());
     return 0;
@@ -294,21 +401,18 @@ export function main(args = process.argv.slice(2)) {
   const signature = ed25519Sign(null, payloadBytes, signingKey);
   const license = `${base64Url(payloadBytes)}.${base64Url(signature)}`;
 
-  // Summary is human-facing; keep it on stderr so stdout is exactly the license.
-  process.stderr.write(
-    `Generated license:\n  ID: ${licenseId}\n  Edition: ${edition}\n  Customer: ${issuedTo}\n  Type: ${licenseType}\n  Expires: ${validUntil ?? "never (perpetual)"}\n`,
-  );
+  // Keep customer details off stderr until private output publication succeeds.
+  const summary = `Generated license:\n  ID: ${licenseId}\n  Edition: ${edition}\n  Customer: ${issuedTo}\n  Type: ${licenseType}\n  Expires: ${validUntil ?? "never (perpetual)"}\n`;
 
   if (outputPath) {
-    // The license carries the customer's name, email, and a transferable
-    // value. Keep it owner-only; chmod covers a pre-existing file whose mode
-    // writeFileSync would otherwise leave untouched.
-    writeFileSync(outputPath, `${license}\n`, { encoding: "utf8", mode: 0o600 });
-    chmodSync(outputPath, 0o600);
+    // Publish only after the empty staging file has owner-only access controls.
+    writeOutput(outputPath, `${license}\n`);
+    process.stderr.write(summary);
     process.stderr.write(
       `Signed license written to ${outputPath}\nSend this file to the customer; they activate it in Settings → License.\n`,
     );
   } else {
+    process.stderr.write(summary);
     process.stdout.write(`${license}\n`);
   }
 

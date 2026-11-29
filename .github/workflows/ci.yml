@@ -154,6 +154,10 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test Windows license output privacy
+        if: runner.os == 'Windows' && needs.detect.outputs.rust == 'true'
+        run: node --test tests/generate-license.test.mjs
+
       - uses: pnpm/action-setup@v4
         if: needs.detect.outputs.rust == 'true'
 
