@@ -117,12 +117,14 @@ describe.each(["memory", "plain", "keyed"] as const)("exact debt lifecycle parit
     expect(settlement[0]).toMatchObject({ signedAmountDzd: "-9.00", targetEntryId: opening.id });
     expect(service.settleAccount({ requestId: "settle", debtAccountId: account.id })).toEqual(settlement);
     expect(() => service.voidEntry({ requestId: "bad-void", entryId: correction.id, voidReason: "Would overpay" })).toThrow(/settled/);
-    expect(service.getAccount(account.id).currentBalance).toBe("0.00");
+    expect(service.getAccount(account.id)).toMatchObject({ currentBalance: "0.00", status: "SETTLED" });
     expect(service.listEntries(account.id).find(row => row.id === correction.id)?.status).toBe("LIVE");
     service.voidEntry({ requestId: "undo-settlement", entryId: settlement[0]!.id, voidReason: "Payment reversed" });
     expect(service.remaining(opening.id)).toBe("9.00");
+    expect(service.getAccount(account.id)).toMatchObject({ currentBalance: "9.00", status: "OPEN" });
     service.voidEntry({ requestId: "undo-correction", entryId: correction.id, voidReason: "Agreement reversed" });
     expect(service.remaining(opening.id)).toBe("7.00");
+    expect(service.getAccount(account.id)).toMatchObject({ currentBalance: "7.00", status: "OPEN" });
   });
   it("preserves signed credit obligations and their recorded correction and settlement reversals", () => {
     const { service } = setup(kind);
