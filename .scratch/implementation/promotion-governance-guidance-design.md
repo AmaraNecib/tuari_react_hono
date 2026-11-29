@@ -8,7 +8,7 @@ Verification mode: `focused-local / CI-final-enforced`, as supplied by the paren
 
 ## Risk and scope
 
-Elevated security and authority risk. The install guide currently tells customers to bypass an unsigned-installer warning, asks them to transfer a signed license file to support, and the release runbook instructs an operator to push `develop` directly to protected `main`. These are guidance defects with security, entitlement and branch-protection consequences. This patch is limited to `docs/customer-install-guide.md`, `docs/release.md`, and this design note.
+Elevated security and authority risk. At the supplied base, the install guide told customers to bypass an unsigned-installer warning and asked them to transfer a signed license file to support. The release runbook instructed an operator to push `develop` directly to protected `main`. Those guidance defects had security, entitlement and branch-protection consequences. This patch is limited to `docs/customer-install-guide.md`, `docs/release.md`, and this design note.
 
 The promotion change will require an owner-authorized PR from `develop` to `main`, current-head CI/reviews and effective protection. It will not grant this lane or release captain permission to publish or merge. License support wording will use only issuance metadata and the existing owner-approved route; it will not request the `.lic` artifact or invent a portal. Installer guidance will stop on an OS warning and refer to the existing exact-artifact approval gates.
 
