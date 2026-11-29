@@ -7,6 +7,28 @@ import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = (file) => readFileSync(path.join(root, file), 'utf8');
 
+test('pnpm 12 pin inherits through setup actions without widening build approvals', () => {
+  const manifest = JSON.parse(read('package.json'));
+  const workspace = read('pnpm-workspace.yaml');
+  assert.equal(manifest.packageManager, 'pnpm@12.23.0');
+  const buildPolicy = workspace.match(/^allowBuilds:\r?\n([\s\S]*?)(?=^[^\s#]|$(?![\s\S]))/m)?.[1];
+  assert.ok(buildPolicy, 'allowBuilds policy must exist');
+  const approvals = [...buildPolicy.matchAll(/^  ([^\s#][^:]*):\s*(true|false)\s*$/gm)]
+    .map(([, name, value]) => [name, value]);
+  assert.deepEqual(approvals, [['better-sqlite3', 'true'], ['prisma', 'true']]);
+  assert.doesNotMatch(workspace, /^onlyBuiltDependencies:/m);
+  assert.doesNotMatch(workspace, /better-sqlite3-multiple-ciphers/);
+
+  const workflows = ['ci.yml', 'beta.yml', 'nightly.yml', 'release.yml'];
+  for (const file of workflows) {
+    const content = read(`.github/workflows/${file}`);
+    assert.match(content, /uses: pnpm\/action-setup@v4/);
+    assert.doesNotMatch(content, /uses: pnpm\/action-setup@v4\s*\n\s+with:/);
+    assert.match(content, /install --frozen-lockfile/);
+  }
+  assert.match(read('.github/workflows/ci.yml'), /node-version: ['\"]?22/);
+});
+
 test('review reports are ignored and not tracked without deleting local history', () => {
   const tracked = execFileSync('git', ['ls-files', '.scratch/reviews'], { cwd: root, encoding: 'utf8' });
   assert.equal(tracked.trim(), '');
