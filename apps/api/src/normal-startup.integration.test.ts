@@ -67,12 +67,58 @@ async function rpc(run: Running, path: string, input: unknown = null, token = ""
   const response = await fetch(run.base + "/rpc/" + path, { method: "POST", headers: { origin, "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ json: input }) });
   return { status: response.status, body: await response.json() as { json: Record<string, unknown> } };
 }
+async function createSupportedSettlementOverHttp(run: Running, token: string) {
+  const partyResponse = await rpc(run, "externalCounterpartiesCreate", { fullName: "Startup settlement party", phoneNumber: "0555123671" }, token);
+  expect(partyResponse.status).toBe(200);
+  const party = partyResponse.body.json as { success: boolean; item: { id: string } };
+  expect(party.success).toBe(true);
+  const draftResponse = await rpc(run, "financial/experimentalInvoices/createInvoice", {
+    requestId: "startup-invoice-draft", counterpartyType: "EXTERNAL_COUNTERPARTY", counterpartyId: party.item.id,
+    supplierName: "Startup supplier", invoiceNumber: "STARTUP-615-001", direction: "PURCHASE",
+    lineItems: [{ description: "Materials", source: { mode: "agreed-total", total: "100.00", quantity: "1" } }],
+  }, token);
+  expect(draftResponse.status).toBe(200);
+  const draft = draftResponse.body.json as { id: string };
+  const receiveResponse = await rpc(run, "financial/experimentalInvoices/receiveInvoice", { requestId: "startup-invoice-receive", id: draft.id }, token);
+  expect(receiveResponse.status).toBe(200);
+  const invoice = receiveResponse.body.json as { id: string; debtEntryId: string };
+  const paymentResponse = await rpc(run, "financial/experimentalInvoices/createPayment", {
+    requestId: "startup-invoice-payment", counterpartyType: "EXTERNAL_COUNTERPARTY", counterpartyId: party.item.id,
+    direction: "PURCHASE", paymentDate: "2026-11-25T00:00:00.000Z", paymentMethod: "BANK_TRANSFER",
+    totalAmount: "20.00", allocations: [{ invoiceId: invoice.id, amount: "20.00" }],
+  }, token);
+  expect(paymentResponse.status).toBe(200);
+  const payment = paymentResponse.body.json as { id: string };
+  const debtResponse = await rpc(run, "financial/debts/create", {
+    requestId: "startup-manual-receivable", partyType: "EXTERNAL_COUNTERPARTY", externalCounterpartyId: party.item.id,
+    direction: "RECEIVABLE", openingBalanceDzd: "80.00", reasonCategory: "OTHER", reasonDetail: "Startup settlement proof",
+  }, token);
+  expect(debtResponse.status).toBe(200);
+  const debt = debtResponse.body.json as { id: string };
+  const detailResponse = await rpc(run, "financial/debts/detail", { id: debt.id }, token);
+  expect(detailResponse.status).toBe(200);
+  const detail = detailResponse.body.json as { entries: { id: string }[] };
+  const pair = {
+    externalCounterpartyId: party.item.id, payableOriginalEntryId: invoice.debtEntryId,
+    receivableOriginalEntryId: detail.entries[0]!.id, currency: "DZD", amountDzd: "80.00",
+  };
+  const confirmInput = {
+    ...pair, requestId: "startup-invoice-settlement", expectedPayableRemainingDzd: "80.00", expectedReceivableRemainingDzd: "80.00",
+  };
+  const confirmResponse = await rpc(run, "financial/experimentalSettlement/confirm", confirmInput, token);
+  expect(confirmResponse.status).toBe(200);
+  expect(await rpc(run, "financial/experimentalInvoices/getInvoice", { id: invoice.id }, token)).toMatchObject({
+    status: 200, body: { json: { status: "SETTLED", totalAmount: "100.00", paidAmount: "20.00", settledAmount: "80.00", remainingAmount: "0.00" } },
+  });
+  return { invoiceId: invoice.id, paymentId: payment.id, confirmInput, confirmed: confirmResponse.body.json };
+}
 
 describe("normal API entry", { timeout: 60_000 }, () => {
   it.each([["", "env"], ["normal-key-558", "env"], ["config-only-key-558", "file"]] as const)("boots empty file, authenticates HTTP and reopens exact state (%s, %s)", async (key, keySource) => {
     const directory = workspace();
     writeFileSync(join(directory, "application.sqlite"), "");
     let run = await launch(directory, key, "sqlite", keySource);
+    let settlementFlow: Awaited<ReturnType<typeof createSupportedSettlementOverHttp>> | undefined;
     await ready(run);
     expect((await rpc(run, "authSetupStatus")).body.json).toMatchObject({ hasUsers: false });
     const bootstrap = await rpc(run, "authBootstrap", { name: "Normal owner", phone: "0612345678", password: "password123" });
@@ -85,7 +131,8 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     expect((await rpc(run, "financial/metadata")).status).toBe(401);
     const metadata = await rpc(run, "financial/metadata", null, token);
     expect(metadata.status).toBe(200);
-    expect(metadata.body.json).toHaveProperty("roles");
+    expect(metadata.body.json).toMatchObject({ capabilities: { experimentalInvoiceSettlement: true, experimentalSettlement: true } });
+    if (!key) settlementFlow = await createSupportedSettlementOverHttp(run, token);
     // This exact-only response cannot be served by the legacy root.
     const report = await rpc(run, "financial/reports/generate", { type: "DEBT" }, token);
     expect(report.status).toBe(200);
@@ -98,7 +145,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     expect(backup.body.json.lastBackupPath).toEqual(expect.any(String));
     expect(existsSync(backup.body.json.lastBackupPath as string)).toBe(true);
     const snapshot = createDatabaseConnection(join(backup.body.json.lastBackupPath as string, "tuari.sqlite"), key);
-    expect(snapshot.prepare("SELECT count(*) AS n FROM exact_money_schema").get()).toEqual({ n: 5 });
+    expect(snapshot.prepare("SELECT count(*) AS n FROM exact_money_schema").get()).toEqual({ n: 6 });
     snapshot.close();
     await stop(run);
     if (key) {
@@ -108,13 +155,28 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     const db = createDatabaseConnection(run.databasePath, key);
     expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(db.prepare("SELECT slice FROM exact_money_schema ORDER BY slice").all()).toEqual([
-      { slice: "debt" }, { slice: "expenses" }, { slice: "inventory" }, { slice: "invoice" }, { slice: "workforce" },
+      { slice: "debt" }, { slice: "expenses" }, { slice: "inventory" }, { slice: "invoice_supported_settlement" }, { slice: "manual_settlement" }, { slice: "workforce" },
     ]);
+    expect(db.prepare("SELECT key FROM app_schema_state WHERE key='fresh_supported_invoice_settlement_v1'").get()).toBeTruthy();
     db.close();
     run = await launch(directory, key, "sqlite", keySource);
     await ready(run);
     expect((await rpc(run, "authSetupStatus")).body.json).toMatchObject({ hasUsers: true });
     expect((await rpc(run, "financial/metadata", null, token)).status).toBe(200);
+    if (settlementFlow) {
+      const invoice = await rpc(run, "financial/experimentalInvoices/getInvoice", { id: settlementFlow.invoiceId }, token);
+      expect(invoice.body.json).toMatchObject({ status: "SETTLED", paidAmount: "20.00", settledAmount: "80.00", remainingAmount: "0.00" });
+      expect((await rpc(run, "financial/experimentalInvoices/getPayment", { id: settlementFlow.paymentId }, token)).status).toBe(200);
+      expect((await rpc(run, "financial/experimentalSettlement/confirm", settlementFlow.confirmInput, token)).body.json).toEqual(settlementFlow.confirmed);
+      const confirmed = settlementFlow.confirmed as { settlement: { id: string } };
+      const reverse = await rpc(run, "financial/experimentalSettlement/reverse", {
+        requestId: "startup-invoice-reversal", settlementId: confirmed.settlement.id, reason: "Startup reversal proof",
+      }, token);
+      expect(reverse.status).toBe(200);
+      expect((await rpc(run, "financial/experimentalInvoices/getInvoice", { id: settlementFlow.invoiceId }, token)).body.json).toMatchObject({
+        status: "RECEIVED", paidAmount: "20.00", settledAmount: "0.00", remainingAmount: "80.00",
+      });
+    }
     await stop(run);
   });
 
@@ -129,7 +191,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     const run = await launch(directory);
     expect((await run.exit)[0]).toBe(1);
     expect(run.output()).toContain("Failed to start API");
-    expect(run.output()).toContain("Unsupported financial schema");
+    expect(run.output()).toContain("Unsupported supported invoice settlement schema");
     expect(readFileSync(path)).toEqual(before);
   });
 
@@ -145,7 +207,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     const run = await launch(directory);
     expect((await run.exit)[0]).toBe(1);
     expect(run.output()).toContain("Failed to start API");
-    expect(run.output()).toContain("Unsupported financial schema");
+    expect(run.output()).toContain("Unsupported supported invoice settlement schema");
     expect(readFileSync(path)).toEqual(before);
     const after = new Database(path, { readonly: true });
     try { expect(after.pragma("journal_mode", { simple: true })).toBe("delete"); } finally { after.close(); }
@@ -155,7 +217,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     const run = await launch(workspace(), "", "inmemory");
     await expect.poll(() => run.child.exitCode !== null || run.output().includes("API listening"), { timeout: 10_000 }).toBe(true);
     expect(run.child.exitCode).toBe(1);
-    expect(run.output()).toContain("Selected exact root requires sqlite metadata on the shared connection");
+    expect(run.output()).toContain("Selected financial root requires sqlite metadata on the shared connection");
     expect(existsSync(run.databasePath)).toBe(false);
   });
 

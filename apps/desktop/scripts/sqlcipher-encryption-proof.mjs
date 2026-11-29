@@ -88,7 +88,7 @@ export const APPLICATION_ROWS_SQL = "SELECT slice, version FROM exact_money_sche
 
 /** Independent expected startup rows, not a comparison of two possibly empty files. */
 export function assertApplicationRows(rows, label) {
-  const expected = ["debt", "expenses", "inventory", "invoice", "workforce"]
+  const expected = ["debt", "expenses", "inventory", "invoice_supported_settlement", "manual_settlement", "workforce"]
     .map((slice) => ({ slice, version: 1 }));
   if (JSON.stringify(rows) !== JSON.stringify(expected)) {
     throw new Error(`${label}: did not return the expected persisted application rows`);

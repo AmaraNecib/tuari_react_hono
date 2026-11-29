@@ -99,7 +99,8 @@ it("renders exact settlement balances, isolates list cache by client, and loads 
 
   const onOpenInvoice = vi.fn()
   const view = render(<QueryClientProvider client={query}><ExperimentalInvoicesPage client={client} onBackToList={vi.fn()} onOpenInvoice={onOpenInvoice} /></QueryClientProvider>)
-  const table = await screen.findByRole("region", { name: "جدول الفواتير العادية التجريبية" })
+  const table = await screen.findByRole("region", { name: "جدول الفواتير العادية" })
+  expect(screen.getByRole("heading", { level: 1, name: "الفواتير العادية" })).toBeTruthy()
   const settledRow = within(table).getByText("EXP-615-UI-SETTLED").closest("tr")!
   expect(settledRow.textContent).toContain("20.25")
   expect(settledRow.textContent).toContain("80")
@@ -114,7 +115,7 @@ it("renders exact settlement balances, isolates list cache by client, and loads 
   view.rerender(<QueryClientProvider client={query}><ExperimentalInvoicesPage client={secondClient} onBackToList={vi.fn()} onOpenInvoice={onOpenInvoice} /></QueryClientProvider>)
   expect(await screen.findByText("EXP-615-UI-SETTLED")).toBeTruthy()
   expect(secondClientList).toHaveBeenCalled()
-  const clientScopedTable = screen.getByRole("region", { name: "جدول الفواتير العادية التجريبية" })
+  const clientScopedTable = screen.getByRole("region", { name: "جدول الفواتير العادية" })
   const clientScopedRow = within(clientScopedTable).getByText("EXP-615-UI-SETTLED").closest("tr")!
 
   fireEvent.click(within(clientScopedRow).getByRole("button", { name: "تفاصيل EXP-615-UI-SETTLED" }))
@@ -126,7 +127,7 @@ it("renders exact settlement balances, isolates list cache by client, and loads 
   expect(allocationSurface.textContent).toContain("20.25")
   expect(allocationSurface.textContent).toContain("10.25")
   expect(allocationSurface.textContent).toContain("غير موزع")
-  expect(workspaceRoutes.experimentalInvoiceDetails(received.id)).toEqual({ to: "/experimental/invoices/$invoiceId", params: { invoiceId: received.id } })
+  expect(workspaceRoutes.ordinaryInvoiceDetails(received.id)).toEqual({ to: "/ordinary-invoices/$invoiceId", params: { invoiceId: received.id } })
 })
 
 it("does not call experimental invoice RPCs when the explicit server capability is false", async () => {
@@ -144,7 +145,7 @@ it("does not call experimental invoice RPCs when the explicit server capability 
   state.client = { ...raw, financial } as AppClient
   const query = queryClient(state.user)
   render(<QueryClientProvider client={query}><ExperimentalInvoicesPage client={financial.experimentalInvoices} initialInvoiceId="unsupported-id" onBackToList={vi.fn()} onOpenInvoice={vi.fn()} /></QueryClientProvider>)
-  expect((await screen.findByRole("alert")).textContent).toContain("فواتير التسوية التجريبية غير متاحة لهذا الحساب.")
+  expect((await screen.findByRole("alert")).textContent).toContain("الفواتير العادية غير متاحة لهذا الحساب.")
   expect(listInvoices).not.toHaveBeenCalled()
   expect(getInvoice).not.toHaveBeenCalled()
 })
@@ -186,7 +187,7 @@ it("hides an owner's cached invoice when the session changes to a non-owner whos
   query.setQueryData(sessionQueryKey, { user: state.user })
   view.rerender(<QueryClientProvider client={query}><ExperimentalInvoicesPage client={nonOwner.financial.experimentalInvoices} onBackToList={vi.fn()} onOpenInvoice={vi.fn()} /></QueryClientProvider>)
   await screen.findByRole("alert")
-  expect(screen.getByRole("alert").textContent).toContain("فواتير التسوية التجريبية غير متاحة لهذا الحساب.")
+  expect(screen.getByRole("alert").textContent).toContain("الفواتير العادية غير متاحة لهذا الحساب.")
   expect(screen.queryByText("OWNER-CACHED-615")).toBeNull()
   expect(deniedList).not.toHaveBeenCalled()
 })

@@ -17,7 +17,7 @@ it.each(["startup success", "startup failure", "database close failure", "shutdo
   const install = vi.fn<(targets: ShutdownTargets, options?: ShutdownOptions) => void>();
   vi.doMock("./infrastructure/observability/runtime-events", () => ({ createRuntimeSink: () => sink, installRuntimeEvents: vi.fn() }));
   vi.doMock("./config", () => ({ createAppConfig: () => ({}) }));
-  vi.doMock("./app/fresh-exact-dependencies", () => ({ createFreshExactAppDependencies: async () => {
+  vi.doMock("./app/fresh-exact-dependencies", () => ({ createSupportedInvoiceSettlementAppDependencies: async () => {
     if (failure) throw new Error("database initialization failed");
     return { close, backupService: {} };
   } }));
