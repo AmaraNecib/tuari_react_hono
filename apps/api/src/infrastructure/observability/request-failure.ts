@@ -156,7 +156,11 @@ export function resolveFailureMessage(body: unknown): string | undefined {
 
   const error = isRecord(body.error) ? body.error : undefined;
 
-  return firstNonEmptyString([error?.message, body.message]);
+  return firstNonEmptyString([
+    error?.message,
+    body.message,
+    typeof body.error === "string" ? body.error : undefined,
+  ]);
 }
 
 /** Extracts the app/ORPC error code from an ORPC-decoded body. */

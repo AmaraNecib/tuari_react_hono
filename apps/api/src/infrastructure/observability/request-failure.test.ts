@@ -95,6 +95,18 @@ describe("resolveFailureMessage / resolveFailureCode", () => {
     expect(resolveFailureCode(body)).toBe("VALIDATION");
   });
 
+  it("reads a non-empty string error from a failure envelope after existing message candidates", () => {
+    expect(resolveFailureMessage({ success: false, error: "the path is a file, not a folder" })).toBe(
+      "the path is a file, not a folder",
+    );
+    expect(resolveFailureMessage({ error: "fallback", message: "top-level message" })).toBe(
+      "top-level message",
+    );
+    expect(resolveFailureMessage({ error: { message: "object message" }, message: "top-level message" })).toBe(
+      "object message",
+    );
+  });
+
   it("returns undefined for a non-object body", () => {
     expect(resolveFailureMessage("nope")).toBeUndefined();
     expect(resolveFailureCode(null)).toBeUndefined();
