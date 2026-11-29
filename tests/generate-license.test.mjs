@@ -13,7 +13,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { statSync, chmodSync } from 'node:fs';
 import { mkdtemp, writeFile, readFile, rm, symlink, lstat, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -413,10 +413,9 @@ test('--output keeps the old file and emits no customer summary after a post-wri
 });
 
 test('--output accepts a long valid filename without lengthening its staging component', async (t) => {
-  const dir = process.platform === 'win32'
-    ? join(process.env.SystemDrive ?? 'C:', `lic-${process.pid}`)
-    : await mkdtemp(join(tmpdir(), 'lic-'));
-  if (process.platform === 'win32') await mkdir(dir);
+  // Keep the fixture user-writable; the Windows namespace avoids MAX_PATH
+  // without shortening the destination component under test.
+  const dir = toNamespacedPath(await mkdtemp(join(tmpdir(), 'lic-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const key = await makeTestKey(dir);
   const outPath = join(dir, `${'a'.repeat(236)}.lic`);
