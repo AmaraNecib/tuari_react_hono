@@ -1,9 +1,9 @@
 # Windows installer release runbook
 
 How to build, publish, and verify the Tuari Windows installer. Two channels
-exist: `beta` (manual dispatch) and `stable` (tag push). Read the prerequisite
-first: publishing is currently blocked on a branch promotion that an operator
-must perform.
+exist: `beta` (manual dispatch) and `stable` (tag push). The owner must
+explicitly authorize publication and any promotion. This runbook does not grant
+a release captain or lane permission to publish or merge.
 
 ## Prerequisite: the workflow files must exist on `main`
 
@@ -21,19 +21,14 @@ The same rule explains `gh run list --workflow release-metadata.yml` returning
 `404 ... not found on the default branch`. `release.yml` is blocked from the
 other side too: its guard refuses a tag that is not an ancestor of `main`.
 
-`main` is a strict ancestor of `develop` (0 commits on `main` that are not on
-`develop`, 124 the other way), so promotion is a fast-forward. An operator or
-the release captain performs it. A crew lane must never push to `main`.
-
-```bash
-# Fast-forward main to develop. No merge commit is created.
-git fetch origin
-git push origin origin/develop:refs/heads/main
-```
-
-A pull request from `develop` into `main` is equivalent if branch protection is
-added later. After promotion, `beta.yml` is dispatchable and `release.yml`
-accepts tags that are ancestors of `main`.
+Promotion from `develop` to `main` must use an owner-authorized pull request
+that respects the effective `main` branch protection. Do not push directly to
+`main`. Before merge, verify current-head `CI acceptance`, required reviews and
+effective protection; a green local check or historical CI result is not a
+substitute. Only an owner-authorized publisher may create or merge the PR, and
+this runbook grants no such authority. After an authorized promotion,
+`beta.yml` is dispatchable and `release.yml` accepts tags that are ancestors of
+`main`.
 
 ## The YAML defect that made the release workflows unrunnable
 
