@@ -41,6 +41,19 @@ describe("workspace lineage", () => {
     }
   });
 
+  it("atomically claims a new database beneath a missing parent directory", () => {
+    const workspace = open("nested/data/workspace.sqlite");
+    const isNew = claimNewWorkspaceDatabase(workspace.path);
+    expect(isNew).toBe(true);
+    expect(claimNewWorkspaceDatabase(workspace.path)).toBe(false);
+    const db = createDatabaseConnection(workspace.path, "");
+    try {
+      expect(createWorkspaceLineage(db, isNew).getState()).toMatchObject({ status: "ready" });
+    } finally {
+      db.close();
+    }
+  });
+
   it("does not trust copied durable metadata until the owner confirms intent", () => {
     const first = open("workspace.sqlite");
     const db = createDatabaseConnection(first.path, "");

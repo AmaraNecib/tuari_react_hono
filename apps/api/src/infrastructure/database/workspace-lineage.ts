@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
 import { z } from "zod";
 
 import type { BetterSqliteDatabase } from "../../types/sqlite";
@@ -29,6 +30,7 @@ export function claimNewWorkspaceDatabase(databasePath: string): boolean {
   if (databasePath === ":memory:") return true;
   let descriptor: number;
   try {
+    mkdirSync(dirname(databasePath), { recursive: true });
     descriptor = openSync(databasePath, "wx", 0o600);
   } catch {
     return false;

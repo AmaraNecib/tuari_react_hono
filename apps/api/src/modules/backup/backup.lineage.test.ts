@@ -104,6 +104,35 @@ describe("backup lineage ownership", () => {
     expect(await service.runDueBackup()).toMatchObject({ status: "created", path: join(root, idB, "2026-01-14") });
   });
 
+  it.each(["success", "failure"] as const)("blocks lineage changes until a pending snapshot settles with %s", async outcome => {
+    const root = makeRoot();
+    const identity = lineage(idA, true);
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const takeSnapshot = vi.fn(async (output: string) => {
+      await gate;
+      if (outcome === "failure") throw new Error("snapshot failed");
+      return snapshot(output);
+    });
+    const service = createBackupService({ snapshot: takeSnapshot, backupsRootPath: root, workspaceLineage: identity, now });
+    const run = service.runDueBackup();
+    expect(takeSnapshot).toHaveBeenCalledTimes(1);
+    const confirmation = service.confirmLineage("independent-copy");
+    const during = identity.getState().lineageId;
+    finish();
+    const result = await run;
+    expect(confirmation).toMatchObject({ success: false, reason: /backup.*running/i });
+    expect(during).toBe(idA);
+    expect(result.status).toBe(outcome === "success" ? "created" : "failed");
+    expect(service.confirmLineage("independent-copy")).toEqual({ success: true });
+    expect(identity.getState().lineageId).toBe(idB);
+    expect(service.getStatus().lastBackupPath).toBeNull();
+    if (outcome === "success") {
+      const marker = JSON.parse(readFileSync(join(root, idA, "2026-01-14", BACKUP_MARKER_FILE_NAME), "utf8"));
+      expect(marker.lineageId).toBe(idA);
+    }
+  });
+
   it("refuses a malformed namespace claim and leaves its contents unchanged", async () => {
     const root = makeRoot();
     const namespace = join(root, idA);

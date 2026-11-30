@@ -484,6 +484,7 @@ export const createBackupService = (
   // permanent failure on the status. A failure from an actual run is never
   // seeded and is left intact.
   let lastFailureIsSeeded = seeded.lastFailure !== null;
+  let activeRuns = 0;
 
   const runDueBackup = async (): Promise<BackupRunResult> => {
     const runAt = now();
@@ -497,6 +498,7 @@ export const createBackupService = (
     let runLineageId: string | undefined;
 
     let stagingDirectory: string | null = null;
+    activeRuns += 1;
     try {
       if (lineage) {
         const state = lineage.getState();
@@ -633,6 +635,8 @@ export const createBackupService = (
       }
       logger.error(`[backup] failed for ${date}: ${reason}`, error);
       return { status: "failed", date, reason };
+    } finally {
+      activeRuns -= 1;
     }
   };
 
@@ -659,6 +663,8 @@ export const createBackupService = (
   };
 
   const confirmLineage = (intent: "continue" | "independent-copy") => {
+    // Identity must stay stable while the snapshot worker reads the database.
+    if (activeRuns > 0) return { success: false as const, reason: "A backup is running. Retry lineage confirmation after it finishes." };
     if (!lineage) return { success: false as const, reason: "Workspace lineage confirmation is unavailable" };
     const result = lineage.confirm(intent);
     if (!result.success) {
