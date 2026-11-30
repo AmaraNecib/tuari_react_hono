@@ -485,11 +485,23 @@ export const createBackupService = (
 
       const targetDirectory = join(runRoot, date);
       mkdirSync(runRoot, { recursive: true });
+      const adoptCompetingSnapshot = (marker: SnapshotMarker): BackupRunResult => {
+        if (backupsRootPath === runBase) {
+          lastBackupPath = targetDirectory;
+          lastSuccessAt = marker.takenAt;
+          lastFailure = null;
+          lastFailureIsSeeded = false;
+        }
+        if (stagingDirectory !== null) {
+          rmSync(stagingDirectory, { recursive: true, force: true });
+          stagingDirectory = null;
+        }
+        return { status: "not-due" };
+      };
 
-      // A folder already sitting at the target name is NOT necessarily an
-      // incomplete snapshot of ours: the root can be a shared directory, and
-      // this feature only ever touches folders it created. A folder with no
-      // marker is someone else's data, so refuse rather than clobber it.
+      // A competing service may publish after this run lists existing dates.
+      // Revalidate the current target before deciding it is corrupt or belongs
+      // to another owner, rather than trusting the stale due-check result.
       if (existsSync(targetDirectory)) {
         const existingMarker = readSnapshotMarker(targetDirectory);
         if (existingMarker === null || (runLineageId !== undefined && existingMarker.lineageId !== runLineageId)) {
@@ -497,12 +509,15 @@ export const createBackupService = (
             `refusing to overwrite ${targetDirectory}: it is not a Tuari snapshot`,
           );
         }
-        // It carries OUR marker, yet the run is due: a usable yesterday-dated
-        // folder would have made `isBackupDue` return "not-due" above. So this
-        // is a corrupt/partial snapshot of ours (a truncated copy, a marker
-        // beside a junk file). Removing it loses no usable backup and stops it
-        // from wedging every future start on "refusing to overwrite".
-        rmSync(targetDirectory, { recursive: true, force: true });
+        const existingSnapshot = readUsableSnapshot(targetDirectory, runLineageId);
+        if (existingSnapshot !== null) return adoptCompetingSnapshot(existingSnapshot);
+
+        // Deleting an unusable target by pathname can race with another process
+        // publishing a usable snapshot at that same path. Preserve it and
+        // require an operator to stop writers and verify ownership before repair.
+        throw new Error(
+          `refusing to replace ${targetDirectory}: marked Tuari snapshot is unusable`,
+        );
       }
 
       stagingDirectory = mkdtempSync(join(runRoot, BACKUP_STAGING_PREFIX));
@@ -510,6 +525,11 @@ export const createBackupService = (
       const snapshot = await deps.snapshot(
         join(stagingDirectory, BACKUP_DB_FILE_NAME),
       );
+
+      // A same-date run may have published while this snapshotter was waiting.
+      // Keep that complete backup and remove only this run's staging directory.
+      const competingSnapshot = readUsableSnapshot(targetDirectory, runLineageId);
+      if (competingSnapshot !== null) return adoptCompetingSnapshot(competingSnapshot);
 
       if (snapshot.attachments) {
         logger.info(`[backup] attachments: ${JSON.stringify(snapshot.attachments)}`);
@@ -532,7 +552,16 @@ export const createBackupService = (
         JSON.stringify(marker),
       );
 
-      renameSync(stagingDirectory, targetDirectory);
+      try {
+        renameSync(stagingDirectory, targetDirectory);
+      } catch (error) {
+        // If another process won after the preceding check, a valid target is
+        // non-empty and the directory rename cannot replace it. Treat that
+        // winner as the completed backup and discard only this run's stage.
+        const competingWinner = readUsableSnapshot(targetDirectory, runLineageId);
+        if (competingWinner !== null) return adoptCompetingSnapshot(competingWinner);
+        throw error;
+      }
       stagingDirectory = null;
 
       // The snapshot really did land in `runRoot`. Only adopt it into the

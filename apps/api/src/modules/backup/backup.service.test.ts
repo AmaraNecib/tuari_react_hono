@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +46,8 @@ const fsControl = vi.hoisted(() => ({
   failRemoveMatching: null as string | null,
   failOpenMatching: null as string | null,
   failRename: false,
+  beforeRename: null as (() => void) | null,
+  staleReaddir: null as { path: string; entries: Dirent[] } | null,
   removeError: new Error("EBUSY: resource busy or locked") as unknown,
   readdirError: new Error("EACCES: permission denied") as unknown,
 }));
@@ -61,7 +64,17 @@ vi.mock("node:fs", async (importOriginal) => {
       ) {
         throw fsControl.readdirError;
       }
-      return (actual.readdirSync as (...inner: unknown[]) => unknown)(...args);
+      const result = (actual.readdirSync as (...inner: unknown[]) => unknown)(...args);
+      const stale = fsControl.staleReaddir;
+      if (
+        stale !== null &&
+        String(args[0]) === stale.path &&
+        (args[1] as { withFileTypes?: boolean } | undefined)?.withFileTypes
+      ) {
+        fsControl.staleReaddir = null;
+        return stale.entries;
+      }
+      return result;
     }) as typeof actual.readdirSync,
     openSync: ((...args: unknown[]) => {
       if (
@@ -84,6 +97,11 @@ vi.mock("node:fs", async (importOriginal) => {
     }) as typeof actual.rmSync,
     renameSync: ((...args: unknown[]) => {
       if (fsControl.failRename) throw new Error("EPERM: operation not permitted");
+      const beforeRename = fsControl.beforeRename;
+      if (beforeRename !== null) {
+        fsControl.beforeRename = null;
+        beforeRename();
+      }
       return (actual.renameSync as (...inner: unknown[]) => unknown)(...args);
     }) as typeof actual.renameSync,
   };
@@ -170,6 +188,8 @@ describe("createBackupService", () => {
     fsControl.failRemoveMatching = null;
     fsControl.failOpenMatching = null;
     fsControl.failRename = false;
+    fsControl.beforeRename = null;
+    fsControl.staleReaddir = null;
     fsControl.removeError = new Error("EBUSY: resource busy or locked");
     fsControl.readdirError = new Error("EACCES: permission denied");
     tempRoot = mkdtempSync(join(tmpdir(), "tuari-backup-"));
@@ -183,6 +203,8 @@ describe("createBackupService", () => {
     fsControl.failRemoveMatching = null;
     fsControl.failOpenMatching = null;
     fsControl.failRename = false;
+    fsControl.beforeRename = null;
+    fsControl.staleReaddir = null;
     fsControl.removeError = new Error("EBUSY: resource busy or locked");
     fsControl.readdirError = new Error("EACCES: permission denied");
     for (const database of openDatabases.splice(0)) database.close();
@@ -488,29 +510,135 @@ describe("createBackupService", () => {
     expect(readdirSync(foreign)).toEqual(["operator-notes.txt"]);
   });
 
-  it("replaces OUR OWN unusable snapshot at the target instead of wedging forever", async () => {
-    // A previous run's folder at yesterday's name carries our marker but its
-    // database is empty, so `isUsableSnapshot` rejects it. It is excluded from
-    // the listing, which makes the run due; without a replace path every future
-    // start would fail on "refusing to overwrite". Removing an unusable
-    // snapshot of ours loses no usable backup.
-    const corrupt = join(backupsRoot, DATE);
-    mkdirSync(corrupt, { recursive: true });
-    writeFileSync(join(corrupt, BACKUP_DB_FILE_NAME), "");
-    writeFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME), markerJson());
-
-    const { databasePath } = createLiveDatabase();
-    const service = createBackupService({
-      snapshot: realSnapshotter(databasePath),
+  it("preserves a usable target published after the preflight listing", async () => {
+    mkdirSync(backupsRoot, { recursive: true });
+    const prePublicationListing = readdirSync(backupsRoot, { withFileTypes: true });
+    const firstService = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      now,
+      logger: noopLogger,
+    });
+    const losingSnapshot = vi.fn<BackupSnapshotter>(async () => {
+      throw new Error("the competing snapshot should not start");
+    });
+    const secondService = createBackupService({
+      snapshot: losingSnapshot,
       backupsRootPath: backupsRoot,
       now,
       logger: noopLogger,
     });
 
-    const result = await service.runDueBackup();
-    expect(result.status).toBe("created");
-    const { integrity } = readBackup(join(corrupt, BACKUP_DB_FILE_NAME));
+    expect((await firstService.runDueBackup()).status).toBe("created");
+    const targetDatabase = join(backupsRoot, DATE, BACKUP_DB_FILE_NAME);
+    const targetMarker = join(backupsRoot, DATE, BACKUP_MARKER_FILE_NAME);
+    const databaseBefore = readFileSync(targetDatabase);
+    const markerBefore = readFileSync(targetMarker);
+
+    // Replay the directory listing from before the first service published.
+    // The following target check reads the current filesystem state.
+    fsControl.staleReaddir = { path: backupsRoot, entries: prePublicationListing };
+    expect(await secondService.runDueBackup()).toEqual({ status: "not-due" });
+
+    expect(losingSnapshot).not.toHaveBeenCalled();
+    expect(readFileSync(targetDatabase).equals(databaseBefore)).toBe(true);
+    expect(readFileSync(targetMarker).equals(markerBefore)).toBe(true);
+    expect(readBackup(targetDatabase).integrity[0]?.integrity_check).toBe("ok");
+    expect(listBackupDates(backupsRoot)).toEqual([DATE]);
+  });
+
+  it("does not replace a same-date winner when its own snapshot finishes later", async () => {
+    let releaseSnapshot: () => void = () => {};
+    const gate = new Promise<void>((resolveGate) => {
+      releaseSnapshot = resolveGate;
+    });
+    const snapshotWithLabel = (label: string): BackupSnapshotter => async (outputPath) => {
+      const database = new Database(outputPath);
+      database.exec("CREATE TABLE winner (label TEXT NOT NULL)");
+      database.prepare("INSERT INTO winner (label) VALUES (?)").run(label);
+      database.close();
+      return { schemaVersion: 0, encrypted: false };
+    };
+    const delayedSnapshot: BackupSnapshotter = async (outputPath) => {
+      await gate;
+      return snapshotWithLabel("later")(outputPath);
+    };
+    const laterService = createBackupService({
+      snapshot: delayedSnapshot,
+      backupsRootPath: backupsRoot,
+      now,
+      logger: noopLogger,
+    });
+    const winnerService = createBackupService({
+      snapshot: snapshotWithLabel("winner"),
+      backupsRootPath: backupsRoot,
+      now,
+      logger: noopLogger,
+    });
+
+    const laterRun = laterService.runDueBackup();
+    const laterStaging = readdirSync(backupsRoot).find((name) => name.startsWith(".staging-"));
+    const winnerRun = winnerService.runDueBackup();
+    const winnerResult = await winnerRun;
+    const targetDatabase = join(backupsRoot, DATE, BACKUP_DB_FILE_NAME);
+    const winnerDatabase = existsSync(targetDatabase) ? readFileSync(targetDatabase) : null;
+    releaseSnapshot();
+    const laterResult = await laterRun;
+
+    expect(laterStaging).toBeDefined();
+    expect(winnerResult.status).toBe("created");
+    expect(laterResult).toEqual({ status: "not-due" });
+    expect(winnerDatabase).not.toBeNull();
+    expect(readFileSync(targetDatabase).equals(winnerDatabase!)).toBe(true);
+    expect(readdirSync(backupsRoot).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+    expect(readBackup(targetDatabase).copy.prepare("SELECT label FROM winner").get()).toEqual({ label: "winner" });
+  });
+
+  it("does not replace a valid target published at the final rename boundary", async () => {
+    const service = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      now,
+      logger: noopLogger,
+    });
+    let winner = "";
+    fsControl.beforeRename = () => {
+      winner = createSnapshotFixture(DATE, "published-before-rename");
+    };
+
+    expect(await service.runDueBackup()).toEqual({ status: "not-due" });
+    expect(winner).toBe(join(backupsRoot, DATE));
+    const { copy, integrity } = readBackup(join(winner, BACKUP_DB_FILE_NAME));
     expect(integrity[0]?.integrity_check).toBe("ok");
+    expect(copy.prepare("SELECT label FROM fixture").get()).toEqual({
+      label: "published-before-rename",
+    });
+    expect(readdirSync(backupsRoot).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+  });
+
+  it("preserves an unusable marked snapshot for operator recovery", async () => {
+    // Removing a corrupt marked target by path can race with another process
+    // publishing a usable snapshot at the same date. Preserve it and fail
+    // closed; cleanup requires an operator to stop all writers and verify the
+    // target's ownership first.
+    const corrupt = join(backupsRoot, DATE);
+    mkdirSync(corrupt, { recursive: true });
+    writeFileSync(join(corrupt, BACKUP_DB_FILE_NAME), "");
+    writeFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME), markerJson());
+    const before = readFileSync(join(corrupt, BACKUP_DB_FILE_NAME));
+
+    const service = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      now,
+      logger: noopLogger,
+    });
+
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("Tuari snapshot is unusable"),
+    });
+    expect(readFileSync(join(corrupt, BACKUP_DB_FILE_NAME)).equals(before)).toBe(true);
   });
 
   it("takes a fresh backup when the newest snapshot is future-dated", async () => {
