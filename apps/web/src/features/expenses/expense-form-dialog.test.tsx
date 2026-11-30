@@ -12,8 +12,14 @@ import { ExpenseFormDialog } from "./expense-form-dialog"
 vi.mock("./expense-attachments", () => ({ ExpenseAttachments: () => <div data-testid="expense-files" /> }))
 
 const { createMutateAsync, updateMutateAsync, optionsResult, definitionResult, optionsUsages } = vi.hoisted(() => ({
-  createMutateAsync: vi.fn(async () => ({})),
-  updateMutateAsync: vi.fn(async () => ({})),
+  createMutateAsync: vi.fn(async (input: { id?: string; amount?: number | string; [key: string]: unknown }) => {
+    void input
+    return {}
+  }),
+  updateMutateAsync: vi.fn(async (input: { id: string; [key: string]: unknown }) => {
+    void input
+    return {}
+  }),
   optionsResult: vi.fn(() => [] as Array<Record<string, unknown>>),
   definitionResult: vi.fn(() => ({ data: undefined }) as { data: unknown }),
   optionsUsages: [] as unknown[],
@@ -140,12 +146,14 @@ describe("ExpenseFormDialog", () => {
     )
   })
 
-  it("submits the prefilled date as the Algeria start-of-day instant, not a dd/MM/yyyy string", async () => {
+  it("keeps edit mode and its attachments when saving an existing expense", async () => {
     renderDialog(EXPENSE)
 
+    expect(screen.getByTestId("expense-files")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "حفظ" }))
 
     await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1))
+    expect(createMutateAsync).not.toHaveBeenCalled()
     expect(updateMutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "e-1",
@@ -169,8 +177,8 @@ describe("ExpenseFormDialog", () => {
   })
 
   it("blocks form changes and every close path while a save is pending", async () => {
-    let resolveCreate!: (value: unknown) => void
-    createMutateAsync.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = resolve }))
+    let resolveCreate!: () => void
+    createMutateAsync.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = () => resolve({}) }))
     const onOpenChange = vi.fn()
     render(
       <ExpenseFormDialog open onOpenChange={onOpenChange} expense={null} projects={[]} employees={[]} sellers={[]} />,
@@ -185,7 +193,7 @@ describe("ExpenseFormDialog", () => {
     fireEvent.keyDown(document, { key: "Escape" })
     expect(onOpenChange).not.toHaveBeenCalled()
 
-    resolveCreate({})
+    resolveCreate()
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 

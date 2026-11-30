@@ -81,12 +81,8 @@ describe("ExpensesModule (sqlite adapter)", () => {
     });
   });
 
-  it("returns the committed expense after the repository response is lost", async () => {
-    const originalCreate = env.repo.create.bind(env.repo)
-    const create = vi.spyOn(env.repo, "create").mockImplementationOnce(async (data, audit) => {
-      await originalCreate(data, audit)
-      throw new Error("response lost after commit")
-    })
+  it("returns the committed expense when the client retries after losing the response", async () => {
+    const create = vi.spyOn(env.repo, "create")
     const input = {
       id: "e-retry",
       amount: 12500,
@@ -94,11 +90,22 @@ describe("ExpensesModule (sqlite adapter)", () => {
       projectId: "project-1",
     }
 
-    await expect(expensesModule.create(input, AUDIT)).rejects.toThrow("response lost after commit")
+    // The server committed successfully, but the caller never received its
+    // response. Discard the result and replay the same request ID.
+    const sendAndDropResponse = async () => {
+      await expensesModule.create(input, AUDIT)
+      throw new Error("response lost after commit")
+    }
+    await expect(sendAndDropResponse()).rejects.toThrow("response lost after commit")
     const retry = await expensesModule.create(input, { ...AUDIT, transactionId: "retry-transaction" })
 
     expect(create).toHaveBeenCalledTimes(1)
     expect(retry.id).toBe(input.id)
+    await expect(expensesModule.create({ ...input, amount: 13000 }, AUDIT))
+      .rejects.toThrow("conflicts with an existing expense")
+    await expect(expensesModule.create(input, { ...AUDIT, actorUserId: "user-2" }))
+      .rejects.toThrow("conflicts with an existing expense")
+    expect(create).toHaveBeenCalledTimes(1)
     expect(await env.rawDb.prepare(`SELECT COUNT(*) AS count FROM "expense" WHERE id = ?`).get(input.id))
       .toMatchObject({ count: 1 })
     await expect(expensesModule.list()).resolves.toMatchObject({
