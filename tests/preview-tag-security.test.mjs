@@ -22,7 +22,27 @@ test('shared classifier covers preview spellings and never executes tag text', (
   assert.notEqual(missing.status, 0);
 });
 
-test('actual release classifier emits safe outputs for preview variants and PowerShell tag payload', async () => {
+function powerShellAvailability(probe, ci) {
+  if (probe.error?.code === 'ENOENT' && !ci) return 'skip';
+  assert.equal(probe.status, 0, `PowerShell is required in CI and must work when installed: ${probe.error?.message ?? probe.stderr}`);
+  return 'run';
+}
+
+test('PowerShell absence skips only local checks and fails closed in CI', () => {
+  const missing = { status: null, error: { code: 'ENOENT', message: 'pwsh not found' } };
+  assert.equal(powerShellAvailability(missing, ''), 'skip');
+  assert.throws(() => powerShellAvailability(missing, 'true'), /PowerShell is required in CI/);
+  assert.throws(() => powerShellAvailability({ status: 1, stderr: 'broken pwsh' }, ''), /PowerShell is required/);
+  assert.equal(powerShellAvailability({ status: 0 }, 'true'), 'run');
+  assert.equal(powerShellAvailability({ status: 0 }, ''), 'run');
+});
+
+test('actual release classifier emits safe outputs for preview variants and PowerShell tag payload', async (t) => {
+  const probe = spawnSync('pwsh', ['--version'], { encoding: 'utf8' });
+  if (powerShellAvailability(probe, process.env.CI) === 'skip') {
+    t.skip('pwsh is not installed locally; CI requires this runtime check');
+    return;
+  }
   const source = await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8');
   const step = source.split('      - name: Determine release channel\n')[1]?.split(/\n      (?:- name:|#)/)[0];
   assert.ok(step);
