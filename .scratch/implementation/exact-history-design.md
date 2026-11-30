@@ -80,3 +80,33 @@ The unresolved Security finding `PRRT_kwDORksw9M69m_yb` named an event-loop deni
 A first parallel API test attempt is preserved at `exact-history-security-inventory-3f4c8199.log`: the keyed 100,001-row fixture timed out at 30 seconds while the SQLite 100,001-row cost test ran concurrently, and an assertion incorrectly expected non-enumerable `Error` fields in `toMatchObject`. The assertion now checks the error instance, code and message directly. The inventory cap test passed when rerun alone in plain and keyed modes. A first benchmark log with damaged console encoding is also preserved; the UTF-8 rerun is the evidence above.
 
 This policy intentionally rejects histories that exceed its fixed limits, even when their exact rounded amount is small. The accepted input formats and per-source 256-digit checks do not change. No approximate or partial amount is returned, and no claim is made that histories beyond the documented read limits are accepted.
+
+## Owner-approved project movement scan fix
+
+The P2 review found a separate bound: `LIMIT 100001` rejects oversized results but does not stop SQLite from scanning every movement row when no index matches the project-direction predicate. The owner approved the two-direction indexing path. No global movement cap or live customer migration was added.
+
+The exact and legacy inventory schemas now define two partial indexes over consumable movements:
+
+- `inventory_movement_to_project_material_idx` begins with `to_project_id`.
+- `inventory_movement_from_project_material_idx` begins with `from_project_id`.
+
+Each index stores the opposite project id and inventory-entry id after the direction key. `EXPLAIN QUERY PLAN` on a temporary database built from the current exact schema reports `SEARCH m USING INDEX ... (to_project_id=?)` for inbound and `SEARCH m USING INDEX ... (from_project_id=?)` for outbound. The combined query uses both searches under `UNION ALL`; it no longer scans the movement table. The branches exclude same-project moves on both sides. A regression verifies such a movement is not counted twice. The 100,001-row sentinel and fail-closed behavior remain in place.
+
+The initial OR query still scanned a movement index rather than seeking each project direction. I changed the query to exclusive `UNION ALL` branches after measuring the plan. Plan evidence: `C:/Users/sensei57/AppData/Local/Temp/exact-history-direction-index-plans-f15.log`. The test that exposed the rejected OR plan is `exact-history-direction-index-plan-green-debug-f15.log`.
+
+Schema upgrades accept only exact attested prior snapshots. The fresh exact path recognizes the previous plan and adds the indexes in its existing transaction. Manual, supported-invoice and experimental-invoice disposable roots each add only the same indexes after their prior physical schema and markers match. The legacy startup path creates the indexes after its outbound-transfer migration because that migration can rebuild `inventory_movement` and drop indexes created earlier. Plain and keyed tests cover fresh startup, reopen and index-only upgrades. A malformed same-named index is rejected without repair or other writes. No customer database was opened.
+
+Legacy startup and reopen passed for plain and keyed databases. The first run exposed that the outbound-transfer migration removed indexes created earlier in startup. The index setup now runs after that migration too. A malformed same-named index also fails closed without repair in both modes. The failed first log is preserved as `exact-history-direction-index-legacy-reopen.log`; final log is `exact-history-direction-index-legacy-final3.log`; the earlier passing run is `exact-history-direction-index-legacy-reopen-final.log`.
+
+The exact-history contract suite passed 8 tests, including the accepted 301-source tie, wide-prime cancellation, 4,096-digit fallback rejection, and the 100,000-line stop. Focused inventory history and resource-limit cases passed 5 tests across memory, plain and keyed repositories. Logs: `exact-history-direction-index-contracts-final.log` and `exact-history-direction-index-inventory-final.log`.
+
+Strict TypeScript checking of all 16 changed API source and test files and ESLint on those files exited 0. Logs: `exact-history-direction-index-focused-typecheck-final.log` and `exact-history-direction-index-eslint-final.log`.
+
+Focused proof on Node 22.14.0 (ABI 127):
+
+- Fresh exact schema and plan tests: 13 passed. This includes plain/keyed exact initialization, attested index-only upgrade with preserved movement rows and markers, reattestation, and malformed-index refusal. Log: `C:/Users/sensei57/AppData/Local/Temp/exact-history-direction-index-fresh-schema-tests.log`.
+- Manual, supported-invoice and experimental-invoice schema tests: 26 passed. Logs: `C:/Users/sensei57/AppData/Local/Temp/exact-history-direction-index-profile-tests.log`.
+- Project-cost SQLite integration: 5 passed. It covers plain and keyed exact totals, both direction plans, same-project exclusion, and cap-plus-one rejection. Log: `C:/Users/sensei57/AppData/Local/Temp/exact-history-direction-index-project-cost-final.log`.
+- Legacy schema reopen: plain and keyed cases passed. The first run exposed that the outbound-transfer migration removed indexes created earlier in startup. The index setup now runs after that migration too. The failed first log is preserved as `exact-history-direction-index-legacy-reopen.log`; the passing log is `exact-history-direction-index-legacy-reopen-final.log`.
+
+The temp plan fixture and schema tests do not attest a deployed customer database. No full API suite, API-wide typecheck, or customer-data migration was run.

@@ -76,10 +76,16 @@ export class SqliteExactProjectCostRepository implements ProjectCostRepository {
   }
   listProjectMaterialMovements(projectId: string): ProjectCostMaterialMovementRecord[] {
     return this.read(() => {
+      // The OR plan scans one full index. These exclusive branches seek each direction index.
       const rows = this.db.prepare(`SELECT m.id,m.quantity,m.occurred_at,m.to_project_id,e.item_definition_id,e.item_name,e.unit,e.price_source
         FROM inventory_movement m LEFT JOIN inventory_entry e ON e.id=m.inventory_entry_id
-        WHERE m.item_type='CONSUMABLE' AND ((m.to_project_id=? AND (m.from_project_id IS NULL OR m.from_project_id<>?))
-        OR (m.from_project_id=? AND (m.to_project_id IS NULL OR m.to_project_id<>?)))
+        WHERE m.item_type='CONSUMABLE' AND m.to_project_id=?
+          AND (m.from_project_id IS NULL OR m.from_project_id<>?)
+        UNION ALL
+        SELECT m.id,m.quantity,m.occurred_at,m.to_project_id,e.item_definition_id,e.item_name,e.unit,e.price_source
+        FROM inventory_movement m LEFT JOIN inventory_entry e ON e.id=m.inventory_entry_id
+        WHERE m.item_type='CONSUMABLE' AND m.from_project_id=?
+          AND (m.to_project_id IS NULL OR m.to_project_id<>?)
         LIMIT ${MAX_PROJECT_MATERIAL_MOVEMENTS + 1}`).all(projectId, projectId, projectId, projectId) as Record<string, unknown>[];
       if (rows.length > MAX_PROJECT_MATERIAL_MOVEMENTS) throw new ExactHistoryLimitError("Exact project material history resource limit exceeded");
       return rows.map(row => {
