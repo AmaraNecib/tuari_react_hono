@@ -15,6 +15,7 @@ const routeModule = "/src/features/inventory/inventory-exact-page.tsx"
 const expectedBuildTarget = ["chrome107", "edge107", "firefox104", "safari16"]
 const apiPort = 18438
 const webPort = 18437
+test.use({ baseURL: `http://127.0.0.1:${webPort}` })
 let fixture: Awaited<ReturnType<typeof prepareVite8ProductionSmoke>> | undefined
 
 test.beforeAll(async () => {
@@ -25,7 +26,7 @@ test.afterAll(async () => {
 })
 
 test("production inventory route loads its lazy chunk only after navigation", async ({ page, baseURL }) => {
-  expect(baseURL).toBeTruthy()
+  expect(baseURL).toBe(fixture?.webUrl)
   const routeChunkFile = process.env.VITE8_ROUTE_CHUNK
   expect(routeChunkFile, "build capture must identify the inventory module chunk").toBeTruthy()
 
@@ -58,12 +59,16 @@ test("production inventory route loads its lazy chunk only after navigation", as
   ).not.toContain(routeAssetPath)
 
   const routeChunkResponse = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === routeAssetPath,
+    (response) => {
+      const url = new URL(response.url())
+      return url.origin === new URL(fixture!.webUrl).origin && url.pathname === routeAssetPath
+    },
     { timeout: 15_000 },
   )
   await page.getByRole("link", { name: "دليل العناصر", exact: true }).click()
   await expect(page).toHaveURL(/\/inventory$/)
   await expect(page.getByRole("heading", { name: "المخزون والمشتريات", exact: true })).toBeVisible()
+  expect(new URL(page.url()).origin).toBe(new URL(fixture!.webUrl).origin)
 
   const loadedRouteChunk = await routeChunkResponse
   expect(loadedRouteChunk.status()).toBe(200)

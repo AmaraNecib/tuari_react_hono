@@ -1,10 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { overview, signatures, timeline, lookup, context } from '../scripts/viewer/model.mjs';
+import { buildDashboard } from '../scripts/viewer/build-dashboard.mjs';
 const a = { timestamp: '2026-01-02T23:30:00-03:00', level: 'error', signature: 'error:42', errorCode: 42, count: 3, source: 'app' };
 const b = { ...a, timestamp: '2026-01-04T00:00:00Z', count: 1 };
 const c = { ...a, timestamp: '2026-01-03T01:00:00Z', signature: 'info', level: 'info', errorCode: null, count: 1 };
 const data = { productPrefix: 'TUARI', manifest: { version: '0.9.2', os: 'windows', build: 'abc', createdAt: '2026-01-04T01:00:00Z' }, events: [b, a, c], warnings: [] };
+test('dashboard build bundles the automatic React JSX runtime', async () => {
+  const { js } = await buildDashboard();
+  assert.doesNotMatch(js, /react\/jsx-runtime/);
+});
 test('overview derives UTC days and counts occurrences, without inventing metadata', () => {
   assert.deepEqual(overview(data), { product: 'TUARI', version: '0.9.2', os: 'windows', build: 'abc', bundleDate: data.manifest.createdAt, events: 5, records: 3, days: ['2026-01-03', '2026-01-04'] });
   assert.equal(overview({ events: [] }).version, 'Unavailable');
