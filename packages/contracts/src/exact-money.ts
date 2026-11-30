@@ -2,6 +2,10 @@
 const MAX = 9223372036854775807n;
 const MAX_ITEMS = 10_000;
 const MAX_DIGITS = 256;
+// Match the exact inventory adapters' 100,000-row read ceiling.
+const MAX_EXACT_HISTORY_LINES = 100_000;
+// The 301-source exact tie uses 2,636 digits; retain roughly 55% headroom.
+const MAX_EXACT_FALLBACK_DIGITS = 4_096;
 export type MoneyCurrency = "DZD";
 export type SalaryReferencePeriod = "DAILY" | "MONTHLY" | "WEEKLY";
 
@@ -134,6 +138,13 @@ type DerivedSource = Readonly<{ mode: "derived-price"; total: string; originalQu
 type Fraction = Readonly<{ numerator: bigint; denominator: bigint }>;
 const lineValues = new WeakMap<ExactLine, Fraction>();
 
+export class ExactHistoryLimitError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExactHistoryLimitError";
+  }
+}
+
 function limited(value: bigint, maxDigits = MAX_DIGITS): bigint {
   if (value.toString().length > maxDigits) throw new RangeError("Exact calculation resource limit exceeded");
   return value;
@@ -262,6 +273,7 @@ export function sumExactLineHistory(lines: Iterable<ExactLine>): string {
   let upper = 0n;
   const exact: Fraction[] = [];
   for (const line of lines) {
+    if (exact.length >= MAX_EXACT_HISTORY_LINES) throw new ExactHistoryLimitError("Exact history line resource limit exceeded");
     const value = lineValues.get(line);
     if (!value) throw new TypeError("Expected an exact source line");
     exact.push(value);
@@ -277,6 +289,7 @@ export function sumExactLineHistory(lines: Iterable<ExactLine>): string {
 
   // Group matching source denominators before growing a common denominator.
   const exactDigitBudget = exactHistoryDigitBudget(exact);
+  if (exactDigitBudget > MAX_EXACT_FALLBACK_DIGITS) throw new ExactHistoryLimitError("Exact history fallback resource limit exceeded");
   const ordered = [...exact].sort((a, b) => a.denominator < b.denominator ? -1 : a.denominator > b.denominator ? 1 : 0);
   let total = fraction(0n, 1n, exactDigitBudget);
   for (let index = 0; index < ordered.length;) {

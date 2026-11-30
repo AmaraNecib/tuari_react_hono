@@ -15,6 +15,7 @@ import type { ExactInventoryRepository } from "./inventory-exact.repository";
 import { ExactFinanceService } from "../company/exact-finance.service";
 import { InMemoryExactFinanceRepository } from "../company/adapters/inmemory-exact-finance.repository";
 import { InMemoryExactInventoryRepository } from "./adapters/inmemory-exact-inventory.repository";
+import { ExactDebtError } from "../company/exact-finance.service";
 import { ExactInventoryService } from "./inventory-exact.service";
 it.each(["memory", "plain", "keyed"] as const)("%s: initial methods retain exact payment identity independently of input mode", kind => {
   const { inventory, openPeer } = setup(kind);
@@ -258,6 +259,30 @@ it("rounds 301 accepted recursively split purchase sources once", () => {
   expect(denominators).toHaveLength(301);
   expect(inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("0.01");
 }, 60000);
+it("fails closed on project contribution above the exact fallback work budget", () => {
+  const { inventory, repo } = setup("memory");
+  let index = 0;
+  for (let start = 0; start < 400; start += 32) {
+    const denominators = Array.from({ length: Math.min(32, 400 - start) }, (_, offset) => 1_000_000_000_000 + start + offset);
+    const purchase = inventory.createInvoiceGroup({
+      requestId: `over-budget-purchase-${start}`, warehouseId: "warehouse",
+      entries: denominators.map(denominator => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: denominator, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(denominator) } })),
+    });
+    for (const entry of purchase.entries) {
+      const movement = purchase.movements.find(row => row.inventoryEntryId === entry.id)!;
+      repo.saveMovement({ ...movement, id: `over-budget-in-${index}`, movementType: "TRANSFER", quantity: 1, fromWarehouseId: "warehouse", toWarehouseId: null, toProjectId: "project" });
+      repo.saveMovement({ ...movement, id: `over-budget-out-${index}`, movementType: "TRANSFER", quantity: 1, fromWarehouseId: null, fromProjectId: "project", toWarehouseId: "warehouse", toProjectId: null });
+      index++;
+    }
+  }
+  inventory.createInvoiceGroup({ requestId: "over-budget-half-cent", projectId: "project", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 1, unitPriceDzd: "0.0050" }] });
+
+  let thrown: unknown;
+  try { inventory.getProjectContribution("project"); } catch (error) { thrown = error; }
+  expect(thrown).toBeInstanceOf(ExactDebtError);
+  expect(thrown).toMatchObject({ code: "BAD_REQUEST" });
+  expect((thrown as Error).message).toBe("Exact inventory read resource limit exceeded");
+});
 it("rounds accepted wide-denominator purchases and transfers once", () => {
   const { inventory } = setup("memory");
   // Verified 16-digit primes; 6M remains below JavaScript's safe-integer limit.

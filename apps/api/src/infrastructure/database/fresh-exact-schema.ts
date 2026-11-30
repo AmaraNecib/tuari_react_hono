@@ -1,6 +1,7 @@
 import { createDatabaseConnection } from "./factory";
 import { expenseAttachmentSchema, expenseAttachmentOwnerIndex } from "../../modules/expenses/expense-attachments";
-import { freshExactSchemaPlan, freshExactSchemaPlanV1, freshExactSchemaPlanBeforeReceipts, freshExactSchemaPlanBeforeReceiptIndex } from "./fresh-exact-schema-plan";
+import { freshExactSchemaPlanV1, freshExactSchemaPlanBeforeReceipts, freshExactSchemaPlanBeforeReceiptIndex, freshExactSchemaPlanBeforeProjectMovementIndexes } from "./fresh-exact-schema-plan";
+import { exactProjectMovementIndexStatements } from "./schema-definitions";
 import { payrollOpeningSchemaStatements } from "../../modules/workforce/adapters/sqlite-payroll-opening.repository";
 import { ensureFreshApplicationIdentity } from "./schema";
 import { BetterSqlite3Executor } from "./sqlite-executor";
@@ -19,18 +20,23 @@ function physicalSchema(db: BetterSqliteDatabase): SchemaRow[] {
 }
 
 const openingKey = "payroll_opening_v1";
-async function construct(db: BetterSqliteDatabase, opening = true, receipts = true, indexed = true) {
-  for (const statement of opening ? receipts ? indexed ? freshExactSchemaPlan : freshExactSchemaPlanBeforeReceiptIndex : freshExactSchemaPlanBeforeReceipts : freshExactSchemaPlanV1) db.exec(statement);
+async function construct(db: BetterSqliteDatabase, opening = true, receipts = true, receiptOwnerIndex = true, projectMovementIndexes = true) {
+  const basePlan = !opening ? freshExactSchemaPlanV1
+    : !receipts ? freshExactSchemaPlanBeforeReceipts
+      : !receiptOwnerIndex ? freshExactSchemaPlanBeforeReceiptIndex
+        : freshExactSchemaPlanBeforeProjectMovementIndexes;
+  const plan = projectMovementIndexes ? [...basePlan, ...exactProjectMovementIndexStatements] : basePlan;
+  for (const statement of plan) db.exec(statement);
   await ensureFreshApplicationIdentity(new BetterSqlite3Executor(db));
   db.prepare("INSERT INTO app_schema_state(key,executed_at) VALUES (?,?)").run(startupKey, new Date().toISOString());
   if (opening) db.prepare("INSERT INTO app_schema_state(key,executed_at) VALUES (?,?)").run(openingKey, new Date().toISOString());
 }
 
 /** A disposable schema oracle holds no application data or financial services. */
-async function expectedSchema(opening = true, receipts = true, indexed = true): Promise<SchemaRow[]> {
+async function expectedSchema(opening = true, receipts = true, receiptOwnerIndex = true, projectMovementIndexes = true): Promise<SchemaRow[]> {
   const reference = createDatabaseConnection(":memory:", "");
   try {
-    await construct(reference, opening, receipts, indexed);
+    await construct(reference, opening, receipts, receiptOwnerIndex, projectMovementIndexes);
     return physicalSchema(reference);
   } finally { reference.close(); }
 }
@@ -47,9 +53,12 @@ function attest(db: BetterSqliteDatabase, expected: SchemaRow[]) {
 export async function ensureFreshExactApplicationSchema(db: BetterSqliteDatabase): Promise<void> {
   if (db.inTransaction) throw new Error("Financial schema startup requires its own transaction");
   const expected = await expectedSchema();
-  const previous = await expectedSchema(false);
-  const beforeReceipts = await expectedSchema(true, false);
-  const beforeIndex = await expectedSchema(true, true, false);
+  const previous = await expectedSchema(false, true, true, false);
+  const beforeReceipts = await expectedSchema(true, false, true, false);
+  const beforeReceiptsWithProjectMovementIndexes = await expectedSchema(true, false, true, true);
+  const beforeIndex = await expectedSchema(true, true, false, false);
+  const beforeIndexWithProjectMovementIndexes = await expectedSchema(true, true, false, true);
+  const beforeProjectMovementIndexes = await expectedSchema(true, true, true, false);
   db.exec("PRAGMA foreign_keys=ON");
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -63,10 +72,20 @@ export async function ensureFreshExactApplicationSchema(db: BetterSqliteDatabase
     if (JSON.stringify(physicalSchema(db)) === JSON.stringify(beforeReceipts)) {
       attest(db, beforeReceipts);
       db.exec(expenseAttachmentSchema);
+    } else if (JSON.stringify(physicalSchema(db)) === JSON.stringify(beforeReceiptsWithProjectMovementIndexes)) {
+      attest(db, beforeReceiptsWithProjectMovementIndexes);
+      db.exec(expenseAttachmentSchema);
     }
     if (JSON.stringify(physicalSchema(db)) === JSON.stringify(beforeIndex)) {
       attest(db, beforeIndex);
       db.exec(expenseAttachmentOwnerIndex);
+    } else if (JSON.stringify(physicalSchema(db)) === JSON.stringify(beforeIndexWithProjectMovementIndexes)) {
+      attest(db, beforeIndexWithProjectMovementIndexes);
+      db.exec(expenseAttachmentOwnerIndex);
+    }
+    if (JSON.stringify(physicalSchema(db)) === JSON.stringify(beforeProjectMovementIndexes)) {
+      attest(db, beforeProjectMovementIndexes);
+      for (const statement of exactProjectMovementIndexStatements) db.exec(statement);
     }
     attest(db, expected);
     if (!db.prepare("SELECT key FROM app_schema_state WHERE key=?").get(openingKey)) throw unsupported();

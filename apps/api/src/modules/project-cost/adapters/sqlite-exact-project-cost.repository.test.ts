@@ -9,6 +9,7 @@ import { createFifoLock } from "../../../infrastructure/database/fifo-lock";
 import { createFinancialDependencies } from "../../../app/financial-dependencies";
 import { SqliteEmployeeEarningRepository } from "../../workforce/adapters/sqlite-employee-earning.repository";
 import { ProjectCostService } from "../project-cost.service";
+import { ProjectCostError } from "../project-cost.errors";
 import { createExactProjectCostRepository } from "./sqlite-exact-project-cost.repository";
 import type { BetterSqliteDatabase } from "../../../types/sqlite";
 
@@ -96,5 +97,75 @@ describe("exact project cost on the selected application schema", () => {
     })();
     expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("6.85");
     expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("6.85");
+  }, 30000);
+
+  it("uses project-direction indexes for both movement branches and the combined read", async () => {
+    const db = createDatabaseConnection(join(mkdtempSync(join(tmpdir(), "tuari-project-movement-plan-")), "application.sqlite"));
+    connections.push(db);
+    await ensureFreshExactApplicationSchema(db);
+
+    const base = `SELECT m.id,m.quantity,m.occurred_at,m.to_project_id,e.item_definition_id,e.item_name,e.unit,e.price_source
+      FROM inventory_movement m LEFT JOIN inventory_entry e ON e.id=m.inventory_entry_id`;
+    const inbound = db.prepare(`EXPLAIN QUERY PLAN ${base}
+      WHERE m.item_type='CONSUMABLE' AND m.to_project_id=?
+        AND (m.from_project_id IS NULL OR m.from_project_id<>?) LIMIT 100001`).all("project", "project") as { detail: string }[];
+    const outbound = db.prepare(`EXPLAIN QUERY PLAN ${base}
+      WHERE m.item_type='CONSUMABLE' AND m.from_project_id=?
+        AND (m.to_project_id IS NULL OR m.to_project_id<>?) LIMIT 100001`).all("project", "project") as { detail: string }[];
+    const combined = db.prepare(`EXPLAIN QUERY PLAN ${base}
+      WHERE m.item_type='CONSUMABLE' AND m.to_project_id=?
+        AND (m.from_project_id IS NULL OR m.from_project_id<>?)
+      UNION ALL
+      ${base}
+      WHERE m.item_type='CONSUMABLE' AND m.from_project_id=?
+        AND (m.to_project_id IS NULL OR m.to_project_id<>?)
+      LIMIT 100001`).all("project", "project", "project", "project") as { detail: string }[];
+    const inboundDetails = inbound.map(row => row.detail);
+    const outboundDetails = outbound.map(row => row.detail);
+    const combinedDetails = combined.map(row => row.detail);
+
+    expect(inboundDetails.some(detail => detail.includes("inventory_movement_to_project_material_idx"))).toBe(true);
+    expect(outboundDetails.some(detail => detail.includes("inventory_movement_from_project_material_idx"))).toBe(true);
+    expect(combinedDetails.some(detail => detail.includes("inventory_movement_to_project_material_idx"))).toBe(true);
+    expect(combinedDetails.some(detail => detail.includes("inventory_movement_from_project_material_idx"))).toBe(true);
+    expect([...inboundDetails, ...outboundDetails, ...combinedDetails].some(detail => /SCAN m\\b/.test(detail))).toBe(false);
+  });
+
+  it("does not double-count a same-project movement across direction branches", async () => {
+    const db = createDatabaseConnection(join(mkdtempSync(join(tmpdir(), "tuari-project-movement-same-project-")), "application.sqlite"));
+    connections.push(db);
+    await ensureFreshExactApplicationSchema(db);
+    const lock = createFifoLock();
+    const graph = createFinancialDependencies(db, lock, { id: randomUUID, now: () => now });
+    db.prepare("INSERT INTO project(id,name,status,created_at,updated_at) VALUES ('project','Project','ACTIVE',?,?)").run(now, now);
+    db.prepare("INSERT INTO inventory_item_definition(id,name,item_type,unit,is_active,created_at,updated_at) VALUES ('material','Material','CONSUMABLE','m',1,?,?)").run(now, now);
+    const purchase = graph.inventory.createInvoiceGroup({ requestId: "same-project-source", projectId: "project", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 1, unitPriceDzd: "1.00" }] });
+    db.prepare(`INSERT INTO inventory_movement
+      (id,movement_type,item_type,inventory_entry_id,quantity,from_project_id,to_project_id,occurred_at,created_at)
+      VALUES ('same-project-move','TRANSFER','CONSUMABLE',?,99,'project','project',?,?)`).run(purchase.entries[0]!.id, now, now);
+
+    const result = new ProjectCostService(createExactProjectCostRepository(db, lock)).getProjectCost({ projectId: "project" }).item;
+    expect(result.materialMovements.map(row => row.id)).toEqual([purchase.movements[0]!.id]);
+    expect(result.parts.chargedMaterialsAmount).toBe("1.00");
+  });
+
+  it("fails closed when project material history exceeds the inventory row cap", async () => {
+    const db = createDatabaseConnection(join(mkdtempSync(join(tmpdir(), "tuari-project-cost-cap-")), "application.sqlite"));
+    connections.push(db);
+    await ensureFreshExactApplicationSchema(db);
+    const lock = createFifoLock();
+    const graph = createFinancialDependencies(db, lock, { id: randomUUID, now: () => now });
+    db.prepare("INSERT INTO project(id,name,status,created_at,updated_at) VALUES ('project','Project','ACTIVE',?,?)").run(now, now);
+    db.prepare("INSERT INTO inventory_item_definition(id,name,item_type,unit,is_active,created_at,updated_at) VALUES ('material','Material','CONSUMABLE','m',1,?,?)").run(now, now);
+    const purchase = graph.inventory.createInvoiceGroup({ requestId: "material-row-cap", projectId: "project", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 1, unitPriceDzd: "0.0001" }] });
+    const movementId = purchase.movements[0]!.id;
+    const columns = (db.pragma("table_info(inventory_movement)") as { name: string }[]).map(row => row.name);
+    db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100001) INSERT INTO inventory_movement (${columns.join(",")}) SELECT ${columns.map(column => column === "id" ? "'cap-' || printf('%06d',seq.n)" : `p.${column}`).join(",")} FROM seq CROSS JOIN inventory_movement p WHERE p.id='${movementId}'`);
+
+    const cost = new ProjectCostService(createExactProjectCostRepository(db, lock));
+    let thrown: unknown;
+    try { cost.getProjectCost({ projectId: "project" }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(ProjectCostError);
+    expect(thrown).toMatchObject({ appError: { code: "BUSINESS_RULE", message: "Project material history exceeds the supported resource limit." } });
   }, 30000);
 });

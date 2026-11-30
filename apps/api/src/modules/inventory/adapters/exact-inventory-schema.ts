@@ -1,4 +1,4 @@
-import { schemaStatements } from "../../../infrastructure/database/schema-definitions";
+import { exactProjectMovementIndexStatements, schemaStatements } from "../../../infrastructure/database/schema-definitions";
 
 const table = (name: string) => {
   const statement = schemaStatements.find(sql => sql.startsWith(`CREATE TABLE IF NOT EXISTS "${name}"`));
@@ -9,7 +9,7 @@ const scaled = (sql: string, name: string, nullable = false) => sql.replace(`"${
 const renamed = (sql: string, fields: Record<string, string>) => Object.entries(fields).reduce((result, [oldName, newName]) => result.replaceAll(`"${oldName}"`, `"${newName}"`), sql);
 
 /** Fresh isolated exact fixtures only. Never a migration or production initializer. */
-export const exactInventorySchemaStatements: readonly string[] = (() => {
+export const exactInventorySchemaStatementsBeforeProjectMovementIndexes: readonly string[] = (() => {
   let group = renamed(table("inventory_invoice_group"), { gross_total_dzd: "gross_total_minor", paid_amount_dzd: "paid_amount_minor", remaining_debt_dzd: "remaining_debt_minor" });
   for (const field of ["gross_total_minor", "paid_amount_minor", "remaining_debt_minor"]) group = scaled(group, field);
   group = group.replace('"debt_account_id" TEXT,', '"debt_account_id" TEXT REFERENCES debt_account(id), "debt_entry_id" TEXT REFERENCES debt_entry(id), "currency" TEXT NOT NULL CHECK(currency=\'DZD\'),');
@@ -44,3 +44,8 @@ export const exactInventorySchemaStatements: readonly string[] = (() => {
     "CREATE TRIGGER exact_inventory_outbound_identity BEFORE UPDATE ON inventory_outbound_transfer WHEN NEW.currency IS NOT OLD.currency OR NEW.counterparty_id IS NOT OLD.counterparty_id OR NEW.from_type IS NOT OLD.from_type OR NEW.from_id IS NOT OLD.from_id OR NEW.transfer_type IS NOT OLD.transfer_type OR (OLD.debt_entry_id IS NOT NULL AND NEW.debt_entry_id IS NOT OLD.debt_entry_id) BEGIN SELECT RAISE(ABORT,'Inventory outbound identity is immutable'); END",
   ];
 })();
+
+export const exactInventorySchemaStatements: readonly string[] = Object.freeze([
+  ...exactInventorySchemaStatementsBeforeProjectMovementIndexes,
+  ...exactProjectMovementIndexStatements,
+]);

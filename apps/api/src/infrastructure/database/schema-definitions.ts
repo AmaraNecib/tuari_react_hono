@@ -1,5 +1,10 @@
 import { DEFAULT_ROLE_PERMISSIONS } from "../../modules/rbac/role-seeds";
 
+export const exactProjectMovementIndexStatements = Object.freeze([
+  `CREATE INDEX IF NOT EXISTS "inventory_movement_to_project_material_idx" ON "inventory_movement" ("to_project_id", "from_project_id", "inventory_entry_id") WHERE "item_type" = 'CONSUMABLE'`,
+  `CREATE INDEX IF NOT EXISTS "inventory_movement_from_project_material_idx" ON "inventory_movement" ("from_project_id", "to_project_id", "inventory_entry_id") WHERE "item_type" = 'CONSUMABLE'`,
+]);
+
 export const schemaStatements = [
   `CREATE TABLE IF NOT EXISTS "user" (
     "id" TEXT NOT NULL PRIMARY KEY,
@@ -624,6 +629,7 @@ export const schemaStatements = [
   'CREATE INDEX IF NOT EXISTS "inventory_consumable_balance_project_id_idx" ON "inventory_consumable_balance" ("project_id")',
   'CREATE INDEX IF NOT EXISTS "inventory_movement_inventory_entry_id_idx" ON "inventory_movement" ("inventory_entry_id", "occurred_at")',
   'CREATE INDEX IF NOT EXISTS "inventory_movement_asset_unit_id_idx" ON "inventory_movement" ("asset_unit_id", "occurred_at")',
+  ...exactProjectMovementIndexStatements,
   'CREATE INDEX IF NOT EXISTS "inventory_asset_charge_asset_unit_id_idx" ON "inventory_asset_charge" ("asset_unit_id", "created_at")',
   'CREATE INDEX IF NOT EXISTS "inventory_asset_charge_project_id_idx" ON "inventory_asset_charge" ("project_id", "status")',
   'CREATE INDEX IF NOT EXISTS "inventory_asset_charge_movement_id_idx" ON "inventory_asset_charge" ("movement_id")',

@@ -53,6 +53,25 @@ it("adds the owner-order index only to an attested unindexed settlement graph", 
   } finally {db.close();}
 });
 
+it("adds project-direction indexes to a previously attested settlement graph without changing rows", async () => {
+  const db = createDatabaseConnection(":memory:", "");
+  try {
+    await ensureFreshManualSettlementApplicationSchema(db);
+    db.prepare(`INSERT INTO inventory_movement(id,movement_type,item_type,quantity,occurred_at,created_at)
+      VALUES ('preserved-movement','PURCHASE','CONSUMABLE',1,'2026-11-25T12:00:00.000Z','2026-11-25T12:00:00.000Z')`).run();
+    db.exec("DROP INDEX inventory_movement_to_project_material_idx; DROP INDEX inventory_movement_from_project_material_idx");
+    const rows = db.prepare("SELECT * FROM inventory_movement ORDER BY id").all();
+    const beforeMarkers = db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all();
+    await ensureFreshManualSettlementApplicationSchema(db);
+    expect(db.prepare("SELECT * FROM inventory_movement ORDER BY id").all()).toEqual(rows);
+    expect(db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all()).toEqual(beforeMarkers);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'inventory_movement_%_project_material_idx' ORDER BY name").all()).toEqual([
+      { name: "inventory_movement_from_project_material_idx" },
+      { name: "inventory_movement_to_project_material_idx" },
+    ]);
+  } finally { db.close(); }
+});
+
 it("refuses the old application graph without adding tables or upgrading data", async () => {
   const db = createDatabaseConnection(":memory:", "");
   try {

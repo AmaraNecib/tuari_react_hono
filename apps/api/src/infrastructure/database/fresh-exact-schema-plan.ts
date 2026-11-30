@@ -1,11 +1,11 @@
 import { expenseAttachmentSchema, expenseAttachmentOwnerIndex } from "../../modules/expenses/expense-attachments";
 import { exactDebtSchemaStatements } from "../../modules/company/adapters/exact-finance-schema";
 import { exactInvoiceSchemaStatements } from "../../modules/invoice/adapters/exact-invoice-schema";
-import { exactInventorySchemaStatements } from "../../modules/inventory/adapters/exact-inventory-schema";
+import { exactInventorySchemaStatementsBeforeProjectMovementIndexes } from "../../modules/inventory/adapters/exact-inventory-schema";
 import { exactExpenseSchemaStatements } from "../../modules/expenses/expenses.exact-schema";
 import { payrollCashSchemaStatements } from "../../modules/workforce/adapters/payroll-cash-schema";
 import { payrollOffsetSchemaStatements } from "../../modules/workforce/adapters/payroll-offset-schema";
-import { schemaStatements } from "./schema-definitions";
+import { exactProjectMovementIndexStatements, schemaStatements } from "./schema-definitions";
 import { payrollOpeningSchemaStatements } from "../../modules/workforce/adapters/sqlite-payroll-opening.repository";
 
 const retiredTables = new Set(["employee_salary_payment", "employee_salary_payment_split"]);
@@ -32,7 +32,7 @@ function requireSupportedBaseStatement(statement: string): void {
 const exactSlices = [
   exactDebtSchemaStatements,
   exactInvoiceSchemaStatements,
-  exactInventorySchemaStatements,
+  exactInventorySchemaStatementsBeforeProjectMovementIndexes,
   exactExpenseSchemaStatements,
   payrollCashSchemaStatements,
   payrollOffsetSchemaStatements,
@@ -83,8 +83,12 @@ export const freshExactSchemaPlanBeforeReceipts: readonly string[] = Object.free
 export const freshExactSchemaPlanBeforeReceiptIndex: readonly string[] = Object.freeze([
   ...freshExactSchemaPlanBeforeReceipts, expenseAttachmentSchema,
 ]);
-export const freshExactSchemaPlan: readonly string[] = Object.freeze([
+/** Previous attested fresh exact graph before the project-direction scan indexes. */
+export const freshExactSchemaPlanBeforeProjectMovementIndexes: readonly string[] = Object.freeze([
   ...freshExactSchemaPlanBeforeReceiptIndex, expenseAttachmentOwnerIndex,
+]);
+export const freshExactSchemaPlan: readonly string[] = Object.freeze([
+  ...freshExactSchemaPlanBeforeProjectMovementIndexes, ...exactProjectMovementIndexStatements,
 ]);
 
 /** Ownership record for plan consumers and focused composition tests. */

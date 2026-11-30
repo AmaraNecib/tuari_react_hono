@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDatabaseConnection } from "./factory";
-import { freshExactSchemaOwnership, freshExactSchemaPlan } from "./fresh-exact-schema-plan";
+import { freshExactSchemaOwnership, freshExactSchemaPlan, freshExactSchemaPlanBeforeProjectMovementIndexes } from "./fresh-exact-schema-plan";
+import { exactProjectMovementIndexStatements } from "./schema-definitions";
 import { requireExactMoneySchema } from "./money-schema-gate";
 import type { BetterSqliteDatabase } from "../../types/sqlite";
 
@@ -30,6 +31,13 @@ function columns(db: BetterSqliteDatabase, table: string): Map<string, string> {
 }
 
 describe("fresh exact schema plan", () => {
+  it("adds project-direction indexes while retaining the attested pre-index plan", () => {
+    for (const statement of exactProjectMovementIndexStatements) {
+      expect(freshExactSchemaPlan).toContain(statement);
+      expect(freshExactSchemaPlanBeforeProjectMovementIndexes).not.toContain(statement);
+    }
+  });
+
   it("composes exact DDL over the current nonfinancial schema on a new native database", () => {
     const db = freshDatabase();
     try {
