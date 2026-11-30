@@ -2,6 +2,7 @@ import { ExpenseAttachments, expenseAttachmentSchema, expenseAttachmentOwnerInde
 import { createAuth } from "../infrastructure/auth/auth";
 import type { BetterAuthInstance } from "../infrastructure/auth/auth";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
+import { claimNewWorkspaceDatabase, createWorkspaceLineage } from "../infrastructure/database/workspace-lineage";
 import { createFifoLock } from "../infrastructure/database/fifo-lock";
 import { createConfigFileKeyPersister, type DatabaseKeyPersister } from "../infrastructure/database/database-key-persister";
 import { createDatabaseKeyManager, type DatabaseKeyManager } from "../infrastructure/database/database-key-manager";
@@ -154,6 +155,7 @@ export async function createAppDependencies(
   // its database on restart. The key is null when no key is configured, which
   // the factory treats as an unencrypted (plain) database.
   const resolvedDatabaseKey = config.databaseKey ?? appConfig.databaseKey;
+  const isNewWorkspace = claimNewWorkspaceDatabase(databasePath);
   const sharedDatabase = createDatabaseConnection(
     databasePath,
     resolvedDatabaseKey,
@@ -172,6 +174,9 @@ export async function createAppDependencies(
     // Schema migrations run on the connection the root just opened — the
     // caller no longer has (or needs) a handle to migrate beforehand.
     await ensureDatabaseSchema(new BetterSqlite3Executor(sharedDatabase));
+    // Exact schema roots need an empty database to remain empty until their
+    // schema attestation runs. Add shared metadata only after schema setup.
+    const workspaceLineage = createWorkspaceLineage(sharedDatabase, isNewWorkspace);
 
     sharedDatabase.exec(expenseAttachmentSchema);
     sharedDatabase.exec(expenseAttachmentOwnerIndex);
@@ -284,6 +289,7 @@ export async function createAppDependencies(
           databaseKey: resolvedDatabaseKey,
         }),
         backupsRootPath: config.backupsRootPath ?? appConfig.backupsRootPath,
+        workspaceLineage,
         now: config.now,
       }),
       // The desktop shell points the sidecar at `<tuari>/config.json`, so the

@@ -28,6 +28,7 @@
 import {
   closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -89,6 +90,7 @@ const snapshotMarkerSchema = z.object({
   // wire, whose schema is `timestampSchema`; a marker that cannot be a
   // timestamp is not one of ours.
   takenAt: z.string().datetime({ offset: true }),
+  lineageId: z.string().uuid().optional(),
   attachments: z.object({ linked: z.number().int().nonnegative(), copied: z.number().int().nonnegative(), fallbackReasons: z.array(z.string()) }).optional(),
 });
 
@@ -182,10 +184,10 @@ const hasSqliteHeader = (databasePath: string): boolean => {
  * Returning the marker lets listing seed the status from the snapshot's real
  * `takenAt` without re-reading and re-validating the folder.
  */
-const readUsableSnapshot = (directory: string): SnapshotMarker | null => {
+const readUsableSnapshot = (directory: string, expectedLineageId?: string): SnapshotMarker | null => {
   if (!hasSnapshotDatabase(directory)) return null;
   const marker = readSnapshotMarker(directory);
-  if (marker === null) return null;
+  if (marker === null || (expectedLineageId !== undefined && marker.lineageId !== expectedLineageId)) return null;
   if (!marker.encrypted && !hasSqliteHeader(join(directory, BACKUP_DB_FILE_NAME))) {
     return null;
   }
@@ -216,6 +218,7 @@ type UsableSnapshot = {
 const listUsableSnapshots = (
   backupsRootPath: string,
   now?: Date,
+  expectedLineageId?: string,
 ): UsableSnapshot[] => {
   if (!isDirectory(backupsRootPath)) return [];
 
@@ -225,7 +228,7 @@ const listUsableSnapshots = (
     .filter((entry) => ceiling === null || entry.name <= ceiling)
     .flatMap((entry) => {
       const path = join(backupsRootPath, entry.name);
-      const marker = readUsableSnapshot(path);
+      const marker = readUsableSnapshot(path, expectedLineageId);
       return marker === null ? [] : [{ date: entry.name, path, marker }];
     })
     .sort((left, right) => left.date.localeCompare(right.date));
@@ -235,8 +238,74 @@ const listUsableSnapshots = (
 export const listBackupDates = (
   backupsRootPath: string,
   now?: Date,
+  expectedLineageId?: string,
 ): string[] =>
-  listUsableSnapshots(backupsRootPath, now).map((snapshot) => snapshot.date);
+  listUsableSnapshots(backupsRootPath, now, expectedLineageId).map((snapshot) => snapshot.date);
+
+const lineageClaimSchema = z.object({ version: z.literal(1), lineageId: z.string().uuid() });
+const lineageClaimFile = ".tuari-lineage.json";
+
+const lineageRoot = (backupsRootPath: string, lineageId: string): string =>
+  join(backupsRootPath, lineageId);
+
+/** Create or validate a per-lineage namespace without claiming foreign bytes. */
+const ensureLineageNamespace = (backupsRootPath: string, lineageId: string): string => {
+  const parsedId = z.string().uuid().parse(lineageId);
+  mkdirSync(backupsRootPath, { recursive: true });
+  const directory = lineageRoot(backupsRootPath, parsedId);
+  try {
+    mkdirSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+
+  const claimPath = join(directory, lineageClaimFile);
+  const readClaim = () => {
+    const parsed = lineageClaimSchema.safeParse(JSON.parse(readFileSync(claimPath, "utf8")));
+    if (!parsed.success || parsed.data.lineageId !== parsedId) {
+      throw new Error(`backup namespace ownership mismatch at ${directory}`);
+    }
+  };
+  if (existsSync(claimPath)) {
+    readClaim();
+    return directory;
+  }
+
+  if (readdirSync(directory).length > 0) {
+    throw new Error(`backup namespace has unclaimed data at ${directory}`);
+  }
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(claimPath, "wx", 0o600);
+    writeFileSync(descriptor, JSON.stringify({ version: 1, lineageId: parsedId }));
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+  } catch (error) {
+    if (descriptor !== undefined) closeSync(descriptor);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      readClaim();
+      return directory;
+    }
+    throw error;
+  }
+  return directory;
+};
+
+/** Validate an existing claim during status seeding without creating one. */
+const validateExistingLineageNamespace = (directory: string, lineageId: string): void => {
+  if (!existsSync(directory)) return;
+  const claimPath = join(directory, lineageClaimFile);
+  try {
+    if (!existsSync(claimPath)) throw new Error("lineage ownership marker is missing");
+    const parsed = lineageClaimSchema.safeParse(JSON.parse(readFileSync(claimPath, "utf8")));
+    if (!parsed.success || parsed.data.lineageId !== lineageId) {
+      throw new Error(`backup namespace ownership mismatch at ${directory}`);
+    }
+  } catch (error) {
+    throw new Error(`backup namespace ownership is unverified at ${directory}: ${failureReason(error)}`);
+  }
+};
 
 /**
  * Artifacts a crashed staging run can leave behind. A `.staging-*` folder is
@@ -302,6 +371,7 @@ export const pruneBackups = (
   policy: BackupRetentionPolicy,
   logger: BackupLogger,
   at: Date,
+  expectedLineageId?: string,
 ): BackupPruneResult => {
   const toPrune = selectBackupsToPrune(dates, policy);
   const pruned: string[] = [];
@@ -311,7 +381,7 @@ export const pruneBackups = (
     const directory = join(backupsRootPath, date);
     // Defense in depth: the caller lists only usable snapshots, but deletion
     // must never depend on a name having matched.
-    if (!isUsableSnapshot(directory)) continue;
+    if (readUsableSnapshot(directory, expectedLineageId) === null) continue;
 
     try {
       rmSync(directory, { recursive: true, force: true });
@@ -334,6 +404,7 @@ const seedStatusFromDisk = (
   backupsRootPath: string,
   at: Date,
   logger: BackupLogger,
+  expectedLineageId?: string,
 ): {
   lastBackupPath: string | null;
   lastSuccessAt: string | null;
@@ -343,7 +414,8 @@ const seedStatusFromDisk = (
     // No clock ceiling here: the status reports the newest snapshot actually
     // on disk (including one a corrected clock left in the future), while the
     // due check and retention still ignore non-credible future dates.
-    const snapshots = listUsableSnapshots(backupsRootPath);
+    if (expectedLineageId !== undefined) validateExistingLineageNamespace(backupsRootPath, expectedLineageId);
+    const snapshots = listUsableSnapshots(backupsRootPath, undefined, expectedLineageId);
     if (snapshots.length === 0) {
       return { lastBackupPath: null, lastSuccessAt: null, lastFailure: null };
     }
@@ -386,7 +458,23 @@ export const createBackupService = (
   // The root is mutable so the owner can point the next run at another disk
   // (#436). Every read below goes through this variable, never `deps`.
   let backupsRootPath = deps.backupsRootPath;
-  const seeded = seedStatusFromDisk(backupsRootPath, now(), logger);
+  const lineage = deps.workspaceLineage;
+  const seedCurrentLineage = () => {
+    if (!lineage) return seedStatusFromDisk(backupsRootPath, now(), logger);
+    const state = lineage.getState();
+    if (state?.status !== "ready" || !state.lineageId) {
+      return {
+        lastBackupPath: null,
+        lastSuccessAt: null,
+        lastFailure: state?.status === "confirmation_required"
+          ? { at: now().toISOString(), reason: state.reason || "workspace lineage confirmation required" }
+          : null,
+      };
+    }
+    const ownedRoot = lineageRoot(backupsRootPath, state.lineageId);
+    return seedStatusFromDisk(ownedRoot, now(), logger, state.lineageId);
+  };
+  const seeded = seedCurrentLineage();
   let lastBackupPath = seeded.lastBackupPath;
   let lastSuccessAt = seeded.lastSuccessAt;
   let lastFailure: BackupFailure | null = seeded.lastFailure;
@@ -396,24 +484,37 @@ export const createBackupService = (
   // permanent failure on the status. A failure from an actual run is never
   // seeded and is left intact.
   let lastFailureIsSeeded = seeded.lastFailure !== null;
+  let activeRuns = 0;
 
-  const runDueBackup = async (): Promise<BackupRunResult> => {
+  const performDueBackup = async (): Promise<BackupRunResult> => {
     const runAt = now();
     const date = formatBackupDate(previousDay(runAt));
     // Pin the root for the whole run. `deps.snapshot` awaits, and the owner can
     // change the root from Settings while it runs; the run's status update must
     // never describe the folder they just left (a later restart would, but the
     // screen must not).
-    const runRoot = backupsRootPath;
+    const runBase = backupsRootPath;
+    let runRoot = runBase;
+    let runLineageId: string | undefined;
 
     let stagingDirectory: string | null = null;
+    activeRuns += 1;
     try {
+      if (lineage) {
+        const state = lineage.getState();
+        if (state.status !== "ready" || !state.lineageId) {
+          throw new Error("workspace lineage confirmation required");
+        }
+        runLineageId = state.lineageId;
+        runRoot = ensureLineageNamespace(runBase, runLineageId);
+      }
+
       // Preflight (stale-staging cleanup, listing, the due check) lives INSIDE
       // the guarded region: a throw here must record a failure, not escape the
       // service while `lastFailure` stays null and the status reads healthy.
       removeStaleStagingEntries(runRoot);
 
-      const existingDates = listBackupDates(runRoot, runAt);
+      const existingDates = listBackupDates(runRoot, runAt, runLineageId);
       // The root proved readable, so a failure seeded at construction is
       // stale. Clear it before the due check — a not-due start must still be
       // able to report a clean status. A real run failure is not seeded, so
@@ -436,7 +537,8 @@ export const createBackupService = (
       // this feature only ever touches folders it created. A folder with no
       // marker is someone else's data, so refuse rather than clobber it.
       if (existsSync(targetDirectory)) {
-        if (readSnapshotMarker(targetDirectory) === null) {
+        const existingMarker = readSnapshotMarker(targetDirectory);
+        if (existingMarker === null || (runLineageId !== undefined && existingMarker.lineageId !== runLineageId)) {
           throw new Error(
             `refusing to overwrite ${targetDirectory}: it is not a Tuari snapshot`,
           );
@@ -468,6 +570,7 @@ export const createBackupService = (
         databaseFile: BACKUP_DB_FILE_NAME,
         encrypted: snapshot.encrypted,
         takenAt: runAt.toISOString(),
+        ...(runLineageId ? { lineageId: runLineageId } : {}),
         ...(snapshot.attachments ? { attachments: snapshot.attachments } : {}),
       };
       writeFileSync(
@@ -482,7 +585,7 @@ export const createBackupService = (
       // status when that is still the root the screen is describing; if the
       // owner repointed it mid-run, `setBackupsRoot` has already re-seeded the
       // status for the new root and this run belongs to the old one.
-      if (backupsRootPath === runRoot) {
+      if (backupsRootPath === runBase) {
         lastBackupPath = targetDirectory;
         lastSuccessAt = runAt.toISOString();
         lastFailure = null;
@@ -495,12 +598,13 @@ export const createBackupService = (
         policy,
         logger,
         runAt,
+        runLineageId,
       );
       // A prune the filesystem refused is a real problem (the disk is filling
       // up), so it is surfaced on the SAME failure field the snapshot uses —
       // it must not be swallowed by a log line only. A failure from the old
       // root must not be pinned on the new one.
-      if (prune.failures.length > 0 && backupsRootPath === runRoot) {
+      if (prune.failures.length > 0 && backupsRootPath === runBase) {
         lastFailure = prune.failures[0]!;
       }
 
@@ -525,13 +629,22 @@ export const createBackupService = (
       // A failure belongs to the root this run was writing to. If the owner
       // changed the root while the run was in flight, the recorded failure
       // would name the wrong folder on the status.
-      if (backupsRootPath === runRoot) {
+      if (backupsRootPath === runBase) {
         lastFailure = { at: runAt.toISOString(), reason };
         lastFailureIsSeeded = false;
       }
       logger.error(`[backup] failed for ${date}: ${reason}`, error);
       return { status: "failed", date, reason };
+    } finally {
+      activeRuns -= 1;
     }
+  };
+
+  let inFlight: Promise<BackupRunResult> | null = null;
+  const runDueBackup = (): Promise<BackupRunResult> => {
+    if (inFlight) return inFlight;
+    inFlight = performDueBackup().finally(() => { inFlight = null; });
+    return inFlight;
   };
 
   /**
@@ -549,17 +662,40 @@ export const createBackupService = (
   const setBackupsRoot = (path: string): void => {
     if (path === backupsRootPath) return;
     backupsRootPath = path;
-    const next = seedStatusFromDisk(backupsRootPath, now(), logger);
+    const next = seedCurrentLineage();
     lastBackupPath = next.lastBackupPath;
     lastSuccessAt = next.lastSuccessAt;
     lastFailure = next.lastFailure;
     lastFailureIsSeeded = next.lastFailure !== null;
   };
 
+  const confirmLineage = (intent: "continue" | "independent-copy") => {
+    // Identity must stay stable while the snapshot worker reads the database.
+    if (activeRuns > 0) return { success: false as const, reason: "A backup is running. Retry lineage confirmation after it finishes." };
+    if (!lineage) return { success: false as const, reason: "Workspace lineage confirmation is unavailable" };
+    const result = lineage.confirm(intent);
+    if (!result.success) {
+      lastFailure = { at: now().toISOString(), reason: result.reason };
+      lastFailureIsSeeded = false;
+      return { success: false as const, reason: result.reason };
+    }
+    const next = seedCurrentLineage();
+    lastBackupPath = next.lastBackupPath;
+    lastSuccessAt = next.lastSuccessAt;
+    lastFailure = next.lastFailure;
+    lastFailureIsSeeded = next.lastFailure !== null;
+    // The one-shot startup attempt may have been blocked by pending intent.
+    // Share this retry with any concurrent caller instead of racing snapshots.
+    void runDueBackup().catch(error => logger.error("[backup] confirmation retry failed", error));
+    return { success: true as const };
+  };
+
   return {
     runDueBackup,
     setBackupsRoot,
+    confirmLineage,
     getStatus: () => ({
+      lineageStatus: lineage?.getState().status ?? "ready",
       lastBackupPath,
       lastSuccessAt,
       lastFailure,

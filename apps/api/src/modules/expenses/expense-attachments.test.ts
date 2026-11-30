@@ -38,7 +38,7 @@ describe("expense supporting files", () => {
     expect((await createWorkerSnapshotter({databasePath,attachmentsRootPath:join(root,"live-files")})(join(snapshot,"tuari.sqlite"))).attachments).toMatchObject({linked:4,copied:0});
     db.close();
     const restored = join(root,"restored");
-    expect(await restoreStandaloneSnapshot(snapshot,restored)).toMatchObject({verified:4});
+    expect(await restoreStandaloneSnapshot(snapshot,restored,"independent-copy")).toMatchObject({verified:4});
     await rm(snapshot,{recursive:true}); await rm(join(root,"live-files"),{recursive:true}); await rm(databasePath);
     const copy = new Database(join(restored,"tuari.sqlite"));
     try {
@@ -49,7 +49,7 @@ describe("expense supporting files", () => {
       expect(await readFile(join(restored,"attachments",purchase.relativePath),"utf8")).toBe("purchase");
       await rm(join(restored,"attachments",files[0]!.relativePath));
       await expect(reopened.download("one",files[0]!.id)).rejects.toThrow(/ENOENT/);
-      await expect(restoreStandaloneSnapshot(restored,join(root,"incomplete"))).rejects.toThrow(/ENOENT/);
+      await expect(restoreStandaloneSnapshot(restored,join(root,"incomplete"),"independent-copy")).rejects.toThrow(/ENOENT/);
     } finally { copy.close(); }
   });
   it("rejects a zero-byte database snapshot without changing its source", async () => {
@@ -58,7 +58,7 @@ describe("expense supporting files", () => {
     await mkdir(snapshot);
     const source = join(snapshot, "tuari.sqlite");
     await writeFile(source, new Uint8Array());
-    await expect(restoreStandaloneSnapshot(snapshot, join(root, "restored"))).rejects.toThrow(/empty.*database|database.*empty/i);
+    await expect(restoreStandaloneSnapshot(snapshot, join(root, "restored"), "independent-copy")).rejects.toThrow(/empty.*database|database.*empty/i);
     expect((await stat(source)).size).toBe(0);
     expect((await stat(join(root, "restored", "tuari.sqlite"))).size).toBe(0);
   });
@@ -69,8 +69,8 @@ describe("expense supporting files", () => {
     db.exec("CREATE TABLE expense(id TEXT PRIMARY KEY); INSERT INTO expense VALUES ('old')");
     db.close();
     const destination = join(root,"new");
-    expect(await restoreStandaloneSnapshot(root,destination)).toMatchObject({verified:0});
-    await expect(restoreStandaloneSnapshot(root,destination)).rejects.toThrow(/EEXIST/);
+    expect(await restoreStandaloneSnapshot(root,destination,"independent-copy")).toMatchObject({verified:0});
+    await expect(restoreStandaloneSnapshot(root,destination,"independent-copy")).rejects.toThrow(/EEXIST/);
   });
 
   it("reopens multiple immutable files only through their owning expense", async () => {

@@ -20,16 +20,19 @@ import type { BackupStatus } from "@tuari/contracts";
 const {
   mockUseBackupStatusQuery,
   mockUseSetBackupsRootMutation,
+  mockUseConfirmWorkspaceLineageMutation,
   mockPickBackupFolder,
 } = vi.hoisted(() => ({
   mockUseBackupStatusQuery: vi.fn(),
   mockUseSetBackupsRootMutation: vi.fn(),
+  mockUseConfirmWorkspaceLineageMutation: vi.fn(),
   mockPickBackupFolder: vi.fn(),
 }));
 
 vi.mock("./backup-hooks", () => ({
   useBackupStatusQuery: () => mockUseBackupStatusQuery(),
   useSetBackupsRootMutation: () => mockUseSetBackupsRootMutation(),
+  useConfirmWorkspaceLineageMutation: () => mockUseConfirmWorkspaceLineageMutation(),
   pickBackupFolder: () => mockPickBackupFolder(),
 }));
 
@@ -85,6 +88,7 @@ function createStatus(overrides: Partial<BackupStatus> = {}): BackupStatus {
     lastFailure: null,
     backupsRootPath: ROOT,
     retention: { daily: 14, weekly: 8, monthly: 6 },
+    lineageStatus: "ready",
     ...overrides,
   };
 }
@@ -107,11 +111,28 @@ describe("BackupSettings", () => {
   beforeEach(() => {
     mockUseBackupStatusQuery.mockReset();
     mockUseSetBackupsRootMutation.mockReset();
+    mockUseConfirmWorkspaceLineageMutation.mockReset();
+    mockUseConfirmWorkspaceLineageMutation.mockReturnValue({ mutateAsync: vi.fn(), isPending: false });
     mockPickBackupFolder.mockReset();
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("requires explicit owner intent before backup starts for an existing workspace", async () => {
+    loaded(createStatus({ lineageStatus: "confirmation_required" }));
+    mutationResolving({ success: true, path: ROOT, persisted: true });
+    const confirm = vi.fn().mockResolvedValue({ success: true, lineageStatus: "ready" });
+    mockUseConfirmWorkspaceLineageMutation.mockReturnValue({ mutateAsync: confirm, isPending: false });
+
+    renderWithQuery(<BackupSettings />);
+
+    expect(screen.getByText(/لا يستطيع توارتي التمييز تلقائيًا/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "هذه نسخة مستقلة، ابدأ سجلًا جديدًا" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith("independent-copy"));
+    expect(screen.getByText("بدأ سجل نسخ احتياطي جديد لهذه المساحة.")).toBeTruthy();
+    expect(screen.getByTestId("backup-status").getAttribute("data-state")).toBe("never-run");
   });
 
   it("renders a loading state", () => {

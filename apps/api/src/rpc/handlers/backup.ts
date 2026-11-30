@@ -30,6 +30,18 @@ export function createBackupHandlers(
     backupStatus: os.backupStatus.handler(
       m.queryAuth(async () => backupService.getStatus()),
     ),
+    confirmWorkspaceLineage: os.confirmWorkspaceLineage.handler(
+      m.mutationAuditRateLimited(
+        async ({ input }) => {
+          const { intent } = input as { intent: "continue" | "independent-copy" };
+          const result = backupService.confirmLineage(intent);
+          return result.success
+            ? { success: true as const, lineageStatus: "ready" as const }
+            : { success: false as const, error: result.reason };
+        },
+        toBackupsRootFailure,
+      ),
+    ),
     setBackupsRoot: os.setBackupsRoot.handler(
       m.mutationAuditRateLimited(
         async ({ input }) => {

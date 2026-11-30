@@ -42,6 +42,22 @@ afterEach(() => { for (const root of roots.splice(0)) root.close(); });
 // No injected payroll graph or payroll fixtures: the selected exact root must supply
 // auth, earning storage and the single finance ledger on its own connection.
 describe("selected exact application startup (not default activation)", { timeout: 60_000 }, () => {
+  it("wires durable lineage and confirmation gating in the fresh exact root", async () => {
+    const databasePath = join(mkdtempSync(join(tmpdir(), "lineage-fresh-root-")), "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite" });
+    const first = await createFreshExactAppDependencies({ databasePath }, config);
+    roots.push(first);
+    expect(first.backupService.getStatus().lineageStatus).toBe("ready");
+    first.close();
+
+    const reopened = await createFreshExactAppDependencies({ databasePath }, config);
+    roots.push(reopened);
+    expect(reopened.backupService.getStatus().lineageStatus).toBe("confirmation_required");
+    expect(await reopened.backupService.runDueBackup()).toMatchObject({ status: "failed", reason: /confirmation required/ });
+    expect(reopened.backupService.confirmLineage("continue")).toEqual({ success: true });
+    expect(reopened.backupService.getStatus().lineageStatus).toBe("ready");
+  });
+
   it("shares salary settlement with debt reads without duplicate expense or attribution netting (#560)", async () => {
     const databasePath = join(mkdtempSync(join(tmpdir(), "tuari-560-")), "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite" });

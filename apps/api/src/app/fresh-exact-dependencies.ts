@@ -5,6 +5,7 @@ import { createAppConfig, type AppConfig } from "../config";
 import { createCompanyRepository } from "../config/database";
 import { createAuth } from "../infrastructure/auth/auth";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
+import { claimNewWorkspaceDatabase, createWorkspaceLineage } from "../infrastructure/database/workspace-lineage";
 import { createFifoLock } from "../infrastructure/database/fifo-lock";
 import { createDrizzleFromSqlite } from "../infrastructure/database/drizzle";
 import { ensureFreshManualSettlementApplicationSchema } from "../infrastructure/database/fresh-manual-settlement-schema";
@@ -93,11 +94,14 @@ async function createSelectedAppDependencies<TMode extends string, TServices ext
   if (appConfig.dbAdapter !== "sqlite") throw new Error("Selected financial root requires sqlite metadata on the shared connection");
   const databasePath = config.databasePath?.trim() ? config.databasePath : appConfig.databasePath;
   const databaseKey = config.databaseKey ?? appConfig.databaseKey;
+  const isNewWorkspace = claimNewWorkspaceDatabase(databasePath);
   const connection = createDatabaseConnection(databasePath, databaseKey, { journalMode: "preserve" });
   let closed = false;
   const close = () => { if (!closed) { closed = true; connection.close(); } };
   try {
     await composition.ensureSchema(connection, config);
+    // Preserve the exact-schema root's empty-database attestation boundary.
+    const workspaceLineage = createWorkspaceLineage(connection, isNewWorkspace);
     connection.pragma("journal_mode = WAL");
     const db = createDrizzleFromSqlite(connection);
     const lock = createFifoLock({ timeoutMs: 30_000 });
@@ -149,7 +153,7 @@ async function createSelectedAppDependencies<TMode extends string, TServices ext
       recoveryKeyService: new RecoveryKeyService(new SqliteRecoveryKeyPort(db, connection, lock)),
       updateService: new UpdateService(),
       updateHistoryService: new UpdateHistoryService(new SqliteUpdateHistoryPort(connection, lock)),
-      backupService: createBackupService({ snapshot: createWorkerSnapshotter({ databasePath, databaseKey, attachmentsRootPath: appConfig.attachmentsRootPath }), backupsRootPath: config.backupsRootPath ?? appConfig.backupsRootPath, now: config.now }),
+      backupService: createBackupService({ snapshot: createWorkerSnapshotter({ databasePath, databaseKey, attachmentsRootPath: appConfig.attachmentsRootPath }), backupsRootPath: config.backupsRootPath ?? appConfig.backupsRootPath, workspaceLineage, now: config.now }),
       backupFolderPersister: createConfigFileBackupFolderPersister(process.env.TUARI_CONFIG_FILE?.trim() || null),
       databaseKeyManager: createDatabaseKeyManager(connection),
       databaseKeyPersister: createConfigFileKeyPersister(process.env.APP_DB_KEY ? null : process.env.TUARI_CONFIG_FILE?.trim() || null),
