@@ -215,6 +215,29 @@ export function derivedPrice(total: Money, quantity: Quantity): Readonly<{
   });
 }
 
+const HISTORY_SCALE = 10n ** 128n;
+
+function floorDivide(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  return numerator % denominator < 0n ? quotient - 1n : quotient;
+}
+
+function ceilDivide(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  return numerator % denominator > 0n ? quotient + 1n : quotient;
+}
+
+function roundScaled(value: bigint): bigint {
+  const sign = value < 0n ? -1n : 1n;
+  const magnitude = value * sign;
+  return sign * (magnitude / HISTORY_SCALE + (2n * (magnitude % HISTORY_SCALE) >= HISTORY_SCALE ? 1n : 0n));
+}
+
+function checkHistoryMagnitude(value: bigint): void {
+  const whole = value / HISTORY_SCALE;
+  limited(whole);
+}
+
 /** Finalize the whole document, nearest with exact ties away from zero. */
 export function finalizeLines(lines: readonly ExactLine[]): Money {
   boundedItems(lines.length);
@@ -223,10 +246,25 @@ export function finalizeLines(lines: readonly ExactLine[]): Money {
 
 /** Read-only source history rounds once, without document count or persisted int64 limits. */
 export function sumExactLineHistory(lines: Iterable<ExactLine>): string {
-  let total = fraction(0n, 1n);
+  let lower = 0n;
+  let upper = 0n;
+  const exact: Fraction[] = [];
   for (const line of lines) {
     const value = lineValues.get(line);
     if (!value) throw new TypeError("Expected an exact source line");
+    exact.push(value);
+    lower += floorDivide(value.numerator * HISTORY_SCALE, value.denominator);
+    upper += ceilDivide(value.numerator * HISTORY_SCALE, value.denominator);
+    checkHistoryMagnitude(lower);
+    checkHistoryMagnitude(upper);
+  }
+
+  const roundedLower = roundScaled(lower);
+  const roundedUpper = roundScaled(upper);
+  if (roundedLower === roundedUpper) return render(limited(roundedLower), 2);
+
+  let total = fraction(0n, 1n);
+  for (const value of exact) {
     const shared = gcd(total.denominator, value.denominator);
     const left = value.denominator / shared;
     const right = total.denominator / shared;

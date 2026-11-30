@@ -14,3 +14,18 @@ it("rounds accumulated source history once without document count or int64 resul
   expect(sumMoneyReports(["-0.01", "1.00"])).toBe("0.99");
   expect(() => sumMoneyReports(["1e2"])).toThrow();
 });
+
+it("sums 100 agreed totals with distinct prime source quantities", () => {
+  const primes = Array.from({ length: 591 }, (_, index) => index + 101)
+    .filter(candidate => Array.from({ length: Math.floor(Math.sqrt(candidate)) - 1 }, (_, index) => index + 2)
+      .every(divisor => candidate % divisor !== 0));
+  const lines = primes.map(prime => ExactLine.fromDerived(
+    Money.parse("10000.00"),
+    Quantity.parse(String(prime)),
+    Quantity.parse("1"),
+  ));
+
+  expect(primes).toHaveLength(100);
+  expect(primes.at(-1)).toBe(691);
+  expect(sumExactLineHistory(lines)).toBe("3440.86");
+});

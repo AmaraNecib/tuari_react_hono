@@ -62,5 +62,24 @@ describe("exact project cost on the selected application schema", () => {
     expect(cost.getProjectCost({ projectId: "project" }).item).toEqual(before);
     await graph.expenses.create({ id: randomUUID(), amount: "90071992547409.93", expenseDate: now, projectId: "project" }, audit);
     expect(cost.getProjectCost({ projectId: "project" }).item.totalAmount).toBe("90071992582536.70");
-  });
+
+    const primes = Array.from({ length: 591 }, (_, index) => index + 101)
+      .filter(candidate => Array.from({ length: Math.floor(Math.sqrt(candidate)) - 1 }, (_, index) => index + 2)
+        .every(divisor => candidate % divisor !== 0));
+    for (const prime of primes) {
+      const purchase = graph.inventory.createInvoiceGroup({
+        requestId: `prime-purchase-${prime}`, warehouseId: "warehouse",
+        entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: prime, priceSource: { mode: "agreed-total", total: "10000.00", quantity: String(prime) } }],
+        ...audit,
+      });
+      graph.inventory.transferConsumable({
+        requestId: `prime-transfer-${prime}`, inventoryEntryId: purchase.entries[0]!.id,
+        quantity: 1, fromWarehouseId: "warehouse", toProjectId: "project", ...audit,
+      });
+    }
+    expect(primes).toHaveLength(100);
+    expect(primes.at(-1)).toBe(691);
+    expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("3447.53");
+    expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("3447.53");
+  }, 30000);
 });
