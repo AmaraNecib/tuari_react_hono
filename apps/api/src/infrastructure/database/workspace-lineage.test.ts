@@ -128,7 +128,7 @@ describe("workspace lineage", () => {
     const workspace = open("workspace.sqlite");
     const db = createDatabaseConnection(workspace.path, "");
     try {
-      db.exec("CREATE TABLE workspace_lineage (broken TEXT); INSERT INTO workspace_lineage VALUES (\'preserve me\')");
+      db.exec("CREATE TABLE workspace_lineage (broken TEXT); INSERT INTO workspace_lineage VALUES ('preserve me')");
       const lineage = createWorkspaceLineage(db, false);
       expect(lineage.getState()).toMatchObject({ status: "confirmation_required", lineageId: null, reason: expect.stringContaining("incompatible table layout") });
       expect(lineage.confirm("continue")).toMatchObject({ success: false, reason: expect.stringContaining("existing table was preserved") });
