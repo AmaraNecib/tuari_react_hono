@@ -122,7 +122,7 @@ directory is valid only when no supported files are referenced. Unreferenced fil
 included in new backups. Sales and transfer forms do not currently persist their own file
 attachments.
 
-Use the verified disposable database and attachment tree for the following manual steps.
+Use the original dated snapshot database and its attachment tree for the following replacement steps. Do not use the disposable independent-copy restore output: that output has a fresh lineage UUID and would start a different backup history. Verification of the disposable copy checks recoverability; it does not turn that independent copy into a replacement snapshot.
 
 1. **Close the app.** The API sidecar holds the database open; replacing it
    while the app runs can corrupt it.

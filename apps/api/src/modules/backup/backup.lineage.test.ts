@@ -133,6 +133,33 @@ describe("backup lineage ownership", () => {
     }
   });
 
+  it("automatically retries a blocked startup backup after owner confirmation", async () => {
+    const root = makeRoot();
+    const takeSnapshot = vi.fn(snapshot);
+    const service = createBackupService({ snapshot: takeSnapshot, backupsRootPath: root, workspaceLineage: lineage(idA, false), now });
+    expect(await service.runDueBackup()).toMatchObject({ status: "failed", reason: /confirmation required/ });
+    expect(service.confirmLineage("continue")).toEqual({ success: true });
+    await vi.waitFor(() => expect(service.getStatus().lastBackupPath).toBe(join(root, idA, "2026-01-14")));
+    expect(takeSnapshot).toHaveBeenCalledTimes(1);
+    expect(service.getStatus().lastFailure).toBeNull();
+  });
+
+  it("shares an in-flight automatic backup with an explicit due-backup request", async () => {
+    const root = makeRoot();
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const takeSnapshot = vi.fn(async (output: string) => { await gate; return snapshot(output); });
+    const service = createBackupService({ snapshot: takeSnapshot, backupsRootPath: root, workspaceLineage: lineage(idA, false), now });
+    expect(service.confirmLineage("continue")).toEqual({ success: true });
+    const first = service.runDueBackup();
+    const second = service.runDueBackup();
+    const calls = takeSnapshot.mock.calls.length;
+    finish();
+    const results = await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(results).toEqual([expect.objectContaining({ status: "created" }), expect.objectContaining({ status: "created" })]);
+  });
+
   it("refuses a malformed namespace claim and leaves its contents unchanged", async () => {
     const root = makeRoot();
     const namespace = join(root, idA);

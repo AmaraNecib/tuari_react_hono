@@ -486,7 +486,7 @@ export const createBackupService = (
   let lastFailureIsSeeded = seeded.lastFailure !== null;
   let activeRuns = 0;
 
-  const runDueBackup = async (): Promise<BackupRunResult> => {
+  const performDueBackup = async (): Promise<BackupRunResult> => {
     const runAt = now();
     const date = formatBackupDate(previousDay(runAt));
     // Pin the root for the whole run. `deps.snapshot` awaits, and the owner can
@@ -640,6 +640,13 @@ export const createBackupService = (
     }
   };
 
+  let inFlight: Promise<BackupRunResult> | null = null;
+  const runDueBackup = (): Promise<BackupRunResult> => {
+    if (inFlight) return inFlight;
+    inFlight = performDueBackup().finally(() => { inFlight = null; });
+    return inFlight;
+  };
+
   /**
    * Repoint subsequent runs and the status at `path`. The caller has already
    * validated and persisted it; re-seeding from the new root makes the screen
@@ -677,6 +684,9 @@ export const createBackupService = (
     lastSuccessAt = next.lastSuccessAt;
     lastFailure = next.lastFailure;
     lastFailureIsSeeded = next.lastFailure !== null;
+    // The one-shot startup attempt may have been blocked by pending intent.
+    // Share this retry with any concurrent caller instead of racing snapshots.
+    void runDueBackup().catch(error => logger.error("[backup] confirmation retry failed", error));
     return { success: true as const };
   };
 

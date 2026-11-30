@@ -87,8 +87,9 @@ test("waitForHealth cancels a stalled response at its deadline", { timeout: 2_00
   const started = Date.now();
   try {
     const health = waitForHealth(port, { timeoutMs: 250, child, transcript: () => "stalled" });
+    const rejection = assert.rejects(health, /did not answer \/health within 250ms/);
     await accepted;
-    await assert.rejects(health, /did not answer \/health within 250ms/);
+    await rejection;
     assert.ok(Date.now() - started < 1000, "accepted but unanswered health requests must be cancelled at the deadline");
   } finally {
     for (const socket of sockets) socket.destroy();
@@ -262,55 +263,63 @@ test("a truncated or empty file is not proof of encryption", () => {
   });
 });
 
-test("findSnapshotDatabase returns the newest dated backup", () => {
-  withTempDir((dir) => {
-    const write = (name) => {
-      mkdirSync(path.join(dir, name), { recursive: true });
-      writeFileSync(path.join(dir, name, "tuari.sqlite"), Buffer.from("x"));
-      writeFileSync(path.join(dir, name, "snapshot.json"), '{"app":"tuari"}');
-    };
-    write("2026-01-01");
-    write("2026-03-02");
+const lineageId = "11111111-1111-4111-8111-111111111111";
+const foreignLineageId = "22222222-2222-4222-8222-222222222222";
+function writeLineageSnapshot(root, date, { owner = lineageId, markerOwner = owner, database = true, marker = true } = {}) {
+  const namespace = path.join(root, owner);
+  const folder = path.join(namespace, date);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(namespace, ".tuari-lineage.json"), JSON.stringify({ version: 1, lineageId: owner }));
+  if (database) writeFileSync(path.join(folder, "tuari.sqlite"), Buffer.from("x"));
+  if (marker) writeFileSync(path.join(folder, "snapshot.json"), JSON.stringify({
+    app: "tuari", format: 1, databaseFile: "tuari.sqlite", lineageId: markerOwner,
+  }));
+  return path.join(folder, "tuari.sqlite");
+}
 
-    assert.equal(findSnapshotDatabase(dir), path.join(dir, "2026-03-02", "tuari.sqlite"));
+test("findSnapshotDatabase returns the newest backup for the live database lineage", () => {
+  withTempDir((dir) => {
+    writeLineageSnapshot(dir, "2026-01-01");
+    const newest = writeLineageSnapshot(dir, "2026-03-02");
+    writeLineageSnapshot(dir, "2026-03-03", { owner: foreignLineageId });
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), newest);
   });
 });
 
-test("findSnapshotDatabase ignores folders that are not snapshots", () => {
+test("findSnapshotDatabase refuses missing identity, foreign markers and unclaimed namespaces", () => {
   withTempDir((dir) => {
-    // A dated folder the app never marked is not one of ours, even with a
-    // database file in it.
-    mkdirSync(path.join(dir, "2026-03-01"), { recursive: true });
-    writeFileSync(path.join(dir, "2026-03-01", "tuari.sqlite"), Buffer.from("x"));
-    // An undated folder is not a backup period.
-    mkdirSync(path.join(dir, "not-a-date"), { recursive: true });
-    writeFileSync(path.join(dir, "not-a-date", "tuari.sqlite"), Buffer.from("x"));
-    writeFileSync(path.join(dir, "not-a-date", "snapshot.json"), "{}");
-    // A marked folder with no database is a failed run, not a backup.
-    mkdirSync(path.join(dir, "2026-03-02"), { recursive: true });
-    writeFileSync(path.join(dir, "2026-03-02", "snapshot.json"), "{}");
-
+    writeLineageSnapshot(dir, "2026-03-01", { markerOwner: foreignLineageId });
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), null);
+    writeLineageSnapshot(dir, "2026-03-02");
     assert.equal(findSnapshotDatabase(dir), null);
-    assert.equal(findSnapshotDatabase(path.join(dir, "missing")), null);
+    assert.equal(findSnapshotDatabase(dir, { lineageId: "../escape" }), null);
+    assert.equal(findSnapshotDatabase(path.join(dir, "missing"), { lineageId }), null);
+    writeFileSync(path.join(dir, lineageId, ".tuari-lineage.json"), JSON.stringify({ version: 1, lineageId: foreignLineageId }));
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), null);
+    rmSync(path.join(dir, lineageId, ".tuari-lineage.json"));
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), null);
   });
 });
 
-test("findSnapshotDatabase falls back to the newest complete backup", () => {
+test("findSnapshotDatabase ignores flat legacy output and incomplete or malformed owned snapshots", () => {
   withTempDir((dir) => {
-    // Tomorrow's run failed (it wrote a database but never the marker), so the
-    // newest complete snapshot is the one before it. The proof's backups root
-    // is a fresh temp directory, so this cannot mask a broken run in practice —
-    // but the helper's contract must be the newest *complete* backup, not
-    // "null because the newest folder is broken".
-    const write = (name, { database = true, marker = true } = {}) => {
-      mkdirSync(path.join(dir, name), { recursive: true });
-      if (database) writeFileSync(path.join(dir, name, "tuari.sqlite"), Buffer.from("x"));
-      if (marker) writeFileSync(path.join(dir, name, "snapshot.json"), '{"app":"tuari"}');
-    };
-    write("2026-03-01");
-    write("2026-03-02", { marker: false });
+    writeLineageSnapshot(dir, "2026-03-01", { marker: false });
+    writeLineageSnapshot(dir, "2026-03-02", { database: false });
+    writeLineageSnapshot(dir, "not-a-date");
+    const malformed = writeLineageSnapshot(dir, "2026-03-03");
+    writeFileSync(path.join(path.dirname(malformed), "snapshot.json"), "{");
+    mkdirSync(path.join(dir, "2026-03-04"));
+    writeFileSync(path.join(dir, "2026-03-04", "tuari.sqlite"), Buffer.from("x"));
+    writeFileSync(path.join(dir, "2026-03-04", "snapshot.json"), '{"app":"tuari"}');
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), null);
+  });
+});
 
-    assert.equal(findSnapshotDatabase(dir), path.join(dir, "2026-03-01", "tuari.sqlite"));
+test("findSnapshotDatabase falls back to the newest complete owned backup", () => {
+  withTempDir((dir) => {
+    const complete = writeLineageSnapshot(dir, "2026-03-01");
+    writeLineageSnapshot(dir, "2026-03-02", { marker: false });
+    assert.equal(findSnapshotDatabase(dir, { lineageId }), complete);
   });
 });
 

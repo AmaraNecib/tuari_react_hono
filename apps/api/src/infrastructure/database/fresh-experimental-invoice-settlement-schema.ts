@@ -9,7 +9,8 @@ import type { BetterSqliteDatabase } from "../../types/sqlite";
 
 const appKey = "fresh_experimental_invoice_settlement_v2";
 const startupKeys = ["fresh_exact_financial_v1", "payroll_opening_v1", "manual_debt_settlement_v1", appKey];
-const physical = (db: BetterSqliteDatabase) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+// Shared identity metadata is attested and preserved separately by the lineage service.
+const physical = (db: BetterSqliteDatabase) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> 'workspace_lineage' ORDER BY type,name").all();
 const markers = (db: BetterSqliteDatabase) => db.prepare("SELECT slice,version FROM exact_money_schema ORDER BY slice").all();
 const refuse = () => new Error("Unsupported experimental invoice settlement schema: fresh or fully attested experimental database required");
 

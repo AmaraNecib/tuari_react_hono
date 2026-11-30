@@ -15,7 +15,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.db.pragma.mockReturnValue([{ integrity_check: "ok" }]);
   mocks.db.exec = vi.fn();
-  mocks.db.prepare = vi.fn(() => ({ run: vi.fn() }));
+  mocks.db.prepare = vi.fn(() => ({ run: vi.fn(), all: vi.fn(() => [
+    { name: "singleton", type: "INTEGER", pk: 1, notnull: 0 },
+    { name: "lineage_id", type: "TEXT", pk: 0, notnull: 1 },
+  ]) }));
   mocks.createDatabaseConnection.mockReturnValue(mocks.db);
   mocks.verify.mockResolvedValue({ verified: 2 });
   mocks.cp.mockResolvedValue(undefined);

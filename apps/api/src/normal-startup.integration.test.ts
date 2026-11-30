@@ -128,6 +128,8 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     expect(login.status).toBe(200);
     const { token } = await login.json() as { token: string };
     expect(token).toBeTruthy();
+    expect((await rpc(run, "backupStatus", null, token)).body.json).toMatchObject({ lineageStatus: "confirmation_required", lastBackupPath: null });
+    expect(await rpc(run, "confirmWorkspaceLineage", { intent: "independent-copy" }, token)).toMatchObject({ status: 200, body: { json: { success: true, lineageStatus: "ready" } } });
     expect((await rpc(run, "financial/metadata")).status).toBe(401);
     const metadata = await rpc(run, "financial/metadata", null, token);
     expect(metadata.status).toBe(200);
@@ -162,6 +164,9 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     run = await launch(directory, key, "sqlite", keySource);
     await ready(run);
     expect((await rpc(run, "authSetupStatus")).body.json).toMatchObject({ hasUsers: true });
+    expect((await rpc(run, "backupStatus", null, token)).body.json).toMatchObject({ lineageStatus: "confirmation_required", lastBackupPath: null });
+    expect(await rpc(run, "confirmWorkspaceLineage", { intent: "continue" }, token)).toMatchObject({ status: 200, body: { json: { success: true, lineageStatus: "ready" } } });
+    await expect.poll(async () => (await rpc(run, "backupStatus", null, token)).body.json.lastBackupPath).toBe(backup.body.json.lastBackupPath);
     expect((await rpc(run, "financial/metadata", null, token)).status).toBe(200);
     if (settlementFlow) {
       const invoice = await rpc(run, "financial/experimentalInvoices/getInvoice", { id: settlementFlow.invoiceId }, token);
