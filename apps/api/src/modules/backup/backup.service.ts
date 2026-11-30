@@ -40,7 +40,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import type { Dirent } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -307,50 +306,6 @@ const validateExistingLineageNamespace = (directory: string, lineageId: string):
   }
 };
 
-/**
- * Artifacts a crashed staging run can leave behind. A `.staging-*` folder is
- * only swept when every entry is one of these (or the folder is empty), so a
- * foreign directory that merely shares the prefix survives.
- */
-const STAGING_ARTIFACTS = new Set([
-  BACKUP_DB_FILE_NAME,
-  BACKUP_MARKER_FILE_NAME,
-  "attachments",
-  `${BACKUP_DB_FILE_NAME}-wal`,
-  `${BACKUP_DB_FILE_NAME}-shm`,
-  `${BACKUP_DB_FILE_NAME}-journal`,
-]);
-
-/**
- * True only for a `.staging-*` directory this feature (or a crashed run of it)
- * created: empty, or holding nothing but known snapshot artifacts. An
- * unreadable folder is left alone rather than guessed at.
- */
-const isOwnStagingDirectory = (
-  backupsRootPath: string,
-  entry: Dirent,
-): boolean => {
-  if (!entry.isDirectory()) return false;
-  try {
-    return readdirSync(join(backupsRootPath, entry.name)).every((child) =>
-      STAGING_ARTIFACTS.has(child),
-    );
-  } catch {
-    return false;
-  }
-};
-
-/** Remove `.staging-*` folders a crashed previous run left behind. */
-const removeStaleStagingEntries = (backupsRootPath: string): void => {
-  if (!isDirectory(backupsRootPath)) return;
-
-  for (const entry of readdirSync(backupsRootPath, { withFileTypes: true })) {
-    if (!entry.name.startsWith(BACKUP_STAGING_PREFIX)) continue;
-    if (!isOwnStagingDirectory(backupsRootPath, entry)) continue;
-    rmSync(join(backupsRootPath, entry.name), { recursive: true, force: true });
-  }
-};
-
 export type BackupPruneResult = {
   /** Folders that were actually removed, oldest-first. */
   pruned: string[];
@@ -509,11 +464,10 @@ export const createBackupService = (
         runRoot = ensureLineageNamespace(runBase, runLineageId);
       }
 
-      // Preflight (stale-staging cleanup, listing, the due check) lives INSIDE
-      // the guarded region: a throw here must record a failure, not escape the
-      // service while `lastFailure` stays null and the status reads healthy.
-      removeStaleStagingEntries(runRoot);
-
+      // Preflight (listing and the due check) lives INSIDE the guarded region:
+      // a throw here must record a failure, not escape the service while
+      // `lastFailure` stays null and the status reads healthy. Staging folders
+      // are deliberately not swept: another process may still own one.
       const existingDates = listBackupDates(runRoot, runAt, runLineageId);
       // The root proved readable, so a failure seeded at construction is
       // stale. Clear it before the due check — a not-due start must still be
@@ -531,11 +485,23 @@ export const createBackupService = (
 
       const targetDirectory = join(runRoot, date);
       mkdirSync(runRoot, { recursive: true });
+      const adoptCompetingSnapshot = (marker: SnapshotMarker): BackupRunResult => {
+        if (backupsRootPath === runBase) {
+          lastBackupPath = targetDirectory;
+          lastSuccessAt = marker.takenAt;
+          lastFailure = null;
+          lastFailureIsSeeded = false;
+        }
+        if (stagingDirectory !== null) {
+          rmSync(stagingDirectory, { recursive: true, force: true });
+          stagingDirectory = null;
+        }
+        return { status: "not-due" };
+      };
 
-      // A folder already sitting at the target name is NOT necessarily an
-      // incomplete snapshot of ours: the root can be a shared directory, and
-      // this feature only ever touches folders it created. A folder with no
-      // marker is someone else's data, so refuse rather than clobber it.
+      // A competing service may publish after this run lists existing dates.
+      // Revalidate the current target before deciding it is corrupt or belongs
+      // to another owner, rather than trusting the stale due-check result.
       if (existsSync(targetDirectory)) {
         const existingMarker = readSnapshotMarker(targetDirectory);
         if (existingMarker === null || (runLineageId !== undefined && existingMarker.lineageId !== runLineageId)) {
@@ -543,12 +509,15 @@ export const createBackupService = (
             `refusing to overwrite ${targetDirectory}: it is not a Tuari snapshot`,
           );
         }
-        // It carries OUR marker, yet the run is due: a usable yesterday-dated
-        // folder would have made `isBackupDue` return "not-due" above. So this
-        // is a corrupt/partial snapshot of ours (a truncated copy, a marker
-        // beside a junk file). Removing it loses no usable backup and stops it
-        // from wedging every future start on "refusing to overwrite".
-        rmSync(targetDirectory, { recursive: true, force: true });
+        const existingSnapshot = readUsableSnapshot(targetDirectory, runLineageId);
+        if (existingSnapshot !== null) return adoptCompetingSnapshot(existingSnapshot);
+
+        // Deleting an unusable target by pathname can race with another process
+        // publishing a usable snapshot at that same path. Preserve it and
+        // require an operator to stop writers and verify ownership before repair.
+        throw new Error(
+          `refusing to replace ${targetDirectory}: marked Tuari snapshot is unusable`,
+        );
       }
 
       stagingDirectory = mkdtempSync(join(runRoot, BACKUP_STAGING_PREFIX));
@@ -556,6 +525,11 @@ export const createBackupService = (
       const snapshot = await deps.snapshot(
         join(stagingDirectory, BACKUP_DB_FILE_NAME),
       );
+
+      // A same-date run may have published while this snapshotter was waiting.
+      // Keep that complete backup and remove only this run's staging directory.
+      const competingSnapshot = readUsableSnapshot(targetDirectory, runLineageId);
+      if (competingSnapshot !== null) return adoptCompetingSnapshot(competingSnapshot);
 
       if (snapshot.attachments) {
         logger.info(`[backup] attachments: ${JSON.stringify(snapshot.attachments)}`);
@@ -578,7 +552,16 @@ export const createBackupService = (
         JSON.stringify(marker),
       );
 
-      renameSync(stagingDirectory, targetDirectory);
+      try {
+        renameSync(stagingDirectory, targetDirectory);
+      } catch (error) {
+        // If another process won after the preceding check, a valid target is
+        // non-empty and the directory rename cannot replace it. Treat that
+        // winner as the completed backup and discard only this run's stage.
+        const competingWinner = readUsableSnapshot(targetDirectory, runLineageId);
+        if (competingWinner !== null) return adoptCompetingSnapshot(competingWinner);
+        throw error;
+      }
       stagingDirectory = null;
 
       // The snapshot really did land in `runRoot`. Only adopt it into the
