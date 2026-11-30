@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -74,6 +76,7 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   assert.match(release, /windows-latest/);
   assert.match(release, /environment:.*preview.*stable/);
   assert.match(release, /prerelease:.*steps\.channel\.outputs\.prerelease/);
+  assert.match(release, /make_latest: \$\{\{ steps\.channel\.outputs\.prerelease == 'true' && 'false' \|\| 'true' \}\}/);
   assert.match(release, /channel = \$channel/);
   assert.match(release, /Set Tauri app version/);
   assert.match(release, /RELEASE_VERSION: \$\{\{ steps\.channel\.outputs\.version \}\}/);
@@ -102,6 +105,39 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   assert.match(beta, /sign-update\.mjs/);
   assert.match(beta, /verify-release-assets\.mjs/);
   assert.match(beta, /Rust Core boundaries/);
+});
+
+test('metadata workflow routes preview, stable and beta tags to the expected channel and URL', async () => {
+  const source = await readRepoFile('.github/workflows/release-metadata.yml');
+  // Execute the actual workflow shell blocks rather than duplicating their classifier.
+  const blocks = [...source.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)]
+    .map((match) => match[1].replace(/^          /gm, '').replaceAll('${{ github.event_name }}', 'push'));
+  assert.ok(blocks.length >= 2, 'workflow must contain channel and parameter blocks');
+  for (const [tag, channel, asset] of [
+    ['v1.0.0-preview.1', 'preview', 'tuari-1.0.0-preview.1-preview.update'],
+    ['v1.0.0', 'stable', 'update-1.0.0.update'],
+    ['v1.0.0-beta.1', 'beta', 'update-1.0.0-beta.1.update'],
+  ]) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tag-routing-'));
+    const output = path.join(dir, 'channel.txt').replaceAll('\\', '/');
+    const env = { ...process.env, GITHUB_OUTPUT: output, INPUT_TAG_REF: `refs/tags/${tag}` };
+    const classify = spawnSync('bash', ['-c', blocks[0]], { env, encoding: 'utf8' });
+    assert.equal(classify.status, 0, classify.stderr);
+    const classified = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map((line) => line.split('=')));
+    assert.equal(classified.channel, channel);
+    const paramsOutput = path.join(dir, 'params.txt').replaceAll('\\', '/');
+    const params = spawnSync('bash', ['-c', blocks[1]], {
+      env: { ...env, GITHUB_OUTPUT: paramsOutput, NEEDS_CHANNEL: classified.channel,
+        NEEDS_MIN_VERSION: classified.min_version, TAG_REF: `refs/tags/${tag}`, TAG_NAME: tag,
+        REPO: 'AmaraNecib/tuari_react_hono' },
+      encoding: 'utf8',
+    });
+    assert.equal(params.status, 0, params.stderr);
+    const values = Object.fromEntries((await readFile(paramsOutput, 'utf8')).trim().split('\n').map((line) => line.split('=')));
+    assert.equal(values.channel, channel);
+    assert.equal(values.version, tag.slice(1));
+    assert.equal(values.update_url, `https://github.com/AmaraNecib/tuari_react_hono/releases/download/${tag}/${asset}`);
+  }
 });
 
 test('publish workflows run the installer smoke test after packaging and before the upload', async () => {
