@@ -26,6 +26,8 @@ const AUDIT = {
   actorLabel: "أمين",
   transactionId: "11111111-1111-4111-8111-111111111111",
 };
+const ALICE = { actorUserId: "alice", actorLabel: "Alice", transactionId: "alice-create" };
+const BOB = { actorUserId: "bob", actorLabel: "Bob", transactionId: "bob-change" };
 
 function createTestEnv() {
   const rawDb = new Database(":memory:") as unknown as BetterSqliteDatabase;
@@ -80,6 +82,113 @@ describe("ExpensesModule (sqlite adapter)", () => {
       actorLabel: "أمين",
     });
   });
+
+  it("returns the committed expense when the client retries after losing the response", async () => {
+    const create = vi.spyOn(env.repo, "create")
+    const input = {
+      id: "e-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+
+    // The server committed successfully, but the caller never received its
+    // response. Discard the result and replay the same request ID.
+    const sendAndDropResponse = async () => {
+      await expensesModule.create(input, AUDIT)
+      throw new Error("response lost after commit")
+    }
+    await expect(sendAndDropResponse()).rejects.toThrow("response lost after commit")
+    const retry = await expensesModule.create(input, { ...AUDIT, transactionId: "retry-transaction" })
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(retry.id).toBe(input.id)
+    await expect(expensesModule.create({ ...input, amount: 13000 }, AUDIT))
+      .rejects.toThrow("conflicts with an existing expense")
+    await expect(expensesModule.create(input, { ...AUDIT, actorUserId: "user-2" }))
+      .rejects.toThrow("conflicts with an existing expense")
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(await env.rawDb.prepare(`SELECT COUNT(*) AS count FROM "expense" WHERE id = ?`).get(input.id))
+      .toMatchObject({ count: 1 })
+    await expect(expensesModule.list()).resolves.toMatchObject({
+      totals: { count: 1, total: input.amount, taggedToProject: input.amount },
+      groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+    })
+  })
+
+  it("refuses replay after another actor edits the row or the create payload changes", async () => {
+    const input = {
+      id: "e-edited-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+    const created = await expensesModule.create(input, ALICE)
+    await expect(expensesModule.create(input, ALICE)).resolves.toEqual(created)
+    await expect(expensesModule.create({ ...input, amount: 13000 }, ALICE))
+      .rejects.toThrow("conflicts with an existing expense")
+
+    const edited = await expensesModule.update({ id: input.id, amount: 13000 }, BOB)
+    expect(edited.actorUserId).toBe(BOB.actorUserId)
+
+    await expect(expensesModule.create({ ...input, amount: 13000 }, BOB))
+      .rejects.toThrow("conflicts with an existing expense")
+    await expect(expensesModule.create(input, ALICE))
+      .rejects.toThrow("conflicts with an existing expense")
+    expect((await expensesModule.get(input.id))?.revisions).toMatchObject([
+      { actorUserId: BOB.actorUserId, changedFields: ["amount"] },
+    ])
+  })
+
+  it("refuses create replay after an expense is voided", async () => {
+    const input = {
+      id: "e-voided-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+    }
+    await expensesModule.create(input, ALICE)
+    await expensesModule.void({ id: input.id, reason: "duplicate" }, BOB)
+
+    await expect(expensesModule.create(input, BOB))
+      .rejects.toThrow("conflicts with an existing expense")
+  })
+
+  it("deduplicates overlapping identical create requests in SQLite", async () => {
+    const input = {
+      id: "e-overlap",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+    const originalFindById = env.repo.findById.bind(env.repo)
+    let missingLookups = 0
+    let releaseLookups!: () => void
+    const bothLookups = new Promise<void>((resolve) => { releaseLookups = resolve })
+    vi.spyOn(env.repo, "findById").mockImplementation(async (id) => {
+      const existing = await originalFindById(id)
+      if (id === input.id && existing === null) {
+        missingLookups += 1
+        if (missingLookups === 2) releaseLookups()
+        await bothLookups
+      }
+      return existing
+    })
+
+    const [first, second] = await Promise.all([
+      expensesModule.create(input, AUDIT),
+      expensesModule.create(input, AUDIT),
+    ])
+
+    expect(missingLookups).toBe(2)
+    expect(first).toMatchObject({ id: input.id, amount: input.amount, projectId: input.projectId })
+    expect(second).toEqual(first)
+    expect(await env.rawDb.prepare(`SELECT COUNT(*) AS count FROM "expense" WHERE id = ?`).get(input.id))
+      .toMatchObject({ count: 1 })
+    await expect(expensesModule.list()).resolves.toMatchObject({
+      totals: { count: 1, total: input.amount, taggedToProject: input.amount },
+      groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+    })
+  })
 
   it("persists the revision history across edits", async () => {
     vi.useFakeTimers();

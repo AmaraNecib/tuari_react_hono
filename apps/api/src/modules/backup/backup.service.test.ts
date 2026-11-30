@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +23,7 @@ import {
   listBackupDates,
   pruneBackups,
 } from "./backup.service";
+import type { WorkspaceLineage } from "../../infrastructure/database/workspace-lineage";
 import type { BackupSnapshotter } from "./backup.types";
 
 /**
@@ -45,6 +47,8 @@ const fsControl = vi.hoisted(() => ({
   failRemoveMatching: null as string | null,
   failOpenMatching: null as string | null,
   failRename: false,
+  beforeRename: null as (() => void) | null,
+  staleReaddir: null as { path: string; entries: Dirent[] } | null,
   removeError: new Error("EBUSY: resource busy or locked") as unknown,
   readdirError: new Error("EACCES: permission denied") as unknown,
 }));
@@ -61,7 +65,17 @@ vi.mock("node:fs", async (importOriginal) => {
       ) {
         throw fsControl.readdirError;
       }
-      return (actual.readdirSync as (...inner: unknown[]) => unknown)(...args);
+      const result = (actual.readdirSync as (...inner: unknown[]) => unknown)(...args);
+      const stale = fsControl.staleReaddir;
+      if (
+        stale !== null &&
+        String(args[0]) === stale.path &&
+        (args[1] as { withFileTypes?: boolean } | undefined)?.withFileTypes
+      ) {
+        fsControl.staleReaddir = null;
+        return stale.entries;
+      }
+      return result;
     }) as typeof actual.readdirSync,
     openSync: ((...args: unknown[]) => {
       if (
@@ -84,6 +98,11 @@ vi.mock("node:fs", async (importOriginal) => {
     }) as typeof actual.rmSync,
     renameSync: ((...args: unknown[]) => {
       if (fsControl.failRename) throw new Error("EPERM: operation not permitted");
+      const beforeRename = fsControl.beforeRename;
+      if (beforeRename !== null) {
+        fsControl.beforeRename = null;
+        beforeRename();
+      }
       return (actual.renameSync as (...inner: unknown[]) => unknown)(...args);
     }) as typeof actual.renameSync,
   };
@@ -91,6 +110,16 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const now = () => new Date(2026, 0, 15, 8, 0, 0);
 const DATE = "2026-01-14";
+const TEST_LINEAGE_ID = "11111111-1111-4111-8111-111111111111";
+const OTHER_LINEAGE_ID = "22222222-2222-4222-8222-222222222222";
+
+const readyLineage = (lineageId: string): WorkspaceLineage => ({
+  getState: () => ({ status: "ready", lineageId, reason: null }),
+  confirm: () => ({
+    success: true,
+    state: { status: "ready", lineageId, reason: null },
+  }),
+});
 const noopLogger = { info: () => {}, error: () => {} };
 
 const markerJson = (overrides: Record<string, unknown> = {}) =>
@@ -103,6 +132,12 @@ const markerJson = (overrides: Record<string, unknown> = {}) =>
     takenAt: "2026-01-13T08:00:00.000Z",
     ...overrides,
   });
+
+const competingLineageCases = [
+  { label: "matching lineage", markerLineageId: TEST_LINEAGE_ID, expectedStatus: "not-due" },
+  { label: "different lineage", markerLineageId: OTHER_LINEAGE_ID, expectedStatus: "failed" },
+  { label: "missing lineage", markerLineageId: null, expectedStatus: "failed" },
+] as const;
 
 describe("createBackupService", () => {
   let tempRoot: string;
@@ -163,6 +198,35 @@ describe("createBackupService", () => {
     return { schemaVersion: 0, encrypted: false };
   };
 
+  const createLineageNamespace = (lineageId: string): string => {
+    const namespace = join(backupsRoot, lineageId);
+    mkdirSync(namespace, { recursive: true });
+    writeFileSync(
+      join(namespace, ".tuari-lineage.json"),
+      JSON.stringify({ version: 1, lineageId }),
+    );
+    return namespace;
+  };
+
+  const createLineageSnapshot = (
+    namespace: string,
+    date: string,
+    label: string,
+    markerLineageId: string | null,
+  ): string => {
+    const folder = join(namespace, date);
+    mkdirSync(folder, { recursive: true });
+    const db = new Database(join(folder, BACKUP_DB_FILE_NAME));
+    db.exec("CREATE TABLE fixture (id INTEGER PRIMARY KEY, label TEXT)");
+    db.prepare("INSERT INTO fixture (label) VALUES (?)").run(label);
+    db.close();
+    writeFileSync(
+      join(folder, BACKUP_MARKER_FILE_NAME),
+      markerJson(markerLineageId === null ? {} : { lineageId: markerLineageId }),
+    );
+    return folder;
+  };
+
   beforeEach(() => {
     fsControl.failReaddir = false;
     fsControl.failReaddirMatching = null;
@@ -170,6 +234,8 @@ describe("createBackupService", () => {
     fsControl.failRemoveMatching = null;
     fsControl.failOpenMatching = null;
     fsControl.failRename = false;
+    fsControl.beforeRename = null;
+    fsControl.staleReaddir = null;
     fsControl.removeError = new Error("EBUSY: resource busy or locked");
     fsControl.readdirError = new Error("EACCES: permission denied");
     tempRoot = mkdtempSync(join(tmpdir(), "tuari-backup-"));
@@ -183,6 +249,8 @@ describe("createBackupService", () => {
     fsControl.failRemoveMatching = null;
     fsControl.failOpenMatching = null;
     fsControl.failRename = false;
+    fsControl.beforeRename = null;
+    fsControl.staleReaddir = null;
     fsControl.removeError = new Error("EBUSY: resource busy or locked");
     fsControl.readdirError = new Error("EACCES: permission denied");
     for (const database of openDatabases.splice(0)) database.close();
@@ -488,29 +556,262 @@ describe("createBackupService", () => {
     expect(readdirSync(foreign)).toEqual(["operator-notes.txt"]);
   });
 
-  it("replaces OUR OWN unusable snapshot at the target instead of wedging forever", async () => {
-    // A previous run's folder at yesterday's name carries our marker but its
-    // database is empty, so `isUsableSnapshot` rejects it. It is excluded from
-    // the listing, which makes the run due; without a replace path every future
-    // start would fail on "refusing to overwrite". Removing an unusable
-    // snapshot of ours loses no usable backup.
+  it("preserves a usable target published after the preflight listing", async () => {
+    const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+    const prePublicationListing = readdirSync(namespace, { withFileTypes: true });
+    const firstService = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now,
+      logger: noopLogger,
+    });
+    const losingSnapshot = vi.fn<BackupSnapshotter>(async () => {
+      throw new Error("the competing snapshot should not start");
+    });
+    const secondService = createBackupService({
+      snapshot: losingSnapshot,
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now,
+      logger: noopLogger,
+    });
+
+    expect((await firstService.runDueBackup()).status).toBe("created");
+    const targetDatabase = join(namespace, DATE, BACKUP_DB_FILE_NAME);
+    const targetMarker = join(namespace, DATE, BACKUP_MARKER_FILE_NAME);
+    const databaseBefore = readFileSync(targetDatabase);
+    const markerBefore = readFileSync(targetMarker);
+
+    // Replay the directory listing from before the first service published.
+    // The following target check reads the current filesystem state.
+    fsControl.staleReaddir = { path: namespace, entries: prePublicationListing };
+    expect(await secondService.runDueBackup()).toEqual({ status: "not-due" });
+
+    expect(losingSnapshot).not.toHaveBeenCalled();
+    expect(readFileSync(targetDatabase).equals(databaseBefore)).toBe(true);
+    expect(readFileSync(targetMarker).equals(markerBefore)).toBe(true);
+    expect(readBackup(targetDatabase).integrity[0]?.integrity_check).toBe("ok");
+    expect(listBackupDates(namespace)).toEqual([DATE]);
+  });
+
+  it("does not replace a same-date winner when its own snapshot finishes later", async () => {
+    const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+    let releaseSnapshot: () => void = () => {};
+    const gate = new Promise<void>((resolveGate) => {
+      releaseSnapshot = resolveGate;
+    });
+    const snapshotWithLabel = (label: string): BackupSnapshotter => async (outputPath) => {
+      const database = new Database(outputPath);
+      database.exec("CREATE TABLE winner (label TEXT NOT NULL)");
+      database.prepare("INSERT INTO winner (label) VALUES (?)").run(label);
+      database.close();
+      return { schemaVersion: 0, encrypted: false };
+    };
+    const delayedSnapshot: BackupSnapshotter = async (outputPath) => {
+      await gate;
+      return snapshotWithLabel("later")(outputPath);
+    };
+    const laterService = createBackupService({
+      snapshot: delayedSnapshot,
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now,
+      logger: noopLogger,
+    });
+    const winnerService = createBackupService({
+      snapshot: snapshotWithLabel("winner"),
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now,
+      logger: noopLogger,
+    });
+
+    const laterRun = laterService.runDueBackup();
+    const laterStaging = readdirSync(namespace).find((name) => name.startsWith(".staging-"));
+    const winnerRun = winnerService.runDueBackup();
+    const winnerResult = await winnerRun;
+    const targetDatabase = join(namespace, DATE, BACKUP_DB_FILE_NAME);
+    const winnerDatabase = existsSync(targetDatabase) ? readFileSync(targetDatabase) : null;
+    releaseSnapshot();
+    const laterResult = await laterRun;
+
+    expect(laterStaging).toBeDefined();
+    expect(winnerResult.status).toBe("created");
+    expect(laterResult).toEqual({ status: "not-due" });
+    expect(winnerDatabase).not.toBeNull();
+    expect(readFileSync(targetDatabase).equals(winnerDatabase!)).toBe(true);
+    expect(readdirSync(namespace).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+    expect(readBackup(targetDatabase).copy.prepare("SELECT label FROM winner").get()).toEqual({ label: "winner" });
+  });
+
+  it.each(competingLineageCases)(
+    "checks lineage when a target appears during snapshot work: $label",
+    async ({ label, markerLineageId, expectedStatus }) => {
+      const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+      let releaseSnapshot: () => void = () => {};
+      const gate = new Promise<void>((resolveGate) => {
+        releaseSnapshot = resolveGate;
+      });
+      const snapshot = vi.fn<BackupSnapshotter>(async (outputPath) => {
+        await gate;
+        writeFileSync(outputPath, "SQLite format 3\u0000");
+        return { schemaVersion: 0, encrypted: false };
+      });
+      const service = createBackupService({
+        snapshot,
+        backupsRootPath: backupsRoot,
+        workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+        now,
+        logger: noopLogger,
+      });
+
+      const pending = service.runDueBackup();
+      const stagingName = readdirSync(namespace).find((name) => name.startsWith(".staging-"));
+      const competitor = createLineageSnapshot(namespace, DATE, label, markerLineageId);
+      const targetDatabase = join(competitor, BACKUP_DB_FILE_NAME);
+      const targetMarker = join(competitor, BACKUP_MARKER_FILE_NAME);
+      const databaseBefore = readFileSync(targetDatabase);
+      const markerBefore = readFileSync(targetMarker);
+      releaseSnapshot();
+      const result = await pending;
+
+      expect(stagingName).toBeDefined();
+      expect(snapshot).toHaveBeenCalledOnce();
+      expect(result.status).toBe(expectedStatus);
+      expect(readFileSync(targetDatabase).equals(databaseBefore)).toBe(true);
+      expect(readFileSync(targetMarker).equals(markerBefore)).toBe(true);
+      expect(readBackup(targetDatabase).integrity[0]?.integrity_check).toBe("ok");
+      expect(readdirSync(namespace).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+      if (markerLineageId === null) {
+        expect(JSON.parse(readFileSync(targetMarker, "utf8"))).not.toHaveProperty("lineageId");
+      }
+    },
+  );
+
+  it.each(competingLineageCases)(
+    "checks lineage at the final rename boundary: $label",
+    async ({ label, markerLineageId, expectedStatus }) => {
+      const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+      let competitor = "";
+      let databaseBefore: Buffer | null = null;
+      let markerBefore: Buffer | null = null;
+      const service = createBackupService({
+        snapshot: stubSnapshotter(),
+        backupsRootPath: backupsRoot,
+        workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+        now,
+        logger: noopLogger,
+      });
+      fsControl.beforeRename = () => {
+        competitor = createLineageSnapshot(namespace, DATE, label, markerLineageId);
+        databaseBefore = readFileSync(join(competitor, BACKUP_DB_FILE_NAME));
+        markerBefore = readFileSync(join(competitor, BACKUP_MARKER_FILE_NAME));
+      };
+
+      const result = await service.runDueBackup();
+      const targetDatabase = join(competitor, BACKUP_DB_FILE_NAME);
+      const targetMarker = join(competitor, BACKUP_MARKER_FILE_NAME);
+      expect(result.status).toBe(expectedStatus);
+      expect(competitor).toBe(join(namespace, DATE));
+      expect(databaseBefore).not.toBeNull();
+      expect(markerBefore).not.toBeNull();
+      expect(readFileSync(targetDatabase).equals(databaseBefore!)).toBe(true);
+      expect(readFileSync(targetMarker).equals(markerBefore!)).toBe(true);
+      expect(readBackup(targetDatabase).integrity[0]?.integrity_check).toBe("ok");
+      expect(readdirSync(namespace).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+      if (markerLineageId === null) {
+        expect(JSON.parse(readFileSync(join(competitor, BACKUP_MARKER_FILE_NAME), "utf8"))).not.toHaveProperty("lineageId");
+      }
+    },
+  );
+
+  it("does not replace a valid target published at the final rename boundary", async () => {
+    const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+    const service = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now,
+      logger: noopLogger,
+    });
+    let winner = "";
+    fsControl.beforeRename = () => {
+      winner = createLineageSnapshot(namespace, DATE, "published-before-rename", TEST_LINEAGE_ID);
+    };
+
+    expect(await service.runDueBackup()).toEqual({ status: "not-due" });
+    expect(winner).toBe(join(namespace, DATE));
+    const { copy, integrity } = readBackup(join(winner, BACKUP_DB_FILE_NAME));
+    expect(integrity[0]?.integrity_check).toBe("ok");
+    expect(copy.prepare("SELECT label FROM fixture").get()).toEqual({
+      label: "published-before-rename",
+    });
+    expect(readdirSync(namespace).filter((name) => name.startsWith(".staging-"))).toEqual([]);
+  });
+
+  it("preserves an unusable marked snapshot for operator recovery", async () => {
+    // Removing a corrupt marked target by path can race with another process
+    // publishing a usable snapshot at the same date. Preserve it and fail
+    // closed; cleanup requires an operator to stop all writers and verify the
+    // target's ownership first.
     const corrupt = join(backupsRoot, DATE);
     mkdirSync(corrupt, { recursive: true });
     writeFileSync(join(corrupt, BACKUP_DB_FILE_NAME), "");
     writeFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME), markerJson());
+    const before = readFileSync(join(corrupt, BACKUP_DB_FILE_NAME));
 
-    const { databasePath } = createLiveDatabase();
     const service = createBackupService({
-      snapshot: realSnapshotter(databasePath),
+      snapshot: stubSnapshotter(),
       backupsRootPath: backupsRoot,
       now,
       logger: noopLogger,
     });
 
-    const result = await service.runDueBackup();
-    expect(result.status).toBe("created");
-    const { integrity } = readBackup(join(corrupt, BACKUP_DB_FILE_NAME));
-    expect(integrity[0]?.integrity_check).toBe("ok");
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("Tuari snapshot is unusable"),
+    });
+    expect(readFileSync(join(corrupt, BACKUP_DB_FILE_NAME)).equals(before)).toBe(true);
+  });
+
+  it("leaves an unusable target in place but permits the next day's backup", async () => {
+    const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+    const corrupt = join(namespace, DATE);
+    mkdirSync(corrupt, { recursive: true });
+    writeFileSync(join(corrupt, BACKUP_DB_FILE_NAME), "");
+    writeFileSync(
+      join(corrupt, BACKUP_MARKER_FILE_NAME),
+      markerJson({ lineageId: TEST_LINEAGE_ID }),
+    );
+    const corruptDatabase = readFileSync(join(corrupt, BACKUP_DB_FILE_NAME));
+    const corruptMarker = readFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME));
+    let current = now();
+    const service = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now: () => current,
+      logger: noopLogger,
+    });
+
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("Tuari snapshot is unusable"),
+    });
+    current = new Date(2026, 0, 16, 8, 0, 0);
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "created",
+      date: "2026-01-15",
+    });
+
+    const nextFolder = join(namespace, "2026-01-15");
+    const nextBackup = join(nextFolder, BACKUP_DB_FILE_NAME);
+    expect(readBackup(nextBackup).integrity[0]?.integrity_check).toBe("ok");
+    expect(JSON.parse(readFileSync(join(nextFolder, BACKUP_MARKER_FILE_NAME), "utf8")).lineageId).toBe(TEST_LINEAGE_ID);
+    expect(readFileSync(join(corrupt, BACKUP_DB_FILE_NAME)).equals(corruptDatabase)).toBe(true);
+    expect(readFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME)).equals(corruptMarker)).toBe(true);
+    expect(existsSync(corrupt)).toBe(true);
   });
 
   it("takes a fresh backup when the newest snapshot is future-dated", async () => {
@@ -882,9 +1183,11 @@ describe("createBackupService", () => {
     });
   });
 
-  it("records a failure instead of hiding it when preflight cleanup throws", async () => {
+  it("does not sweep abandoned staging directories during preflight", async () => {
     createLiveDatabase();
-    mkdirSync(join(backupsRoot, ".staging-abandoned"), { recursive: true });
+    const abandoned = join(backupsRoot, ".staging-abandoned");
+    mkdirSync(abandoned, { recursive: true });
+    writeFileSync(join(abandoned, BACKUP_DB_FILE_NAME), "partial");
     const service = createBackupService({
       snapshot: stubSnapshotter(),
       backupsRootPath: backupsRoot,
@@ -892,37 +1195,50 @@ describe("createBackupService", () => {
       logger: noopLogger,
     });
 
-    fsControl.failRemove = true;
-    const result = await service.runDueBackup();
-    fsControl.failRemove = false;
-
-    // Preflight lives inside the guarded region, so the throw is recorded —
-    // the status must not read healthy while no backup was taken.
-    expect(result.status).toBe("failed");
-    expect(service.getStatus().lastFailure).toEqual({
-      at: now().toISOString(),
-      reason: "EPERM: operation not permitted",
-    });
+    expect((await service.runDueBackup()).status).toBe("created");
+    expect(existsSync(join(abandoned, BACKUP_DB_FILE_NAME))).toBe(true);
   });
 
-  it("removes a stale staging directory from a crashed run", async () => {
-    createLiveDatabase();
-    const stale = join(backupsRoot, ".staging-abandoned");
-    mkdirSync(stale, { recursive: true });
-    // A crashed run leaves our partial copy behind, not just an empty folder.
-    writeFileSync(join(stale, BACKUP_DB_FILE_NAME), "partial");
-    mkdirSync(join(stale, "attachments", "group"), { recursive: true });
-    writeFileSync(join(stale, "attachments", "group", "partial.pdf"), "partial");
-    const service = createBackupService({
-      snapshot: stubSnapshotter(),
+  it("preserves a live staging directory while another service starts a run", async () => {
+    let releaseSnapshot: () => void = () => {};
+    const gate = new Promise<void>((resolveGate) => {
+      releaseSnapshot = resolveGate;
+    });
+    const firstSnapshot: BackupSnapshotter = async (outputPath) => {
+      writeFileSync(outputPath, "in-progress");
+      await gate;
+      writeFileSync(outputPath, "SQLite format 3\u0000");
+      return { schemaVersion: 0, encrypted: false };
+    };
+    const firstService = createBackupService({
+      snapshot: firstSnapshot,
       backupsRootPath: backupsRoot,
       now,
       logger: noopLogger,
     });
+    const nextDay = () => new Date(2026, 0, 16, 8, 0, 0);
+    const secondService = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      now: nextDay,
+      logger: noopLogger,
+    });
 
-    await service.runDueBackup();
+    const firstRun = firstService.runDueBackup();
+    const firstStaging = readdirSync(backupsRoot).find((name) => name.startsWith(".staging-"));
+    expect(firstStaging).toBeDefined();
 
-    expect(existsSync(stale)).toBe(false);
+    const secondResult = await secondService.runDueBackup();
+    const firstSnapshotStillExists = existsSync(
+      join(backupsRoot, firstStaging!, BACKUP_DB_FILE_NAME),
+    );
+    releaseSnapshot();
+    const firstResult = await firstRun;
+
+    expect(secondResult.status).toBe("created");
+    expect(firstSnapshotStillExists).toBe(true);
+    expect(firstResult.status).toBe("created");
+    expect(listBackupDates(backupsRoot)).toEqual([DATE, "2026-01-15"]);
   });
 
   it("keeps a foreign .staging-* directory it did not create", async () => {

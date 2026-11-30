@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInMemoryExpenseRepository } from "./adapters/in-memory-expenses.repository";
 import { createExpensesModule } from "./expenses.module";
 import type { ExpensesModule } from "./expenses-module.interface";
 import {
   ExpenseAlreadyVoidedError,
+  ExpenseCreateConflictError,
   ExpenseInvalidAmountError,
   ExpenseNotFoundError,
 } from "./expenses.types";
@@ -15,6 +16,8 @@ const AUDIT = {
   actorLabel: "أمين",
   transactionId: "11111111-1111-4111-8111-111111111111",
 };
+const ALICE = { actorUserId: "alice", actorLabel: "Alice", transactionId: "alice-create" };
+const BOB = { actorUserId: "bob", actorLabel: "Bob", transactionId: "bob-change" };
 
 function makeExpense(overrides: Partial<CreateExpenseInput> = {}): CreateExpenseInput {
   return {
@@ -62,6 +65,73 @@ describe("ExpensesModule", () => {
         actorLabel: "أمين",
         transactionId: AUDIT.transactionId,
       });
+    });
+
+    it("returns a committed create after its repository response is lost", async () => {
+      const repo = createInMemoryExpenseRepository()
+      const originalCreate = repo.create.bind(repo)
+      vi.spyOn(repo, "create").mockImplementationOnce(async (data, audit) => {
+        await originalCreate(data, audit)
+        throw new Error("response lost after commit")
+      })
+      const module = createExpensesModule(repo)
+      const input = makeExpense({ projectId: "project-1" })
+
+      const created = await module.create(input, AUDIT)
+
+      expect(created.id).toBe(input.id)
+      await expect(module.list()).resolves.toMatchObject({
+        totals: { count: 1, total: input.amount, taggedToProject: input.amount },
+        groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+      })
+    })
+
+    it("returns the committed expense for an identical retry and rejects changed or cross-owner payloads", async () => {
+      const input = makeExpense({
+        projectId: "project-1",
+        expenseDate: "2026-10-03T11:00:00+01:00",
+      })
+      const created = await expensesModule.create(input, AUDIT)
+
+      await expect(expensesModule.create(
+        { ...input, expenseDate: "2026-10-03T10:00:00.000Z" },
+        { ...AUDIT, transactionId: "retry-transaction" },
+      ))
+        .resolves.toEqual(created)
+      await expect(expensesModule.create({ ...input, amount: 13000 }, AUDIT))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError)
+      await expect(expensesModule.create(input, { ...AUDIT, actorUserId: "user-2" }))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError)
+      await expect(expensesModule.list()).resolves.toMatchObject({
+        items: [expect.objectContaining({ id: input.id, amount: input.amount, projectId: "project-1" })],
+        totals: { count: 1, total: input.amount },
+        groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+      })
+    })
+
+    it("rejects replay after another actor edits the created expense", async () => {
+      const input = makeExpense({ projectId: "project-1" });
+      const created = await expensesModule.create(input, ALICE);
+      await expect(expensesModule.create(input, ALICE)).resolves.toEqual(created);
+      await expect(expensesModule.create({ ...input, amount: 13000 }, ALICE))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+
+      const edited = await expensesModule.update({ id: input.id, amount: 13000 }, BOB);
+      expect(edited.actorUserId).toBe(BOB.actorUserId);
+
+      await expect(expensesModule.create({ ...input, amount: 13000 }, BOB))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+      await expect(expensesModule.create(input, ALICE))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+    });
+
+    it("rejects create replay after the expense is voided", async () => {
+      const input = makeExpense();
+      await expensesModule.create(input, ALICE);
+      await expensesModule.void({ id: input.id, reason: "duplicate" }, BOB);
+
+      await expect(expensesModule.create(input, BOB))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
     });
 
     it("creates an expense with no optional fields at all", async () => {

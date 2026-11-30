@@ -90,6 +90,23 @@ runs on a dedicated connection in a worker thread, so it never blocks the API's
 event loop, and it is written to a staging folder first and renamed into place,
 so a crashed or failed run never leaves a half-written dated folder behind.
 
+Concurrent API processes can both decide that the same day's backup is due.
+The service preserves a valid dated snapshot if another process publishes it
+first. It does not automatically remove a marked but unusable target, because a
+pathname can refer to a different process's new snapshot by the time deletion
+runs. That target blocks a retry for its date. On the next day, the service can
+write a new dated backup without touching the unusable folder. The missed date
+is not backfilled automatically, and the folder remains for operator recovery.
+
+A crash can leave a `.staging-*` directory. Tuari does not remove staging
+directories automatically because another API process may still be writing one.
+Before manual cleanup, stop every API process that can use the backups root and
+confirm none is running. Verify that the root and workspace-lineage directory
+are yours. Do not treat age, PID, path prefix, or familiar filenames alone as
+proof that a staging directory is abandoned. Remove it only after those checks.
+Use the same stop-and-verify steps before removing a marked but unusable dated
+target.
+
 Every snapshot folder also holds a small `snapshot.json` marker naming the app,
 snapshot format and workspace lineage. Each lineage directory has its own
 exclusive ownership claim. Listing and retention only touch dated folders with

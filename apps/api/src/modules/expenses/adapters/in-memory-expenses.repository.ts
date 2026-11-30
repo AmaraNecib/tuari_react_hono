@@ -1,6 +1,7 @@
 import { createFifoLock } from "../../../infrastructure/database/fifo-lock";
 import type { ExpenseRepository } from "../expenses.repository";
 import { toUtcInstant } from "../expenses.time";
+import { ExpenseCreateConflictError } from "../expenses.types";
 import type {
   CreateExpenseRecord,
   CreateExpenseRevisionRecord,
@@ -36,6 +37,7 @@ export function createInMemoryExpenseRepository<Amount = number>(): ExpenseRepos
   return {
     async create(data: CreateExpenseRecord<Amount>, audit?: ExpenseAudit): Promise<Expense<Amount>> {
       return lock.runSync(() => {
+      if (expenses.has(data.id)) throw new ExpenseCreateConflictError(data.id);
       const snapshot = normalizeAudit(audit);
       const expense: Expense<Amount> = {
         id: data.id,

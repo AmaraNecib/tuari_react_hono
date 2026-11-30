@@ -87,9 +87,8 @@ export function DatePicker({
   const selectedDate = value ? parsePickerValue(value) : undefined
 
   function handleSelect(date: Date | undefined) {
-    if (date) {
-      onChange(toCanonicalDay(date))
-    }
+    if (disabled || !date) return
+    onChange(toCanonicalDay(date))
     setOpen(false)
   }
 
@@ -128,6 +127,7 @@ export function DatePicker({
           <div dir="ltr">
             <DayPicker
               mode="single"
+              disabled={disabled}
               selected={selectedDate}
               onSelect={handleSelect}
               locale={ar}
