@@ -110,3 +110,7 @@ Focused proof on Node 22.14.0 (ABI 127):
 - Legacy schema reopen: plain and keyed cases passed. The first run exposed that the outbound-transfer migration removed indexes created earlier in startup. The index setup now runs after that migration too. The failed first log is preserved as `exact-history-direction-index-legacy-reopen.log`; the passing log is `exact-history-direction-index-legacy-reopen-final.log`.
 
 The temp plan fixture and schema tests do not attest a deployed customer database. No full API suite, API-wide typecheck, or customer-data migration was run.
+
+## Hosted query-plan assertion correction
+
+Hosted review found that the scan assertion used a literal backslash instead of a regex word boundary. Corrected the assertion and added positive indexed-scan and negative indexed-search controls inside the plan regression. A Node22 check against the actual source regex failed before the correction, then passed four scan/search/boundary cases afterward. This is test-only; production indexes and queries are unchanged. The manager lacks installed test dependencies, so the SQLite integration file was not rerun for this correction; current-head CI must execute it.

@@ -128,7 +128,10 @@ describe("exact project cost on the selected application schema", () => {
     expect(outboundDetails.some(detail => detail.includes("inventory_movement_from_project_material_idx"))).toBe(true);
     expect(combinedDetails.some(detail => detail.includes("inventory_movement_to_project_material_idx"))).toBe(true);
     expect(combinedDetails.some(detail => detail.includes("inventory_movement_from_project_material_idx"))).toBe(true);
-    expect([...inboundDetails, ...outboundDetails, ...combinedDetails].some(detail => /SCAN m\\b/.test(detail))).toBe(false);
+    const scansMovement = (detail: string) => /SCAN m\b/.test(detail);
+    expect(scansMovement("SCAN m USING INDEX inventory_movement_to_project_material_idx")).toBe(true);
+    expect(scansMovement("SEARCH m USING INDEX inventory_movement_to_project_material_idx (to_project_id=?)")).toBe(false);
+    expect([...inboundDetails, ...outboundDetails, ...combinedDetails].some(scansMovement)).toBe(false);
   });
 
   it("does not double-count a same-project movement across direction branches", async () => {
