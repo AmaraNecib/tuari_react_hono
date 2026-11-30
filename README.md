@@ -21,7 +21,7 @@ The API composition root opens SQLite. Better Auth and account persistence use D
 
 ## Development
 
-Use Node.js 22 or later and pnpm 10.8.1. Desktop development also requires a Rust toolchain with Windows desktop build support.
+Use Node.js 22 or later and the pnpm version specified by the root `package.json` `packageManager` field. Desktop development also requires a Rust toolchain with Windows desktop build support.
 
 For phased delivery, see the [branch workflow](docs/branch-workflow.md) and [multi-agent delivery plan](plans/tuari-multi-agent-delivery-plan.md).
 
