@@ -33,9 +33,25 @@ test("settings system tab shows the backup status and folder setting", async ({ 
 })
 
 test("an existing workspace requires owner confirmation before backups resume", async ({ page }) => {
-  let confirmed = false
   let selectedIntent: string | undefined
+  let confirmationResult: { success: boolean; lineageStatus?: string } | undefined
+  page.on("request", request => {
+    if (request.url().endsWith("/rpc/confirmWorkspaceLineage")) {
+      selectedIntent = request.postDataJSON()?.json?.intent
+    }
+  })
+  page.on("response", response => {
+    if (response.url().endsWith("/rpc/confirmWorkspaceLineage")) {
+      void response.json().then(body => { confirmationResult = body.json })
+    }
+  })
+  let initialStatus = true
   await page.route("**/rpc/backupStatus", async route => {
+    if (!initialStatus) {
+      await route.continue()
+      return
+    }
+    initialStatus = false
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -46,30 +62,22 @@ test("an existing workspace requires owner confirmation before backups resume", 
           lastFailure: null,
           backupsRootPath: "/synthetic/backups",
           retention: { daily: 14, weekly: 8, monthly: 6 },
-          lineageStatus: confirmed ? "ready" : "confirmation_required",
+          lineageStatus: "confirmation_required",
         },
         meta: [],
       }),
     })
   })
-  await page.route("**/rpc/confirmWorkspaceLineage", async route => {
-    selectedIntent = route.request().postDataJSON()?.json?.intent
-    confirmed = true
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ json: { success: true, lineageStatus: "ready" }, meta: [] }),
-    })
-  })
-
   await bootstrapOrSignIn(page)
   await page.getByRole("link", { name: "الإعدادات" }).first().click()
   await page.getByRole("button", { name: "النظام" }).click()
   await expect(page.getByRole("heading", { name: "أكد هوية مساحة العمل للنسخ الاحتياطي" })).toBeVisible()
   await expect(page.getByRole("button", { name: "هذه نسخة مستقلة، ابدأ سجلًا جديدًا" })).toBeVisible()
   await page.getByRole("button", { name: "هذه نسخة مستقلة، ابدأ سجلًا جديدًا" }).click()
-  await expect(page.getByText("بدأ سجل نسخ احتياطي جديد لهذه المساحة.")).toBeVisible()
   await expect.poll(() => selectedIntent).toBe("independent-copy")
+  await expect.poll(() => confirmationResult?.success).toBe(true)
+  await expect.poll(() => confirmationResult?.lineageStatus).toBe("ready")
+  await expect(page.getByRole("heading", { name: "أكد هوية مساحة العمل للنسخ الاحتياطي" })).toBeHidden()
 })
 
 test("the chosen folder is persisted for the next start", async ({ page }) => {
