@@ -4,7 +4,7 @@
 // Generates updates.json with the correct channel metadata structure.
 //
 // Note: This script is the M6.3 multi-channel metadata manager (issue #137).
-// It writes a `channels.{nightly,beta,stable}` document for the update
+// It writes a `channels.{nightly,beta,preview,stable}` document for the update
 // provider. The M6.4 build pipeline uses a separate single-channel generator
 // at scripts/generate-update-metadata.mjs (added in PR #171). The two scripts
 // coexist because they serve distinct stages of the release pipeline.
@@ -21,7 +21,7 @@ Usage: node scripts/update-channel-metadata.mjs [options]
 Generate updates.json with release channel metadata.
 
 Options:
-  --channel <name>       Channel name: nightly, beta, stable (required)
+  --channel <name>       Channel name: nightly, beta, preview, stable (required)
   --version <ver>        Latest version string for this channel (required)
   --min-version <ver>    Minimum supported version for this channel (required)
   --url <url>            Download URL for the update package (required)
@@ -78,7 +78,7 @@ for (const [name, value] of required) {
 }
 
 // Validate channel name
-const validChannels = ['nightly', 'beta', 'stable'];
+const validChannels = ['nightly', 'beta', 'preview', 'stable'];
 if (!validChannels.includes(channel)) {
   console.error(`Error: invalid channel "${channel}". Must be one of: ${validChannels.join(', ')}`);
   process.exit(1);

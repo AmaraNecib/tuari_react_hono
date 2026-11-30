@@ -5,7 +5,7 @@
 #
 # Triggers:
 #   - Schedule: Daily at 03:00 UTC for nightly channel
-#   - Tag push: v* for stable, v*-beta* for beta
+#   - Tag push: v* for stable, v*-beta* for beta, v*-preview* for preview
 #   - Manual: workflow_dispatch with channel selection
 #
 # Note: This workflow drives the M6.3 multi-channel release-metadata CLI
@@ -28,6 +28,7 @@ on:
     tags:
       - 'v*'           # Stable releases (e.g., v0.5.0)
       - 'v*-beta*'     # Beta releases (e.g., v0.5.0-beta.1)
+      - 'v*-preview*'  # Preview releases (e.g., v1.0.0-preview.1)
   workflow_dispatch:
     inputs:
       channel:
@@ -72,6 +73,12 @@ jobs:
       release_date: ${{ steps.channel.outputs.release_date }}
       changelog_url: ${{ steps.channel.outputs.changelog_url }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - id: channel
         env:
           # Bind free-text inputs to env vars to avoid direct ${{ inputs.* }}
@@ -102,7 +109,10 @@ jobs:
           elif [ "${{ github.event_name }}" = "push" ]; then
             # Use INPUT_TAG_REF (env-bound) instead of ${{ github.ref }} to
             # keep tag-derived values out of direct shell interpolation.
-            if [[ "${INPUT_TAG_REF}" == refs/tags/v*-beta* ]]; then
+            IS_PREVIEW=$(node scripts/is-preview-tag.mjs)
+            if [ "${IS_PREVIEW}" = "true" ]; then
+              echo "channel=preview" >> "$GITHUB_OUTPUT"
+            elif [[ "${INPUT_TAG_REF}" == refs/tags/v*-beta* ]]; then
               echo "channel=beta" >> "$GITHUB_OUTPUT"
             else
               echo "channel=stable" >> "$GITHUB_OUTPUT"
@@ -171,6 +181,9 @@ jobs:
             if [ "${NEEDS_CHANNEL}" = "beta" ]; then
               URL="https://github.com/${REPO}/releases/download/${TAG}/update-${VERSION}.update"
               CLOG="https://github.com/${REPO}/releases/beta"
+            elif [ "${NEEDS_CHANNEL}" = "preview" ]; then
+              URL="https://github.com/${REPO}/releases/download/${TAG}/tuari-${VERSION}-preview.update"
+              CLOG="https://github.com/${REPO}/releases/tag/${TAG}"
             else
               # Stable uses the tag-specific path so the URL is correct
               # on the first build of a new minor (when `releases/latest/`

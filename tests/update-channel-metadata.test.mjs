@@ -147,6 +147,21 @@ test('generated updates.json for nightly has correct fields', async () => {
   }
 });
 
+test('generated updates.json keeps preview separate from stable', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'meta-test-'));
+  const outputPath = join(tmp, 'updates.json');
+
+  runScript(
+    'update-channel-metadata.mjs',
+    `--channel preview --version 1.0.0-preview.1 --min-version 0.1.0 --url https://github.com/AmaraNecib/tuari_react_hono/releases/download/v1.0.0-preview.1/tuari-1.0.0-preview.1-preview.update --release-date 2026-11-30T00:00:00Z --changelog https://github.com/AmaraNecib/tuari_react_hono/releases/tag/v1.0.0-preview.1 --output "${outputPath}"`
+  );
+
+  const parsed = JSON.parse(await readFile(outputPath, 'utf8'));
+  assert.equal(parsed.channels.preview.latestVersion, '1.0.0-preview.1');
+  assert.equal(parsed.channels.preview.updateUrl.includes('v1.0.0-preview.1'), true);
+  assert.equal(parsed.channels.stable, undefined);
+});
+
 test('generated updates.json for stable points to stable download URL', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'meta-test-'));
   const outputPath = join(tmp, 'updates.json');
@@ -191,6 +206,7 @@ test('--merge preserves existing channels and adds new one', async () => {
   // Both channels should exist
   assert.ok(parsed.channels.nightly, 'nightly channel should be preserved');
   assert.ok(parsed.channels.beta, 'beta channel should be added');
+  assert.equal(parsed.channels.stable, undefined, 'merging another channel must not invent stable metadata');
 
   // Nightly should be unchanged
   assert.equal(parsed.channels.nightly.latestVersion, '0.6.0-nightly.20260708');

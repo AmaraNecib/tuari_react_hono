@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,7 +40,7 @@ test('branch workflow doc and PR templates stay aligned', async () => {
   const agentTemplate = await readRepoFile('.github/PULL_REQUEST_TEMPLATE/agent-branch.md');
   const integrationTemplate = await readRepoFile('.github/PULL_REQUEST_TEMPLATE/integration-branch.md');
 
-  assert.equal(packageJson.scripts['check:workflow-assets'], 'node --test ./tests/workflow-assets.test.mjs ./tests/nightly-tag-build-identity.test.mjs');
+  assert.equal(packageJson.scripts['check:workflow-assets'], 'node --test ./tests/workflow-assets.test.mjs ./tests/nightly-tag-build-identity.test.mjs ./tests/preview-tag-security.test.mjs');
   assert.match(packageJson.scripts.lint, /check:workflow-assets/);
   assert.match(readme, /docs\/branch-workflow\.md/);
   assert.match(readme, /plans\/tuari-multi-agent-delivery-plan\.md/);
@@ -57,6 +59,7 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   const release = await readRepoFile('.github/workflows/release.yml');
   const nightly = await readRepoFile('.github/workflows/nightly.yml');
   const beta = await readRepoFile('.github/workflows/beta.yml');
+  const metadata = await readRepoFile('.github/workflows/release-metadata.yml');
   const ci = await readRepoFile('.github/workflows/ci.yml');
   const e2eJob = ci.split(/^  test-e2e:\s*$/m)[1]?.split(/^  [\w-]+:\s*$/m)[0];
 
@@ -71,13 +74,20 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   assert.match(release, /on:/);
   assert.match(release, /tags:[\s\S]*?'v\*\.\*\.\*'/);
   assert.match(release, /windows-latest/);
-  assert.match(release, /environment: stable/);
+  assert.match(release, /environment:.*preview.*stable/);
+  assert.match(release, /prerelease:.*steps\.channel\.outputs\.prerelease/);
+  assert.match(release, /make_latest: \$\{\{ steps\.channel\.outputs\.prerelease == 'true' && 'false' \|\| 'true' \}\}/);
+  assert.match(release, /channel = \$channel/);
+  assert.match(release, /Set Tauri app version/);
+  assert.match(release, /RELEASE_VERSION: \$\{\{ steps\.channel\.outputs\.version \}\}/);
   assert.match(release, /softprops\/action-gh-release/);
   assert.match(release, /sign-update\.mjs/);
   assert.match(release, /verify-release-assets\.mjs/);
   assert.match(release, /Swatinem\/rust-cache/);
   assert.match(release, /cache: pnpm/);
   assert.match(release, /Rust Core boundaries/);
+  assert.match(metadata, /v\*-preview\*/);
+  assert.match(metadata, /channel=preview/);
 
   // Nightly: schedule + workflow_dispatch
   assert.match(nightly, /schedule:/);
@@ -95,6 +105,59 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   assert.match(beta, /sign-update\.mjs/);
   assert.match(beta, /verify-release-assets\.mjs/);
   assert.match(beta, /Rust Core boundaries/);
+});
+
+test('metadata workflow routes preview, stable and beta tags to the expected channel and URL', async () => {
+  const source = await readRepoFile('.github/workflows/release-metadata.yml');
+  // Execute the actual workflow shell blocks rather than duplicating their classifier.
+  const blocks = [...source.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)]
+    .map((match) => match[1].replace(/^          /gm, '').replaceAll('${{ github.event_name }}', 'push'));
+  assert.ok(blocks.length >= 2, 'workflow must contain channel and parameter blocks');
+  for (const [tag, channel, asset] of [
+    ['v1.0.0-preview.1', 'preview', 'tuari-1.0.0-preview.1-preview.update'],
+    ['v1.0.0-preview', 'preview', 'tuari-1.0.0-preview-preview.update'],
+    ['v1.0.0-preview-rc.1', 'preview', 'tuari-1.0.0-preview-rc.1-preview.update'],
+    ['v1.0.0-Preview.1', 'preview', 'tuari-1.0.0-Preview.1-preview.update'],
+    ['v1.0.0', 'stable', 'update-1.0.0.update'],
+    ['v1.0.0-beta.1', 'beta', 'update-1.0.0-beta.1.update'],
+  ]) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tag-routing-'));
+    const output = path.join(dir, 'channel.txt').replaceAll('\\', '/');
+    const env = { ...process.env, GITHUB_OUTPUT: output, INPUT_TAG_REF: `refs/tags/${tag}` };
+    const classify = spawnSync('bash', ['-e', '-c', blocks[0]], { env, encoding: 'utf8', cwd: rootDir });
+    assert.equal(classify.status, 0, classify.stderr);
+    const classified = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map((line) => line.split('=')));
+    assert.equal(classified.channel, channel);
+    const paramsOutput = path.join(dir, 'params.txt').replaceAll('\\', '/');
+    const params = spawnSync('bash', ['-e', '-c', blocks[1]], {
+      cwd: rootDir,
+      env: { ...env, GITHUB_OUTPUT: paramsOutput, NEEDS_CHANNEL: classified.channel,
+        NEEDS_MIN_VERSION: classified.min_version, TAG_REF: `refs/tags/${tag}`, TAG_NAME: tag,
+        REPO: 'AmaraNecib/tuari_react_hono' },
+      encoding: 'utf8',
+    });
+    assert.equal(params.status, 0, params.stderr);
+    const values = Object.fromEntries((await readFile(paramsOutput, 'utf8')).trim().split('\n').map((line) => line.split('=')));
+    assert.equal(values.channel, channel);
+    assert.equal(values.version, tag.slice(1));
+    assert.equal(values.update_url, `https://github.com/AmaraNecib/tuari_react_hono/releases/download/${tag}/${asset}`);
+  }
+});
+
+test('release shell blocks never interpolate tag-derived strings as source code', async () => {
+  const source = await readRepoFile('.github/workflows/release.yml');
+  const blocks = [...source.matchAll(/^        run: (?:\|\n((?:          .*\n|\n)+)|([^\n]+))/gm)];
+  assert.ok(blocks.length > 0);
+  const unsafeRefExpression = /\$\{\{[^}\n]*(?:github\.(?:event\.)?ref(?:_name)?\b|outputs\.version|outputs\.channel)[^}\n]*\}\}/;
+  for (const context of ['github.ref', 'github.ref_name', 'github.event.ref', 'steps.channel.outputs.version', 'steps.channel.outputs.channel']) {
+    assert.match('$version = "${{ ' + context + ' }}"', unsafeRefExpression);
+  }
+  for (const block of blocks) {
+    assert.doesNotMatch(block[1] ?? block[2], unsafeRefExpression);
+  }
+  assert.match(source, /contains\(github\.ref_name, '-preview'\)/);
+  assert.match(source, /node scripts\/is-preview-tag\.mjs/);
+  assert.match(await readRepoFile('.github/workflows/release-metadata.yml'), /node scripts\/is-preview-tag\.mjs/);
 });
 
 test('publish workflows run the installer smoke test after packaging and before the upload', async () => {
@@ -175,9 +238,10 @@ test('publish workflows run the installer smoke test after packaging and before 
     // rebuild in the bundle directory. These arguments are asserted INSIDE the
     // smoke step: searching the whole file would pass if the smoke command lost
     // its arguments while the same filenames appeared elsewhere in the workflow.
+    const stagedChannel = channel === 'stable' ? '\\$channel' : channel;
     assert.match(
       smokeBlock,
-      new RegExp(`tuari-\\$version-${channel}-portable\\.zip`),
+      new RegExp(`tuari-\\$version-${stagedChannel}-portable\\.zip`),
       `${name} must point the installer smoke test at the staged portable zip`,
     );
     assert.match(
