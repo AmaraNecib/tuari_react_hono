@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const manifest = (file) => JSON.parse(read(file));
-const lock = read('pnpm-lock.yaml').split('\nsnapshots:')[0];
+// pnpm 12 prepends a package-manager boot document; audit application packages.
+const lockDocuments = read('pnpm-lock.yaml').split(/^---\s*$/m);
+const lock = lockDocuments.at(-1).split('\nsnapshots:')[0];
 const versions = (name) => [...lock.matchAll(/^  '?([^\s']+)@(\d[^\s:']*)'?:$/gm)]
   .filter((match) => match[1] === name).map((match) => match[2]);
 
@@ -16,8 +18,9 @@ test('auth client, server and adapter share the vetted security release', () => 
 });
 
 test('runtime and tooling lock branches retain vetted security fixes', () => {
+  assert.equal(manifest('apps/api/package.json').dependencies.hono, '4.13.16');
   for (const [name, expected] of Object.entries({
-    hono: ['4.13.11'], seroval: ['1.6.11'], 'proxy-addr': [],
+    hono: ['4.13.16'], seroval: ['1.6.11'], 'proxy-addr': [],
     undici: ['7.30.1'], lodash: [], 'fast-uri': [],
     'brace-expansion': ['1.1.21', '5.0.12'],
     // Keep each affected branch visible. Vitest 5 requires 4.0.7; Vite stays
@@ -32,6 +35,9 @@ test('runtime and tooling lock branches retain vetted security fixes', () => {
     jose: ['6.2.13'], '@noble/ciphers': ['1.3.0', '2.4.0'],
     '@noble/hashes': ['1.8.0', '2.4.0'],
   })) assert.deepEqual(versions(name).sort(), expected.sort(), name);
+  const nodeServerBlock = lock.match(/^  '@hono\/node-server@1\.19\.14':\r?\n(?:(?!^  \S)[\s\S])*/m)?.[0];
+  assert.ok(nodeServerBlock, 'node-server package metadata must exist');
+  assert.match(nodeServerBlock, /    peerDependencies:\r?\n      hono: 4\.13\.16\r?\n/);
 });
 
 test('contracts and compatible upstream tooling use the vetted Zod 4 release', () => {

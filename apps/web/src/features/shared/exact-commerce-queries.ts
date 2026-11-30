@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { getCachedSessionUserId } from "@/features/app-shell/workspace-keys"
 
 const scopes = new WeakMap<object, number>()
@@ -11,7 +11,11 @@ export function exactCommercePrefix(client: object) {
 }
 
 /** Retain uncertain request identities across remounts, partitioned by authenticated owner and client. */
-export function useExactCommerceMutation<Command extends { kind: string; input: { requestId: string } }, Result>(client: object, dispatch: (command: Command) => Promise<Result>) {
+export function useExactCommerceMutation<Command extends { kind: string; input: { requestId: string } }, Result>(
+  client: object,
+  dispatch: (command: Command) => Promise<Result>,
+  onDomainSuccess?: (queries: QueryClient, owner: string, command: Command) => void | Promise<void>,
+) {
   const queries = useQueryClient()
   return useMutation({
     mutationKey: [...exactCommercePrefix(client), "command"], retry: false,
@@ -27,6 +31,9 @@ export function useExactCommerceMutation<Command extends { kind: string; input: 
       pending.delete(signature)
       return { result, owner }
     },
-    onSuccess: async ({ owner }) => { await queries.invalidateQueries({ queryKey: [...exactCommercePrefix(client), owner] }) },
+    onSuccess: async ({ owner }, command) => {
+      await queries.invalidateQueries({ queryKey: [...exactCommercePrefix(client), owner] })
+      await onDomainSuccess?.(queries, owner, command)
+    },
   })
 }
