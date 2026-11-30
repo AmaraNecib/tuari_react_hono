@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ExactLine, Money, Quantity, UnitPrice, finalizeLines, sumExactLineHistory, sumMoneyReports } from "./exact-money";
+import { ExactHistoryLimitError, ExactLine, Money, Quantity, UnitPrice, finalizeLines, sumExactLineHistory, sumMoneyReports } from "./exact-money";
 
 it("rounds accumulated source history once without document count or int64 result limits", () => {
   const halfCent = ExactLine.fromPrice(UnitPrice.parse("0.0050"), Quantity.parse("1"));
@@ -87,6 +87,35 @@ it("cancels wide-lcm accepted movement values at an exact half-minor-unit", () =
 
   expect(multipliers.every(multiplier => 6n * multiplier < 9_007_199_254_740_991n)).toBe(true);
   expect(sumExactLineHistory([...movementLines, halfMinorUnit])).toBe("0.01");
+});
+
+it("rejects ambiguous fallback work above its fixed digit ceiling", () => {
+  const reciprocal = (denominator: number, direction: "1" | "-1") =>
+    ExactLine.fromDerived(Money.parse("0.01"), Quantity.parse(String(denominator)), Quantity.parse(direction));
+  const lines = Array.from({ length: 400 }, (_, index) => 1_000_000_000_000 + index)
+    .flatMap(denominator => [reciprocal(denominator, "1"), reciprocal(denominator, "-1")]);
+  lines.push(ExactLine.fromPrice(UnitPrice.parse("0.0050"), Quantity.parse("1")));
+
+  let thrown: unknown;
+  try { sumExactLineHistory(lines); } catch (error) { thrown = error; }
+  expect(thrown).toBeInstanceOf(ExactHistoryLimitError);
+  expect((thrown as Error).message).toBe("Exact history fallback resource limit exceeded");
+});
+
+it("stops reading histories at the fixed line ceiling", () => {
+  const halfCent = ExactLine.fromPrice(UnitPrice.parse("0.0050"), Quantity.parse("1"));
+  let pulled = 0;
+  const lines = {
+    *[Symbol.iterator]() {
+      while (pulled < 100_002) {
+        pulled++;
+        yield halfCent;
+      }
+    },
+  };
+
+  expect(() => sumExactLineHistory(lines)).toThrow(ExactHistoryLimitError);
+  expect(pulled).toBe(100_001);
 });
 
 it("sums 100 agreed totals with distinct prime source quantities", () => {

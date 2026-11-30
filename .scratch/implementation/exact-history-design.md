@@ -15,9 +15,11 @@
 
 Two reviews found valid histories that can stay ambiguous while their common denominator grows past 256 digits. The first has 301 agreed-total source terms created by repeated splits `1/d = 1/(d+1) + 1/(d*(d+1))`; the exact sum is one half of a minor unit. The second combines 18 distinct large prime multipliers. For each multiplier, accepted movements contribute `1/(2M) + 1/(3M) - 5/(6M) = 0`, then a half-minor-unit source makes tie rounding observable. Sorting and equal-denominator grouping do not solve either case.
 
-The fallback now derives its digit budget from the exact input terms. Let `D` be the sum of the decimal digit counts of all reduced input denominators, `N` the largest numerator digit count, and `C` the digit count of the term count. A common denominator is no larger than the product of the input denominators, so it has at most `D` digits. The absolute summed numerator is no larger than that product times the sum of input numerator magnitudes, which has at most `D + N + C + 1` digits. The implementation uses `D + N + C + 2` as a conservative bound for intermediates and final rounding. This bound grows only with accepted input size; it adds no fixed history-count or aggregate-denominator rejection threshold.
+The exact fallback derives a conservative digit requirement from each history. Let `D` be the sum of decimal digit counts of reduced denominators, `N` the largest numerator digit count, and `C` the digit count of the term count. The common denominator is at most the product of input denominators and has at most `D` digits. The numerator magnitude is at most that product times the sum of input numerator magnitudes. The derived budget is `D + N + C + 2` digits. PR #672's security review showed that this mathematical bound is not a work bound when line count can grow without limit.
 
-The existing 256-digit `limited` default still applies when parsing source fractions and to the conservative history-magnitude checks. Only the ambiguous exact fallback receives the derived budget. Source modes, input bounds, persisted int64 limits, document limits, writer limits and one-final-rounding behavior are unchanged. The fallback can use more CPU and memory when a valid history has many distinct denominators. That cost is proportional to the actual exact operands; the code does not claim a constant-time bound for an unbounded iterable.
+The security correction sets two deterministic ceilings. `sumExactLineHistory` reads at most 100,000 lines, matching the existing inventory movement row cap. The ambiguous exact fallback also rejects a derived budget above 4,096 digits before sorting or combining rationals. The 301-source accepted tie needs 2,636 digits by the formula, so the ceiling leaves 55% headroom; the large-prime cancellation needs under 1,000 digits. Since every denominator has at least one digit, a fallback within this ceiling has at most 4,090 lines to sort and combine. The input-derived formula bounds each intermediate, and the fixed ceiling bounds total fallback work independently of history count.
+
+The 256-digit `limited` default still applies to each source fraction and to conservative history-magnitude checks. Ordinary histories whose interval bounds settle can use up to the 100,000-line cap without the exact fallback ceiling. Source modes, persisted int64 bounds, document and writer limits, and one-final-rounding behavior remain unchanged. Histories above either read ceiling fail closed with a typed resource-limit error; the API returns an error, never a partial total.
 
 Vocabulary: an agreed total remains authoritative; a transfer values only its selected quantity against that source. `sumExactLineHistory` remains the read-only aggregation interface. Its implementation changes; no module interface or seam moved. Keeping this shared module avoids duplicating exact arithmetic and rounding rules in inventory contribution and project-cost callers.
 
@@ -25,7 +27,11 @@ Vocabulary: an agreed total remains authoritative; a transfer values only its se
 
 - `packages/contracts/src/exact-money.ts`
 - `packages/contracts/src/exact-money-history.test.ts`
+- `apps/api/src/modules/inventory/inventory-exact.service.ts`
 - `apps/api/src/modules/inventory/inventory-exact.service.test.ts`
+- `apps/api/src/modules/project-cost/project-cost.service.ts`
+- `apps/api/src/modules/project-cost/project-cost.service.test.ts`
+- `apps/api/src/modules/project-cost/adapters/sqlite-exact-project-cost.repository.ts`
 - `apps/api/src/modules/project-cost/adapters/sqlite-exact-project-cost.repository.test.ts`
 - `.scratch/implementation/exact-history-design.md`
 
@@ -46,9 +52,9 @@ An API-wide `tsc --noEmit -p apps/api/tsconfig.json` attempt exceeded the 180-se
 
 Wisdom search for `sumExactLineHistory`, denominator growth, resource limits and project contribution returned no matching lesson. The only hit concerned concurrent wisdom edits and does not apply. Architecture: no seam moved.
 
-## Follow-up proof at the combined head
+## Proof at prior head `3f4c8199`
 
-Runtime remained explicit Node `22.14.0` (ABI `127`). No dependency or package files changed. The final source edit keeps the fast interval path and removes the fixed 256-digit cap only from ambiguous-history fallback arithmetic. The digit budget is an upper bound derived from accepted source denominators and numerators, not an accepted-history limit.
+Runtime remained explicit Node `22.14.0` (ABI `127`). No dependency or package files changed. That head kept the fast interval path and replaced the fixed 256-digit fallback cap with an input-derived allowance. The Security review below found that this allowance still had no bound on total work; its resource policy is superseded by the correction in the next section.
 
 - Red: the 301-term exact tie failed with `Exact calculation resource limit exceeded`. Log: `C:/Users/sensei57/AppData/Local/Temp/exact-history-audit301-red-7a640c4a.log`.
 - Red: the distinct-large-denominator cancellation failed with the same error. Log: `C:/Users/sensei57/AppData/Local/Temp/exact-history-review-cross-cancel-red-7a640c4a.log`.
@@ -59,4 +65,18 @@ Runtime remained explicit Node `22.14.0` (ABI `127`). No dependency or package f
 
 Fixture development had two discarded approaches. One 301-entry invoice request exceeded the existing 262,144-character aggregate JSON limit, so the test now batches accepted source writes. Running 301 separate in-memory transfer transactions exceeded a 60-second test timeout because the repository snapshots aggregate state; that is why the focused case seeds movement rows through the repository fixture. The failed logs remain in Temp. These are test-harness constraints, not changes to production limits.
 
-This proof does not claim every finite iterable will fit available machine resources. It proves that fallback arithmetic no longer rejects a history solely because its reduced intermediate denominator exceeds 256 digits. Operand size still bounds each exact calculation; overall runtime and memory grow with the history.
+The prior proof established the two valid-history results, not a bound on total fallback work. The fixed ceilings and their new proof follow below.
+
+## PR #672 security correction
+
+The unresolved Security finding `PRRT_kwDORksw9M69m_yb` named an event-loop denial of service: exact fallback cost grew with every input line, and the project-cost repository fetched all matching movement rows. The fix retains the 301-source tie and wide-prime cancellation, but adds deterministic work and row limits.
+
+- Exact history contract: `MAX_EXACT_HISTORY_LINES` is 100,000. A finite 100,002-item iterator fixture proves the function stops after pulling item 100,001. An 801-line cancellation history derives a budget of 10,406 digits and fails with `ExactHistoryLimitError("Exact history fallback resource limit exceeded")`; the check runs before sorting or rational growth. Both counterexamples below 4,096 digits still return their exact once-rounded results.
+- Inventory contribution: the existing SQLite inventory movement reader already uses `LIMIT 100001` and fails above 100,000. `getProjectContribution` maps that and `ExactHistoryLimitError` to `ExactDebtError` code `BAD_REQUEST`, message `Exact inventory read resource limit exceeded`. The existing plain and keyed oversize-history tests pass; a new 801-line accepted-source fixture verifies the fallback-limit mapping.
+- Project cost: `listProjectMaterialMovements` now queries with `LIMIT 100001`, then throws `ExactHistoryLimitError` if it sees the sentinel row. It never returns a truncated movement prefix. `ProjectCostService` maps this and fallback-budget failures to `ProjectCostError` code `BUSINESS_RULE`, message `Project material history exceeds the supported resource limit.`
+- Bounded benchmark: `heavy_run` ran the 301-source exact-tie test in a PowerShell subprocess with a 20-second tree-kill deadline. The process exited 0 in 3.89 seconds wall time; Vitest reported 207 ms for the test body. No full 100,000-line fallback benchmark ran. The 100,001-line contract test completes in 872 ms and throws at the cap.
+- Tests: 41 contracts tests pass across the exact-money suites. Three focused inventory cases pass (301 tie, budget rejection, public wide-prime transfers). The plain and keyed inventory row-cap tests pass separately. The project-cost service resource error test passes; the SQLite integration passes two schema variants plus the 100,001-row fail-closed case. Contracts/API focused typechecks, ESLint and contracts build exit 0. Logs use prefix `exact-history-security-` in `C:/Users/sensei57/AppData/Local/Temp/`; benchmark log is `exact-history-301-budget-benchmark-3f4c8199-utf8.log`.
+
+A first parallel API test attempt is preserved at `exact-history-security-inventory-3f4c8199.log`: the keyed 100,001-row fixture timed out at 30 seconds while the SQLite 100,001-row cost test ran concurrently, and an assertion incorrectly expected non-enumerable `Error` fields in `toMatchObject`. The assertion now checks the error instance, code and message directly. The inventory cap test passed when rerun alone in plain and keyed modes. A first benchmark log with damaged console encoding is also preserved; the UTF-8 rerun is the evidence above.
+
+This policy intentionally rejects histories that exceed its fixed limits, even when their exact rounded amount is small. The accepted input formats and per-source 256-digit checks do not change. No approximate or partial amount is returned, and no claim is made that histories beyond the documented read limits are accepted.

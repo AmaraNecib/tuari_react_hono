@@ -1,6 +1,6 @@
 import { asc, eq, sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { Quantity, UnitPrice, parseExactLine } from "@tuari/contracts";
+import { ExactHistoryLimitError, Quantity, UnitPrice, parseExactLine } from "@tuari/contracts";
 
 import * as schema from "../../../schema";
 import { prepareMoneyRead } from "../../../infrastructure/database/exact-money-storage";
@@ -11,6 +11,8 @@ import type {
   ProjectCostExpenseRecord, ProjectCostMaterialMovementRecord, ProjectCostParkedAssetRecord,
   ProjectCostProjectRecord, ProjectCostRepository, ProjectCostSalarySplitRecord, ProjectCostStockChargeRecord,
 } from "../project-cost.types";
+
+const MAX_PROJECT_MATERIAL_MOVEMENTS = 100_000;
 
 /** Exact-schema read adapter. Every synchronous read reserves the root-shared connection lock. */
 export class SqliteExactProjectCostRepository implements ProjectCostRepository {
@@ -77,7 +79,9 @@ export class SqliteExactProjectCostRepository implements ProjectCostRepository {
       const rows = this.db.prepare(`SELECT m.id,m.quantity,m.occurred_at,m.to_project_id,e.item_definition_id,e.item_name,e.unit,e.price_source
         FROM inventory_movement m LEFT JOIN inventory_entry e ON e.id=m.inventory_entry_id
         WHERE m.item_type='CONSUMABLE' AND ((m.to_project_id=? AND (m.from_project_id IS NULL OR m.from_project_id<>?))
-        OR (m.from_project_id=? AND (m.to_project_id IS NULL OR m.to_project_id<>?)))`).all(projectId, projectId, projectId, projectId) as Record<string, unknown>[];
+        OR (m.from_project_id=? AND (m.to_project_id IS NULL OR m.to_project_id<>?)))
+        LIMIT ${MAX_PROJECT_MATERIAL_MOVEMENTS + 1}`).all(projectId, projectId, projectId, projectId) as Record<string, unknown>[];
+      if (rows.length > MAX_PROJECT_MATERIAL_MOVEMENTS) throw new ExactHistoryLimitError("Exact project material history resource limit exceeded");
       return rows.map(row => {
         if (typeof row.price_source !== "string") throw new TypeError("Exact inventory movement has no price source");
         const priceSource: unknown = JSON.parse(row.price_source);

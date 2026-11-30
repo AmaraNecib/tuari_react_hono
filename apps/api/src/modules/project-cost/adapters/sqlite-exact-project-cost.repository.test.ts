@@ -9,6 +9,7 @@ import { createFifoLock } from "../../../infrastructure/database/fifo-lock";
 import { createFinancialDependencies } from "../../../app/financial-dependencies";
 import { SqliteEmployeeEarningRepository } from "../../workforce/adapters/sqlite-employee-earning.repository";
 import { ProjectCostService } from "../project-cost.service";
+import { ProjectCostError } from "../project-cost.errors";
 import { createExactProjectCostRepository } from "./sqlite-exact-project-cost.repository";
 import type { BetterSqliteDatabase } from "../../../types/sqlite";
 
@@ -96,5 +97,25 @@ describe("exact project cost on the selected application schema", () => {
     })();
     expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("6.85");
     expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("6.85");
+  }, 30000);
+
+  it("fails closed when project material history exceeds the inventory row cap", async () => {
+    const db = createDatabaseConnection(join(mkdtempSync(join(tmpdir(), "tuari-project-cost-cap-")), "application.sqlite"));
+    connections.push(db);
+    await ensureFreshExactApplicationSchema(db);
+    const lock = createFifoLock();
+    const graph = createFinancialDependencies(db, lock, { id: randomUUID, now: () => now });
+    db.prepare("INSERT INTO project(id,name,status,created_at,updated_at) VALUES ('project','Project','ACTIVE',?,?)").run(now, now);
+    db.prepare("INSERT INTO inventory_item_definition(id,name,item_type,unit,is_active,created_at,updated_at) VALUES ('material','Material','CONSUMABLE','m',1,?,?)").run(now, now);
+    const purchase = graph.inventory.createInvoiceGroup({ requestId: "material-row-cap", projectId: "project", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 1, unitPriceDzd: "0.0001" }] });
+    const movementId = purchase.movements[0]!.id;
+    const columns = (db.pragma("table_info(inventory_movement)") as { name: string }[]).map(row => row.name);
+    db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100001) INSERT INTO inventory_movement (${columns.join(",")}) SELECT ${columns.map(column => column === "id" ? "'cap-' || printf('%06d',seq.n)" : `p.${column}`).join(",")} FROM seq CROSS JOIN inventory_movement p WHERE p.id='${movementId}'`);
+
+    const cost = new ProjectCostService(createExactProjectCostRepository(db, lock));
+    let thrown: unknown;
+    try { cost.getProjectCost({ projectId: "project" }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(ProjectCostError);
+    expect(thrown).toMatchObject({ appError: { code: "BUSINESS_RULE", message: "Project material history exceeds the supported resource limit." } });
   }, 30000);
 });

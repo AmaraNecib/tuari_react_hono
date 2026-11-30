@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { ProjectCostInput } from "@tuari/contracts";
+import { ProjectCostError } from "./project-cost.errors";
 import { ProjectCostService } from "./project-cost.service";
-import type { ProjectCostRepository } from "./project-cost.types";
+import type { ProjectCostMaterialMovementRecord, ProjectCostRepository } from "./project-cost.types";
 
 const NOW = "2026-06-01T00:00:00.000Z";
 
@@ -79,6 +80,25 @@ describe("ProjectCostService exact read model", () => {
     expect(result.materialMovements.map(row => row.valueAmount)).toEqual(["3.33", "6.67", "3.33"]);
     expect(result.parts.chargedMaterialsAmount).toBe("6.67");
     expect(result.materialMovements[0]).not.toHaveProperty("priceSource");
+  });
+
+  it("returns a bounded business failure when exact material fallback exceeds its work budget", () => {
+    const sourceLine = (denominator: number, direction: "IN" | "OUT") => ({
+      id: `${direction}-${denominator}`, itemDefinitionId: "material", itemName: "Material", unit: "m", quantity: "1", unitPrice: null,
+      priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(denominator) }, direction, occurredAt: NOW,
+    });
+    const movements: ProjectCostMaterialMovementRecord[] = Array.from({ length: 400 }, (_, index) => 1_000_000_000_000 + index)
+      .flatMap(denominator => [sourceLine(denominator, "IN"), sourceLine(denominator, "OUT")]);
+    movements.push({
+      id: "half-cent", itemDefinitionId: "material", itemName: "Material", unit: "m", quantity: "1", unitPrice: "0.0050",
+      priceSource: { mode: "unit-price" as const, price: "0.0050", quantity: "1" }, direction: "IN", occurredAt: NOW,
+    });
+    const service = new ProjectCostService(createRepository({ listProjectMaterialMovements: () => movements }));
+
+    let thrown: unknown;
+    try { service.getProjectCost({ projectId: "project-a" }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(ProjectCostError);
+    expect(thrown).toMatchObject({ appError: { code: "BUSINESS_RULE", message: "Project material history exceeds the supported resource limit." } });
   });
 
   it("keeps aggregate precision above JavaScript's safe integer range", () => {
