@@ -182,6 +182,40 @@ describe("ExpenseFormDialog", () => {
     expect(createMutateAsync.mock.calls[1]![0].id).toBe(firstId)
   })
 
+  it("keeps an already-open date calendar from changing the request during a pending save", async () => {
+    let rejectCreate!: (error: Error) => void
+    createMutateAsync.mockReturnValueOnce(new Promise((_, reject) => { rejectCreate = reject }))
+    renderDialog()
+    const amount = screen.getByPlaceholderText("0") as HTMLInputElement
+    fireEvent.change(amount, { target: { value: "100" } })
+
+    const dateTrigger = screen.getByText("التاريخ").closest("label")?.querySelector("button")
+    expect(dateTrigger).toBeTruthy()
+    fireEvent.click(dateTrigger!)
+    const selectedDate = document.querySelector<HTMLElement>('[data-selected="true"]')?.dataset.day
+    expect(selectedDate).toBeTruthy()
+    const candidate = Array.from(document.querySelectorAll<HTMLElement>("[data-day]"))
+      .find((cell) => cell.dataset.day !== selectedDate && !cell.dataset.outside)
+    const dateButton = candidate?.querySelector("button") as HTMLButtonElement | null
+    expect(dateButton).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
+    const firstRequest = createMutateAsync.mock.calls[0]![0]
+    await waitFor(() => expect(amount.matches(":disabled")).toBe(true))
+    expect(dateButton!.disabled).toBe(true)
+    expect(document.querySelector("[data-day]")).toBeNull()
+
+    rejectCreate(new Error("response lost after commit"))
+    await waitFor(() => expect(amount.matches(":disabled")).toBe(false))
+    fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(2))
+    expect(createMutateAsync.mock.calls[1]![0]).toMatchObject({
+      id: firstRequest.id,
+      expenseDate: firstRequest.expenseDate,
+    })
+  })
+
   it("blocks form changes and every close path while a save is pending", async () => {
     let resolveCreate!: () => void
     createMutateAsync.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = () => resolve({}) }))
@@ -197,6 +231,10 @@ describe("ExpenseFormDialog", () => {
     expect(amount.matches(":disabled")).toBe(true)
     expect(screen.getByRole("button", { name: "إلغاء" }).hasAttribute("disabled")).toBe(true)
     fireEvent.keyDown(document, { key: "Escape" })
+    const backdrop = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    fireEvent.mouseDown(backdrop)
+    fireEvent.mouseUp(backdrop)
+    fireEvent.click(backdrop)
     expect(onOpenChange).not.toHaveBeenCalled()
 
     resolveCreate()

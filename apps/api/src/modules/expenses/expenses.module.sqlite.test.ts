@@ -114,6 +114,43 @@ describe("ExpensesModule (sqlite adapter)", () => {
     })
   })
 
+  it("deduplicates overlapping identical create requests in SQLite", async () => {
+    const input = {
+      id: "e-overlap",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+    const originalFindById = env.repo.findById.bind(env.repo)
+    let missingLookups = 0
+    let releaseLookups!: () => void
+    const bothLookups = new Promise<void>((resolve) => { releaseLookups = resolve })
+    vi.spyOn(env.repo, "findById").mockImplementation(async (id) => {
+      const existing = await originalFindById(id)
+      if (id === input.id && existing === null) {
+        missingLookups += 1
+        if (missingLookups === 2) releaseLookups()
+        await bothLookups
+      }
+      return existing
+    })
+
+    const [first, second] = await Promise.all([
+      expensesModule.create(input, AUDIT),
+      expensesModule.create(input, AUDIT),
+    ])
+
+    expect(missingLookups).toBe(2)
+    expect(first).toMatchObject({ id: input.id, amount: input.amount, projectId: input.projectId })
+    expect(second).toEqual(first)
+    expect(await env.rawDb.prepare(`SELECT COUNT(*) AS count FROM "expense" WHERE id = ?`).get(input.id))
+      .toMatchObject({ count: 1 })
+    await expect(expensesModule.list()).resolves.toMatchObject({
+      totals: { count: 1, total: input.amount, taggedToProject: input.amount },
+      groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+    })
+  })
+
   it("persists the revision history across edits", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-09T10:00:00.000Z"));

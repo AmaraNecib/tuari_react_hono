@@ -34,6 +34,21 @@ describe("DatePicker value contract", () => {
     expect(screen.getByRole("button").textContent).toContain("01/10/2026")
   })
 
+  it("blocks selection when an open calendar becomes disabled", () => {
+    const onChange = vi.fn()
+    const { rerender } = render(<DatePicker value="2026-10-01" onChange={onChange} />)
+    openPicker()
+    const dayCell = document.querySelector<HTMLElement>('[data-day="2026-10-15"]')
+    const dayButton = dayCell?.querySelector("button") as HTMLButtonElement | null
+    expect(dayButton?.disabled).toBe(false)
+
+    rerender(<DatePicker value="2026-10-01" onChange={onChange} disabled />)
+
+    expect(dayButton?.disabled).toBe(true)
+    fireEvent.click(dayButton!)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it("forwards required semantics to the date trigger", () => {
     render(<DatePicker value="2026-10-01" onChange={vi.fn()} aria-required="true" />)
 

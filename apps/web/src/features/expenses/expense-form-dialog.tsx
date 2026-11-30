@@ -225,6 +225,7 @@ function ExpenseFormView<Amount extends string | number>({
             <DatePicker
               value={date}
               onChange={setDate}
+              disabled={pending}
             />
           </label>
 
