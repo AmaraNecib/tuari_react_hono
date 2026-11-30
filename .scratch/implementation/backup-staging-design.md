@@ -15,7 +15,7 @@ A separate same-date race remained: one process can publish after another proces
 
 Keep automatic staging sweeps disabled. Before touching an existing dated target, validate it against the expected lineage. A usable target wins and the competing run returns `not-due`. After an awaited snapshot, recheck the target; if another process won, remove only this run's stage and preserve the target. If the final directory rename loses a race, recheck the target and handle a valid winner as `not-due`.
 
-A marked but unusable target is no longer deleted automatically. Deleting it by path can race with another process publishing a usable folder at that same path. This weakens automatic recovery from a corrupt owned target: the backup reports failure until an operator stops all writers, confirms ownership and removes or repairs it. `docs/backups.md` records the same safe cleanup conditions for unusable targets and abandoned `.staging-*` folders. Age, PID, path or familiar filenames do not prove a writer is gone.
+A marked but unusable target is no longer deleted automatically. Deleting it by path can race with another process publishing a usable folder at that same path. A retry for the same dated target reports failure, but the following day's target can be created while the corrupt folder remains. The missed date is not backfilled. An operator can remove or repair the unusable target only after stopping all writers and confirming ownership. `docs/backups.md` records this limit and the same cleanup conditions for abandoned `.staging-*` folders. Age, PID, path or familiar filenames do not prove a writer is gone.
 
 ## Proof
 
@@ -23,7 +23,9 @@ The same-date publication tests use a ready `WorkspaceLineage` fixture and a rea
 
 Mutation proof removed `runLineageId` from the post-snapshot adoption check alone. The different-lineage and missing-lineage cases failed as intended, each receiving `not-due` instead of `failed`. I restored the production file and confirmed its Git blob hash was unchanged. A separate mutation removed `runLineageId` from the final-rename catch check. Its two negative cases failed the same way. The production file was restored to the exact original hash again.
 
-The final affected run passed: `backup.service.test.ts` and `backup.lineage.test.ts`, 64 passed and one skipped. Focused ESLint and API typecheck passed on Node 22.14, ABI 127. The prior staging-lifetime and error-cleanup tests remain included. The three initial review verdicts remain pinned to the initial head; the parent owns the fresh combined-delta review. Full suites, browser tests, hosted review, and CI acceptance are outside this lane.
+The corrupt-target diagnosis used a ready lineage fixture and a valid namespace claim. The first run failed on the unusable `2026-01-14` target. Advancing the clock one day let the same service publish `2026-01-15` with the same lineage while the corrupt folder's database and marker remained byte-for-byte unchanged. The claim that this permanently blocks backups is false. The missed period is not backfilled.
+
+The final affected run passed: `backup.service.test.ts` and `backup.lineage.test.ts`, 65 passed and one skipped. Focused ESLint, API typecheck, and the prose gate passed on Node 22.14, ABI 127. Production code remains unchanged. Full suites, browser tests, hosted review, and CI acceptance are outside this lane.
 
 ## Applied lessons
 

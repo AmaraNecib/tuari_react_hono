@@ -775,6 +775,45 @@ describe("createBackupService", () => {
     expect(readFileSync(join(corrupt, BACKUP_DB_FILE_NAME)).equals(before)).toBe(true);
   });
 
+  it("leaves an unusable target in place but permits the next day's backup", async () => {
+    const namespace = createLineageNamespace(TEST_LINEAGE_ID);
+    const corrupt = join(namespace, DATE);
+    mkdirSync(corrupt, { recursive: true });
+    writeFileSync(join(corrupt, BACKUP_DB_FILE_NAME), "");
+    writeFileSync(
+      join(corrupt, BACKUP_MARKER_FILE_NAME),
+      markerJson({ lineageId: TEST_LINEAGE_ID }),
+    );
+    const corruptDatabase = readFileSync(join(corrupt, BACKUP_DB_FILE_NAME));
+    const corruptMarker = readFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME));
+    let current = now();
+    const service = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      workspaceLineage: readyLineage(TEST_LINEAGE_ID),
+      now: () => current,
+      logger: noopLogger,
+    });
+
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("Tuari snapshot is unusable"),
+    });
+    current = new Date(2026, 0, 16, 8, 0, 0);
+    expect(await service.runDueBackup()).toMatchObject({
+      status: "created",
+      date: "2026-01-15",
+    });
+
+    const nextFolder = join(namespace, "2026-01-15");
+    const nextBackup = join(nextFolder, BACKUP_DB_FILE_NAME);
+    expect(readBackup(nextBackup).integrity[0]?.integrity_check).toBe("ok");
+    expect(JSON.parse(readFileSync(join(nextFolder, BACKUP_MARKER_FILE_NAME), "utf8")).lineageId).toBe(TEST_LINEAGE_ID);
+    expect(readFileSync(join(corrupt, BACKUP_DB_FILE_NAME)).equals(corruptDatabase)).toBe(true);
+    expect(readFileSync(join(corrupt, BACKUP_MARKER_FILE_NAME)).equals(corruptMarker)).toBe(true);
+    expect(existsSync(corrupt)).toBe(true);
+  });
+
   it("takes a fresh backup when the newest snapshot is future-dated", async () => {
     // A clock accidentally set years ahead left a "newest" folder in the
     // future. It must not suppress today's backup.

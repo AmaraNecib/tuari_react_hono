@@ -94,7 +94,9 @@ Concurrent API processes can both decide that the same day's backup is due.
 The service preserves a valid dated snapshot if another process publishes it
 first. It does not automatically remove a marked but unusable target, because a
 pathname can refer to a different process's new snapshot by the time deletion
-runs. That condition blocks the next backup until an operator checks it.
+runs. That target blocks a retry for its date. On the next day, the service can
+write a new dated backup without touching the unusable folder. The missed date
+is not backfilled automatically, and the folder remains for operator recovery.
 
 A crash can leave a `.staging-*` directory. Tuari does not remove staging
 directories automatically because another API process may still be writing one.
