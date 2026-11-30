@@ -1,9 +1,13 @@
+import { i18n as featureI18n } from "@/i18n"
+import { AppDate } from "@/components/app-date"
 /**
  * Void entry dialog for reversing/cancelling debt entries.
  */
+import { CurrencyProse } from "@/features/shared/currency-prose"
+import { CurrencyRun } from "@/features/shared/money-value"
 import { useState, useEffect, useMemo } from "react"
 import { useTranslation } from "react-i18next"
-import type { DebtEntry } from "@tuari/contracts"
+import type { DebtAccount, DebtEntry } from "@tuari/contracts"
 
 import {
   Dialog,
@@ -16,7 +20,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/form-controls"
 import { useVoidDebtEntryMutation } from "@/features/app-shell/mock-dashboard"
-import { formatDebtMoney, getDebtBalanceMeta } from "./debt-utils"
+import { formatDebtAmount, formatDebtMoney, getDebtAccountBalanceDisplay } from "./debt-utils"
 import { cn } from "@/lib/utils"
 
 /**
@@ -24,11 +28,14 @@ import { cn } from "@/lib/utils"
  */
 export function VoidEntryDialog({
   entry,
+  accountDirection,
   livePaymentEntries,
   open,
   onOpenChange,
 }: {
   entry: DebtEntry | null
+  /** The account's ledger direction, so an opening balance is phrased unambiguously. */
+  accountDirection: DebtAccount["direction"]
   /** All LIVE PAYMENT entries on the same account (for cascade warning) */
   livePaymentEntries: DebtEntry[]
   open: boolean
@@ -56,7 +63,11 @@ export function VoidEntryDialog({
 
   if (!entry) return null
 
-  const amountMeta = getDebtBalanceMeta(entry.signedAmountDzd)
+  const isOpeningBalance = entry.entryType === "OPENING"
+  const openingDisplay = getDebtAccountBalanceDisplay({
+    currentBalance: entry.signedAmountDzd,
+    direction: accountDirection,
+  })
 
   const handleSubmit = async () => {
     if (!canSubmit) return
@@ -86,24 +97,29 @@ export function VoidEntryDialog({
               <span className="text-sm text-muted-foreground">
                 {entry.entryType === "OPENING" ? t("debts.voidEntry.openingBalance") : t("debts.voidEntry.payment")}
               </span>
-              <span className={cn("font-mono text-lg font-semibold", amountMeta.textClassName)} dir="ltr">
-                دج {formatDebtMoney(entry.signedAmountDzd)}
+              <span className={cn("font-mono text-lg font-semibold", openingDisplay.textClassName)} dir="ltr">
+                <CurrencyRun amount={formatDebtMoney(entry.signedAmountDzd)} currencyLabel={featureI18n.t("featureCopy.voidEntryDialog.currency")} />
               </span>
             </div>
+            {isOpeningBalance ? (
+              <p className={cn("mt-1 text-xs font-medium", openingDisplay.textClassName)}>
+                {openingDisplay.phrase}
+              </p>
+            ) : null}
             <p className="mt-1 text-xs text-muted-foreground">
-              {new Intl.DateTimeFormat("ar-DZ").format(new Date(entry.entryDate))}
+              {<AppDate value={entry.entryDate} />}
               {entry.note?.trim() ? ` — ${entry.note.trim()}` : ""}
             </p>
           </div>
 
           {/* Cascade warning for OPENING void */}
           {hasLivePayments && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/20">
-              <p className="text-sm font-medium text-amber-900 dark:text-amber-300">
+            <div className="rounded-xl border border-warn/30 bg-warn-soft p-4">
+              <p className="text-sm font-medium text-warn">
                 {t("debts.voidEntry.cascadeWarning")}
               </p>
-              <p className="mt-2 text-sm text-amber-800 dark:text-amber-400">
-                {t("debts.voidEntry.cascadeDescription", "سيتم إلغاء {{count}} دفعة مرتبطة تلقائياً بقيمة إجمالية {{amount}} دج.", { count: livePaymentEntries.length, amount: formatDebtMoney(totalCascadeAmount) })}
+              <p className="mt-2 text-sm text-warn">
+                <CurrencyProse text={t("debts.voidEntry.cascadeDescription", { count: livePaymentEntries.length, amount: formatDebtAmount(totalCascadeAmount) })} />
               </p>
               <label className="mt-3 flex items-start gap-2">
                 <input
@@ -112,7 +128,7 @@ export function VoidEntryDialog({
                   onChange={(e) => setCascadeConfirmed(e.target.checked)}
                   className="mt-1 h-4 w-4 rounded border-border/80"
                 />
-                <span className="text-sm text-amber-800 dark:text-amber-400">
+                <span className="text-sm text-warn">
                   {t("debts.voidEntry.cascadeConfirm")}
                 </span>
               </label>
@@ -122,7 +138,7 @@ export function VoidEntryDialog({
           {/* Void reason */}
           <label className="flex flex-col gap-2">
             <span className="text-sm font-medium text-foreground">
-              {t("debts.voidEntry.reasonLabel")} <span className="text-rose-500">*</span>
+              {t("debts.voidEntry.reasonLabel")} <span className="text-bad">*</span>
             </span>
             <Textarea
               placeholder={t("debts.voidEntry.reasonPlaceholder")}
@@ -130,7 +146,7 @@ export function VoidEntryDialog({
               onChange={(e) => setVoidReason(e.target.value)}
             />
             {!reasonIsValid && voidReason.trim().length === 0 && voidReason.length > 0 && (
-              <p className="text-xs text-rose-600">{t("debts.voidEntry.reasonRequired")}</p>
+              <p className="text-xs text-bad">{t("debts.voidEntry.reasonRequired")}</p>
             )}
           </label>
         </div>

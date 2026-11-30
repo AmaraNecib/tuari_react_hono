@@ -1,6 +1,8 @@
+import { i18n as featureI18n } from "@/i18n"
 /**
  * Warehouse details page for viewing and managing warehouse information.
  */
+import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 
 import { getArabicStatusLabel } from "@/features/shared/status-meta"
@@ -42,7 +44,7 @@ export function WarehouseDetailsPage({
     typeLabel: string
     title: string
     detail?: string | null
-    periodLabel: string
+    periodLabel: ReactNode
     statusLabel: string
   }>
   onTabChange: (tabId: string) => void
@@ -51,7 +53,7 @@ export function WarehouseDetailsPage({
     typeLabel: string
     title: string
     detail?: string | null
-    periodLabel: string
+    periodLabel: ReactNode
     statusLabel: string
   }>
   warehouse: WarehousePageRecord
@@ -77,8 +79,8 @@ export function WarehouseDetailsPage({
           { id: "overview", label: t("detailPages.warehouse.overviewTab") },
           { id: "history", label: t("detailPages.warehouse.historyTab") },
           { id: "team", label: t("detailPages.warehouse.teamTab") },
-          { id: "items", label: "العناصر" },
-          { id: "transfers", label: "سجل التحويلات" },
+          { id: "items", label: featureI18n.t("featureCopy.warehouseDetailsPage.items") },
+          { id: "transfers", label: featureI18n.t("featureCopy.warehouseDetailsPage.transfers") },
         ]}
         onChange={onTabChange}
       />

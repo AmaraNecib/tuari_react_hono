@@ -15,7 +15,12 @@ export function HomeViewPageContent({
   copy,
   derived,
   detailTab,
+  earningApproval,
+  returnTo,
   invoiceId,
+  outboundId,
+  experimentalInvoiceIntent,
+  experimentalInvoiceSettlementAvailable,
   navigation,
   page,
   selectedCounterparty,
@@ -42,7 +47,12 @@ export function HomeViewPageContent({
         copy={copy}
         derived={derived}
         detailTab={detailTab}
+        earningApproval={earningApproval}
+        returnTo={returnTo}
         selectedInvoiceId={invoiceId}
+        selectedOutboundId={outboundId}
+        experimentalInvoiceIntent={experimentalInvoiceIntent}
+        experimentalInvoiceSettlementAvailable={experimentalInvoiceSettlementAvailable}
         navigation={navigation}
         page={page}
         selectedCounterparty={selectedCounterparty}

@@ -5,11 +5,12 @@
  * enabled features, days-remaining warning, activation prompt,
  * and upgrade CTA.
  */
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 import { AlertCircle, CheckCircle2, Clock, Crown, KeyRound, ShieldAlert, Star, Users } from "lucide-react"
 
 import { LoadErrorSurface } from "@/features/shared/load-error-surface"
 import { Surface, SurfaceHeader } from "@/features/shared/page-primitives"
+import { AppDate } from "@/components/app-date"
 import { useLicenseStatus } from "./license-hooks"
 
 // ─── Constants ──────────────────────────────────────────────────
@@ -38,20 +39,6 @@ const STATUS_CONFIG: Record<string, { variant: "success" | "warning" | "destruct
 }
 
 // ─── Helpers ────────────────────────────────────────────────────
-
-function formatDate(isoString: string | null): string {
-  if (!isoString) return "—"
-  try {
-    const date = new Date(isoString)
-    return date.toLocaleDateString("ar-DZ", {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    })
-  } catch {
-    return isoString
-  }
-}
 
 function getStatusLabel(status: string, t: ReturnType<typeof useTranslation>["t"]): string {
   const labels: Record<string, string> = {
@@ -84,7 +71,7 @@ function getEditionIcon(edition: string) {
  */
 export function LicenseSettings() {
   const { t } = useTranslation()
-  const { data, isLoading, isError, refetch } = useLicenseStatus()
+  const { data, isLoading, isError, error, errorUpdatedAt, refetch } = useLicenseStatus()
 
   // ── Loading state ──
   if (isLoading) {
@@ -108,6 +95,8 @@ export function LicenseSettings() {
   if (isError || !data) {
     return (
       <LoadErrorSurface
+        error={error}
+        attempt={errorUpdatedAt}
         className="p-5"
         contentClassName="py-12"
         errorClassName="border-line"
@@ -148,7 +137,7 @@ export function LicenseSettings() {
               {t("license.warningTitle")}
             </p>
             <p className="mt-1 text-warning-foreground/80">
-              {t("license.warningDescription", "سيتم انتهاء صلاحية الترخيص خلال {{days}} يوم.", { days: data.daysRemaining })}
+              {t("license.warningDescription", { days: data.daysRemaining })}
             </p>
           </div>
         </div>
@@ -166,8 +155,8 @@ export function LicenseSettings() {
             </p>
             <p className="mt-1 text-warning-foreground/80">
               {data.status === "grace"
-                ? t("license.graceDescription", "متبقي {{days}} يوم من فترة التجربة.", { days: Math.max(0, data.daysRemaining) })
-                : t("license.expiredGraceDescription", "متبقي {{days}} يوم من فترة السماح. الرجاء تجديد الترخيص.", { days: Math.max(0, GRACE_PERIOD_DAYS + data.daysRemaining) })
+                ? t("license.graceDescription", { days: Math.max(0, data.daysRemaining) })
+                : t("license.expiredGraceDescription", { days: Math.max(0, GRACE_PERIOD_DAYS + data.daysRemaining) })
               }
             </p>
           </div>
@@ -216,13 +205,13 @@ export function LicenseSettings() {
             </div>
             <p className="text-lg font-semibold">
               {data.validUntil
-                ? formatDate(data.validUntil)
+                ? <AppDate value={data.validUntil} />
                 : t("license.lifetime")}
             </p>
             {data.validUntil && (
               <p className="text-sm text-muted-foreground">
                 {data.daysRemaining > 0
-                  ? t("license.daysRemaining", "متبقي {{days}} يوم", { days: data.daysRemaining })
+                  ? t("license.daysRemaining", { days: data.daysRemaining })
                   : t("license.expired")}
               </p>
             )}
@@ -243,7 +232,7 @@ export function LicenseSettings() {
             </p>
             {data.maxUsers > 0 && (
               <p className="text-sm text-muted-foreground">
-                {t("license.maxUsers", "الحد الأقصى {{count}} مستخدم", { count: data.maxUsers })}
+                {t("license.maxUsers", { count: data.maxUsers })}
               </p>
             )}
           </div>
@@ -281,7 +270,7 @@ export function LicenseSettings() {
           {data.status === "tampered"
             ? t("license.tamperedUpgrade")
             : data.status === "not_yet_active"
-              ? t("license.notYetActiveUpgrade", "الترخيص غير مفعل بعد. تاريخ البدء: {{date}}.", { date: formatDate(data.validFrom) })
+              ? <Trans i18nKey="license.notYetActiveUpgrade" components={{ date: data.validFrom ? <AppDate value={data.validFrom} /> : <span>—</span> }} />
               : data.status === "expired" || data.status === "expired_grace" || data.status === "locked"
                 ? t("license.renewalPrompt")
                 : data.edition === "standard"

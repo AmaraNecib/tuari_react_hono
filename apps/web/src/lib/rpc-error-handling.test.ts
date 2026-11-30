@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
-import { extractRpcIssueMessage, buildErrorMessage } from "./rpc-error-handling"
+import { extractRpcIssueMessage, buildErrorMessage, translateRpcValidationIssues } from "./rpc-error-handling"
+import { i18n } from "@/i18n"
 
 /**
  * Replicates the ORPCError instance the web client reconstructs from the
@@ -18,10 +19,10 @@ class WireGateError extends Error {
 
 describe("rpc-error-handling", () => {
   describe("extractRpcIssueMessage", () => {
-    it("should extract message from Error instance", () => {
+    it("suppresses operational Error text", () => {
       const error = new Error("Something went wrong")
       const result = extractRpcIssueMessage(error)
-      expect(result).toBe("Something went wrong")
+      expect(result).toBeNull()
     })
 
     it("should return null for Error with empty message", () => {
@@ -142,17 +143,49 @@ describe("rpc-error-handling", () => {
     })
   })
 
-  describe("buildErrorMessage", () => {
-    it("should return RPC extracted message when available", () => {
-      const error = new Error("RPC error message")
-      const result = buildErrorMessage(error, "fallback")
-      expect(result).toBe("RPC error message")
+  describe("translateRpcValidationIssues", () => {
+    it("translates known identifiers in the active locale and keeps the field path", () => {
+      const result = translateRpcValidationIssues(new WireGateError("Input validation failed", [
+        { message: "workforce.validation.salaryReference.precision", path: ["salaryReference", "amount"] },
+      ]))
+      expect(i18n.language).toBe("ar")
+      expect(result).toEqual([{
+        path: ["salaryReference", "amount"],
+        field: "salaryReference.amount",
+        message: i18n.t("workforce.validation.salaryReference.precision"),
+      }])
+      expect(result[0]?.message).not.toBe("workforce.validation.salaryReference.precision")
     })
 
-    it("should return error.message when RPC message not available", () => {
+    it("translates expense precision issues and retains the amount field path", () => {
+      const result = translateRpcValidationIssues(new WireGateError("Input validation failed", [
+        { message: "expenses.validation.amountPrecision", path: ["amount"] },
+      ]));
+      expect(result).toEqual([{
+        path: ["amount"],
+        field: "amount",
+        message: i18n.t("expenses.validation.amountPrecision"),
+      }]);
+      expect(result[0]?.message).not.toBe("expenses.validation.amountPrecision");
+    });
+
+    it("keeps unknown server text literal instead of treating it as a translation key", () => {
+      expect(translateRpcValidationIssues({ data: { issues: [{ message: "private server detail", path: ["amount"] }] } }))
+        .toEqual([{ path: ["amount"], field: "amount", message: "private server detail" }])
+    })
+  })
+
+  describe("buildErrorMessage", () => {
+    it("uses the safe fallback for operational RPC errors", () => {
+      const error = new Error("RPC error message")
+      const result = buildErrorMessage(error, "fallback")
+      expect(result).toBe("fallback")
+    })
+
+    it("never falls back to raw exception messages", () => {
       const error = new Error("Direct error message")
       const result = buildErrorMessage(error, "fallback")
-      expect(result).toBe("Direct error message")
+      expect(result).toBe("fallback")
     })
 
     it("should return fallback when no error messages available", () => {

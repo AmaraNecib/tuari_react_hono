@@ -1,4 +1,7 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 
 import { AccountServiceError } from "../modules/account/account.service";
 import { InventoryError } from "../modules/inventory/inventory.errors";
@@ -32,6 +35,7 @@ const createDependencies = () => ({
   inventoryService: {
     addInvoiceAttachments: vi.fn(),
     getAttachmentDownload: vi.fn(),
+    createItemDefinition: vi.fn(),
   },
   sessionService: {
     getCurrentUser: vi.fn(),
@@ -48,6 +52,182 @@ const createDependencies = () => ({
   databaseKeyPersister: {
     persistKey: vi.fn().mockReturnValue({ success: true }),
   },
+});
+
+describe("expense upload request budget", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  it("limits the authorized principal before chunk buffering or multipart parsing, independently of files, GETs and other users", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const deps = { ...createDependencies(), expenseAttachments: { list: vi.fn(()=>[]), add: vi.fn(async()=>[]), download: vi.fn() } };
+    deps.sessionService.getCurrentUser.mockResolvedValue({id:"first",permissions:["expenses:read","expenses:update"]});
+    const app = createApp(deps as never, transportSecurity);
+    function upload() {
+      const form = new FormData();
+      form.append("files",new File([new Uint8Array(1)],"one.pdf",{type:"application/pdf"}));
+      form.append("files",new File([new Uint8Array(1)],"two.pdf",{type:"application/pdf"}));
+      return new Request("http://localhost/api/expenses/one/attachments",{method:"POST",headers:{origin:"http://localhost:3000","x-forwarded-for":crypto.randomUUID()},body:form});
+    }
+    for(let n=0;n<10;n++) expect((await app.request(upload())).status).toBe(200);
+    expect(deps.expenseAttachments.add).toHaveBeenCalledTimes(10);
+    expect((deps.expenseAttachments.add.mock.calls as unknown[][])[0]?.[1]).toHaveLength(2);
+    const blocked = upload();
+    expect(blocked.headers.has("content-length")).toBe(false);
+    const read = vi.spyOn(blocked.body!,"getReader");
+    const parse = vi.spyOn(Request.prototype,"formData");
+    expect((await app.request(blocked)).status).toBe(429);
+    expect(read).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+    expect((await app.request("http://localhost/api/expenses/one/attachments",{headers:{origin:"http://localhost:3000"}})).status).toBe(200);
+    deps.sessionService.getCurrentUser.mockResolvedValue({id:"second",permissions:["expenses:update"]});
+    expect((await app.request(upload())).status).toBe(200);
+    deps.sessionService.getCurrentUser.mockResolvedValue({id:"first",permissions:["expenses:update"]});
+    clock.mockReturnValue(1_060_000);
+    expect((await app.request(upload())).status).toBe(200);
+  });
+  it("does not buffer denied uploads or charge their principal budget, and retains the body cap", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const deps = { ...createDependencies(), expenseAttachments: { list: vi.fn(()=>[]), add: vi.fn(async()=>[]), download: vi.fn() } };
+    const app = createApp(deps as never, transportSecurity);
+    const request = () => new Request("http://localhost/api/expenses/one/attachments",{method:"POST",headers:{origin:"http://localhost:3000","content-type":"multipart/form-data; boundary=test"},body:"--test--"});
+    for(const user of [null,{id:"denied",permissions:[]}]) {
+      deps.sessionService.getCurrentUser.mockResolvedValue(user);
+      const denied=request();const read=vi.spyOn(denied.body!,"getReader");
+      expect((await app.request(denied)).status).toBe(user?403:401);
+      expect(read).not.toHaveBeenCalled();
+    }
+    deps.sessionService.getCurrentUser.mockResolvedValue({id:"denied",permissions:["expenses:update"]});
+    for(let n=0;n<10;n++) {
+      const form=new FormData();form.append("files",new File(["ok"],"ok.pdf",{type:"application/pdf"}));
+      expect((await app.request("http://localhost/api/expenses/one/attachments",{method:"POST",headers:{origin:"http://localhost:3000"},body:form})).status).toBe(200);
+    }
+    deps.sessionService.getCurrentUser.mockResolvedValue({id:"large",permissions:["expenses:update"]});
+    const large=request();large.headers.set("content-length",String(30*1024*1024+1));
+    const read=vi.spyOn(large.body!,"getReader");
+    expect((await app.request(large)).status).toBe(413);
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("expense file authorization", () => {
+  it("guards reads and mutations before resolving any file", async () => {
+    const deps = { ...createDependencies(), expenseAttachments: { list: vi.fn(()=>[]), add: vi.fn(async()=>[]), download: vi.fn() } };
+    const app = createApp(deps as never, transportSecurity);
+    for (const method of ["GET", "POST"]) {
+      const request = () => app.request("http://localhost/api/expenses/one/attachments", { method, headers: { origin: "http://localhost:3000" } });
+      deps.sessionService.getCurrentUser.mockResolvedValue(null);
+      expect((await request()).status).toBe(401);
+      deps.sessionService.getCurrentUser.mockResolvedValue({ id:"other", permissions:[] });
+      expect((await request()).status).toBe(403);
+    }
+    deps.sessionService.getCurrentUser.mockResolvedValue({ id:"other", permissions:[] });
+    expect((await app.request("http://localhost/api/expenses/one/attachments/file", { headers:{ origin:"http://localhost:3000" } })).status).toBe(403);
+    expect(deps.expenseAttachments.download).not.toHaveBeenCalled();
+    expect(deps.expenseAttachments.list).not.toHaveBeenCalled();
+    expect(deps.expenseAttachments.add).not.toHaveBeenCalled();
+    deps.sessionService.getCurrentUser.mockResolvedValue({ id:"reader", permissions:["expenses:read"] });
+    const allowed = await app.request("http://localhost/api/expenses/one/attachments", { headers:{origin:"http://localhost:3000"} });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({items:[]});
+    expect(allowed.headers.get("cache-control")).toBe("no-store, private");
+    expect((await app.request("http://localhost/api/expenses/one/attachments", {headers:{origin:"https://evil.test"}})).status).toBe(403);
+    const priorLicense = process.env.TUARI_LICENSE_STATUS;
+    try {
+      process.env.TUARI_LICENSE_STATUS = "expired";
+      deps.sessionService.getCurrentUser.mockResolvedValue({ id:"writer", permissions:["expenses:update"] });
+      expect((await app.request("http://localhost/api/expenses/one/attachments", {method:"POST",headers:{origin:"http://localhost:3000"}})).status).toBe(403);
+      expect(deps.expenseAttachments.add).not.toHaveBeenCalled();
+    } finally {
+      if (priorLicense === undefined) delete process.env.TUARI_LICENSE_STATUS;
+      else process.env.TUARI_LICENSE_STATUS = priorLicense;
+    }
+  });
+});
+
+describe("expense wildcard middleware with encoded line terminators", () => {
+  it("keeps upload, list, and download handlers behind the session guard", async () => {
+    const dependencies = {
+      ...createDependencies(),
+      expenseAttachments: {
+        list: vi.fn(() => []),
+        add: vi.fn(async () => []),
+        download: vi.fn(async () => ({
+          attachment: { mimeType: "application/pdf", byteSize: 2, originalName: "receipt.pdf" },
+          body: new Uint8Array([1, 2]),
+        })),
+      },
+    };
+    dependencies.sessionService.getCurrentUser.mockResolvedValue({
+      id: "reader-writer",
+      permissions: ["expenses:read", "expenses:update"],
+    });
+    const app = createApp(dependencies as never, transportSecurity);
+    const encodings = [
+      ["%0A", "\n"],
+      ["%0D", "\r"],
+      ["%E2%80%A8", "\u2028"],
+      ["%E2%80%A9", "\u2029"],
+    ] as const;
+    const origin = { origin: "http://localhost:3000" };
+
+    for (const [encoded, decoded] of encodings) {
+      const base = `http://localhost/api/expenses/${encoded}/attachments`;
+      const upload = () => {
+        const form = new FormData();
+        form.append("files", new File(["receipt"], "receipt.pdf", { type: "application/pdf" }));
+        return app.request(base, { method: "POST", headers: origin, body: form });
+      };
+      const authorized = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(authorized.map(response => response.status)).toEqual([200, 200, 200]);
+      expect(dependencies.expenseAttachments.list).toHaveBeenCalledExactlyOnceWith(decoded);
+      expect(dependencies.expenseAttachments.add).toHaveBeenCalledExactlyOnceWith(decoded, [
+        expect.objectContaining({
+          name: "receipt.pdf", type: "application/pdf", size: 7, bytes: expect.any(Function),
+        }),
+      ]);
+      expect(dependencies.expenseAttachments.download).toHaveBeenCalledExactlyOnceWith(decoded, "file-1");
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue(null);
+      dependencies.expenseAttachments.list.mockClear();
+      dependencies.expenseAttachments.add.mockClear();
+      dependencies.expenseAttachments.download.mockClear();
+      const anonymous = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(anonymous.map(response => response.status)).toEqual([401, 401, 401]);
+      expect(dependencies.expenseAttachments.list).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.add).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue({
+        id: "unprivileged",
+        permissions: [],
+      });
+      dependencies.expenseAttachments.list.mockClear();
+      dependencies.expenseAttachments.add.mockClear();
+      dependencies.expenseAttachments.download.mockClear();
+      const denied = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(denied.map(response => response.status)).toEqual([403, 403, 403]);
+      expect(dependencies.expenseAttachments.list).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.add).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue({
+        id: "reader-writer",
+        permissions: ["expenses:read", "expenses:update"],
+      });
+    }
+  });
 });
 
 describe("createApp RPC wiring", () => {
@@ -734,6 +914,218 @@ describe("createApp body-limit guard", () => {
 
     expect(response.status).toBe(200);
     expect(dependencies.accountService.updateCurrentProfile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createApp request-failure logging", () => {
+  beforeEach(() => {
+    // The license gate refuses audited mutations unless the status is
+    // explicitly writable; the license describe above deletes the env key.
+    process.env.TUARI_LICENSE_STATUS = "trial";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const adminDependencies = () => {
+    const dependencies = createDependencies();
+    dependencies.sessionService.getCurrentUser.mockResolvedValue({
+      id: "user-1",
+      name: "Taylor",
+      phone: "0612345678",
+      version: "0.0.0",
+    });
+    return dependencies;
+  };
+
+  const mutationRequest = () =>
+    new Request("http://localhost/rpc/inventoryItemDefinitionsCreate", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:3000",
+      },
+      body: JSON.stringify({
+        json: { name: "صنف", itemType: "CONSUMABLE", unit: "قطعة" },
+        meta: [],
+      }),
+    });
+
+  const capturedLogLines = (spies: ReturnType<typeof vi.spyOn>[]) =>
+    spies.flatMap((spy) => spy.mock.calls.map((call: unknown[]) => String(call[0])));
+
+  it("logs exactly one line with the error message for a rejected mutation, and nothing for a success", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const dependencies = adminDependencies();
+    dependencies.inventoryService.createItemDefinition.mockRejectedValue(
+      new InventoryError("VALIDATION", "اسم العنصر مستخدم بالفعل."),
+    );
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const rejected = await app.request(mutationRequest());
+
+    // The domain failure is a 200 `{ success: false }` envelope, not a throw.
+    expect(rejected.status).toBe(200);
+    await expect(rejected.json()).resolves.toMatchObject({
+      json: { success: false, error: { message: "اسم العنصر مستخدم بالفعل." } },
+    });
+
+    const failureLines = capturedLogLines([errorSpy, warnSpy, logSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain("اسم العنصر مستخدم بالفعل.");
+    expect(failureLines[0]).toContain("inventoryItemDefinitionsCreate");
+
+    errorSpy.mockClear();
+    warnSpy.mockClear();
+    logSpy.mockClear();
+
+    dependencies.inventoryService.createItemDefinition.mockResolvedValue({
+      success: true,
+      message: "تم إنشاء الصنف.",
+      item: {
+        id: "item-1",
+        name: "صنف",
+        itemType: "CONSUMABLE",
+        unit: "قطعة",
+        description: null,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+
+    const accepted = await app.request(mutationRequest());
+    expect(accepted.status).toBe(200);
+    await expect(accepted.json()).resolves.toMatchObject({ json: { success: true } });
+    expect(capturedLogLines([errorSpy, warnSpy, logSpy])).toHaveLength(0);
+  });
+
+  it("logs a string backup failure reason once through the RPC transport", async ({ onTestFinished }) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failureReason = "Failed to persist the backup folder: permission denied";
+    const privatePath = mkdtempSync(join(tmpdir(), "private-backup-request-input-sentinel-"));
+    onTestFinished(() => rmSync(privatePath, { recursive: true, force: true }));
+    const dependencies = {
+      ...adminDependencies(),
+      backupService: { setBackupsRoot: vi.fn() },
+      backupFolderPersister: {
+        persistBackupsRoot: vi.fn().mockReturnValue({ success: false, error: failureReason }),
+      },
+    };
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(
+      new Request("http://localhost/rpc/setBackupsRoot", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ json: { path: privatePath }, meta: [] }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      json: { success: false, error: failureReason },
+    });
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain(failureReason);
+    expect(failureLines[0]).toContain("setBackupsRoot");
+    expect(failureLines[0]).not.toContain("private-backup-request-input-sentinel-");
+  });
+
+  it("logs a thrown procedure error once with its real message and status", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dependencies = adminDependencies();
+    dependencies.inventoryService.createItemDefinition.mockRejectedValue(
+      new Error("boom: زراعة فشلت"),
+    );
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(mutationRequest());
+
+    expect(response.status).toBe(500);
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain("boom: زراعة فشلت");
+    expect(failureLines[0]).toContain("inventoryItemDefinitionsCreate");
+  });
+
+  it("logs a transport-level failure once from its response body", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dependencies = createDependencies();
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(
+      new Request("http://localhost/api/auth/profile", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+        },
+        body: JSON.stringify({ name: "Taylor" }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain("Blocked origin.");
+    expect(failureLines[0]).toContain("403");
+  });
+
+  it("logs a malformed request body as a 400 client failure, once", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dependencies = adminDependencies();
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(
+      new Request("http://localhost/rpc/inventoryItemDefinitionsCreate", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: "{not json",
+      }),
+    );
+
+    // ORPC maps a body it cannot decode to BAD_REQUEST: the client's fault.
+    expect(response.status).toBe(400);
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain("\"status\":400");
+    expect(failureLines[0]).toContain("Malformed request");
+    // A malformed request is the client's fault, not an encode failure.
+    expect(failureLines[0]).not.toContain("encodeFailed");
+    expect(dependencies.inventoryService.createItemDefinition).not.toHaveBeenCalled();
+  });
+
+  it("logs a server-side output failure as a 500, distinguishable from a malformed request", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dependencies = adminDependencies();
+    // The handler resolves, but the output cannot satisfy the contract's
+    // output schema: a server-side failure, not the client's fault.
+    dependencies.inventoryService.createItemDefinition.mockResolvedValue({
+      success: true,
+      message: "تم",
+      item: null,
+    });
+    const app = createApp(dependencies as never, transportSecurity);
+
+    const response = await app.request(mutationRequest());
+
+    expect(response.status).toBe(500);
+    const failureLines = capturedLogLines([errorSpy]);
+    expect(failureLines).toHaveLength(1);
+    expect(failureLines[0]).toContain("\"status\":500");
+    expect(failureLines[0]).not.toContain("\"status\":400");
   });
 });
 

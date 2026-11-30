@@ -1,9 +1,9 @@
 # Windows installer release runbook
 
 How to build, publish, and verify the Tuari Windows installer. Two channels
-exist: `beta` (manual dispatch) and `stable` (tag push). Read the prerequisite
-first: publishing is currently blocked on a branch promotion that an operator
-must perform.
+exist: `beta` (manual dispatch) and `stable` (tag push). The owner must
+explicitly authorize publication and any promotion. This runbook does not grant
+a release captain or lane permission to publish or merge.
 
 ## Prerequisite: the workflow files must exist on `main`
 
@@ -21,19 +21,14 @@ The same rule explains `gh run list --workflow release-metadata.yml` returning
 `404 ... not found on the default branch`. `release.yml` is blocked from the
 other side too: its guard refuses a tag that is not an ancestor of `main`.
 
-`main` is a strict ancestor of `develop` (0 commits on `main` that are not on
-`develop`, 124 the other way), so promotion is a fast-forward. An operator or
-the release captain performs it. A crew lane must never push to `main`.
-
-```bash
-# Fast-forward main to develop. No merge commit is created.
-git fetch origin
-git push origin origin/develop:refs/heads/main
-```
-
-A pull request from `develop` into `main` is equivalent if branch protection is
-added later. After promotion, `beta.yml` is dispatchable and `release.yml`
-accepts tags that are ancestors of `main`.
+Promotion from `develop` to `main` must use an owner-authorized pull request
+that respects the effective `main` branch protection. Do not push directly to
+`main`. Before merge, verify current-head `CI acceptance`, required reviews and
+effective protection; a green local check or historical CI result is not a
+substitute. Only an owner-authorized publisher may create or merge the PR, and
+this runbook grants no such authority. After an authorized promotion,
+`beta.yml` is dispatchable and `release.yml` accepts tags that are ancestors of
+`main`.
 
 ## The YAML defect that made the release workflows unrunnable
 
@@ -96,6 +91,10 @@ Both `beta.yml` and `release.yml` run this sequence:
    installer, the portable zip, the `.update` package, and `updates.json`.
 7. Run `scripts/verify-release-assets.mjs`, which checks that the portable zip
    contains `Tuari.exe` and that the `.update` signature verifies.
+8. Run `scripts/smoke/installer-smoke.mjs` against the staged portable zip and
+   installer. This extracts the zip, launches `Tuari.exe`, waits for the API
+   sidecar and `/health`, and confirms the app wrote its SQLite database. A
+   non-zero exit fails the job, so the release is never created.
 
 `beta.yml` additionally patches `apps/desktop/src-tauri/tauri.conf.json` with the
 version from the dispatch input before building, then deletes and recreates the
@@ -104,6 +103,40 @@ dispatched commit).
 
 `release.yml` takes the version from the tag, requires the tag to be an ancestor
 of `main`, and creates a normal release with generated release notes.
+
+## The installer smoke gate
+
+Step 8 is the only gate that runs the built artifact instead of its source.
+`verify-release-assets.mjs` proves the zip contains `Tuari.exe`; the installer
+smoke proves `Tuari.exe` starts. It launches the app exactly as a customer
+would:
+
+- extracts the staged `tuari-<version>-<channel>-portable.zip` to a temp
+  directory,
+- checks `Tuari.exe`, the bundled `bin/node.exe`, the `api-runtime` sidecar
+  entry, the SQLite native binding, and every `tauri.conf.json`
+  `bundle.resources` entry are present,
+- starts `Tuari.exe`, waits for the `node.exe ... api-runtime/dist/index.cjs`
+  child, and requires `GET /health` to return `{"status":"ok"}`,
+- confirms the app wrote a fresh, schema-complete SQLite database and its clock
+  tracker, then shuts both processes down and removes the temp directory.
+
+It runs after packaging and before the upload, on `beta.yml`, `release.yml`, and
+`nightly.yml`, all on `windows-latest`. It does not run in `ci.yml`: a full
+desktop build is required, so the check belongs at the publish gate.
+
+When it fails, nothing is published. The step prints one line per check, and the
+failing check names the cause (a missing bundle entry, an app that exited before
+spawning the sidecar, a sidecar that never bound the port, a missing or stale
+database, or an unexpected license handoff). The full check list and the two
+startup defects it was built to catch are in `docs/release-verification.md`.
+
+The gate needs an interactive Windows session: it launches a GUI process, and it
+reads the child sidecar's environment block, which needs a same-user,
+non-elevated process read. GitHub-hosted `windows-latest` runners meet both. A
+non-zero exit on a machine that cannot (no desktop session, or an elevated user)
+is an infrastructure problem, not a broken installer; the failing check names
+which read failed.
 
 ## Publishing the beta channel
 
@@ -132,8 +165,10 @@ of `main`, and creates a normal release with generated release notes.
    gh release download beta --repo AmaraNecib/tuari_react_hono --pattern '*-setup.exe'
    ```
 
-The `beta` channel is the fastest way to get a customer an installer, because it
-needs no tag and no stable promotion.
+The `beta` channel is an internal prerelease channel, not an approved customer
+installer. Neither channel availability nor a successful publish authorizes
+customer distribution. Apply the [manual-update gates](manual-update-runbook.md)
+before any installation; release selection remains the owner's decision.
 
 ## Publishing the stable channel
 
@@ -163,9 +198,10 @@ being downloaded, but a customer may notice them.
 
 - **No code-signing certificate.** `tauri.conf.json` sets
   `bundle.targets: "nsis"` and has no Windows signing configuration, so the
-  installer is unsigned. Windows SmartScreen shows "Windows protected your PC";
-  the customer clicks **More info** then **Run anyway**. An EV or OV
-  code-signing certificate is required to remove that warning.
+  installer is unsigned. Windows may show a SmartScreen or other security
+  warning. Stop the installation and escalate to the release owner. Never
+  bypass an operating-system warning. The owner must approve the release and
+  signing posture before customer installation.
 - **No production update signing key.** Repository secrets
   `UPDATE_SIGNING_KEY`, `UPDATE_PUBLIC_KEY`, and `UPDATE_KEY_ID` are unset
   (`gh secret list` returns nothing). Both workflows fall back to generating an
@@ -186,7 +222,18 @@ being downloaded, but a customer may notice them.
 
 ## Verifying a published installer
 
-Download every asset the release published:
+This section describes internal artifact checks, not installation approval.
+Before downloading a candidate for internal inspection, obtain the owner's
+exact-artifact selection and approved source under the
+[manual-update runbook](manual-update-runbook.md#approved-source-gate).
+Execution additionally requires the
+[disposable rehearsal prerequisites](manual-update-runbook.md#disposable-rehearsal-prerequisites).
+Customer installation requires every customer-installation gate, including
+accepted rehearsal results. None of these approvals is supplied by this
+document. The commands below use beta as an internal example, not as a customer
+recommendation.
+
+For an approved internal inspection, download the selected release's assets:
 
 ```bash
 gh release download beta --repo AmaraNecib/tuari_react_hono --dir ./verify
@@ -200,9 +247,15 @@ The installer asset is named `tuari-<version>-<channel>-setup.exe`. For the
 certutil -hashfile ./verify/tuari-0.1.0-beta.1-beta-setup.exe SHA256
 ```
 
-Run the installer. It uses `installMode: currentUser`, so it installs under the
-user profile without an admin prompt. Launch Tuari, complete first-run setup,
-and confirm the version in the app matches the release.
+Do not run the installer against customer data on the strength of these checks.
+An authorized operator may test the selected installer only after the
+[disposable rehearsal prerequisites](manual-update-runbook.md#disposable-rehearsal-prerequisites)
+pass. The rehearsal produces evidence required for later customer installation;
+its result is not a prerequisite for starting that rehearsal. The configured
+installation mode is `currentUser`; that configuration alone is not
+shipped-runtime proof.
+Record the installed version and startup result. Stop on any security warning
+or unexpected data location; do not overwrite an existing customer project.
 
 To verify the portable zip and update package the way CI does, run the script
 from the repository root (it resolves `scripts/` against the current directory)
@@ -232,7 +285,15 @@ the signature check fails.
 | A run shows `"jobs": []` and fails instantly | The workflow file is not valid YAML, or it is not on the default branch | Reproduce the parse locally with PyYAML; check the workflow `name` in the Actions API |
 | `release.yml` aborts at "Verify tag is on main branch" | The tag is not an ancestor of `main` | Promote the commit to `main`, then re-tag |
 | `gh run view --log` says "log not found" | GitHub has no logs for startup failures | Read the workflow file and reproduce the build locally |
-| SmartScreen blocks the installer | The binary is unsigned | Click **More info** then **Run anyway**; get a signing certificate to remove it |
+| Windows displays SmartScreen or another security warning | The installer is unsigned or its reputation is unknown | Stop. Do not bypass the warning. Escalate to the release owner. |
+
+## Manual update readiness
+
+The in-app update flow is not an installation path for customers. Its apply
+strategy currently reports failure without replacing application files. Use
+only an owner-approved manual installer source and verify the artifact as
+described in [the manual-update runbook](manual-update-runbook.md). This
+readiness note does not select a release or authorize distribution.
 
 ## Related documents
 

@@ -2,6 +2,7 @@
  * Enhanced outbound transfer creation page with multi-source items and debt calculation.
  * Supports items from multiple locations (warehouses/projects) in a single transfer.
  */
+import { CurrencyRun } from "@/features/shared/money-value"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input"
 import { FileInput, NativeSelect } from "@/components/ui/form-controls"
 import { CreateableSelect } from "@/components/ui/createable-select"
 import { PageActionGroup, PageHeader, PageSurfaceContent, Surface, SurfaceHeader } from "@/features/shared/page-primitives"
-import { showErrorToast } from "@/lib/toast"
+import { showValidationToast } from "@/lib/toast"
 import {
   MultiSourceItemPicker,
   type SelectedItem,
@@ -25,6 +26,15 @@ import {
 
 type PaymentType = "CASH" | "DEBT"
 type FirstPaymentInputType = "AMOUNT" | "PERCENT"
+
+export function mapSelectedItemToOutboundTransferInput(item: SelectedItem) {
+  return {
+    itemId: item.itemId,
+    optionId: item.optionId,
+    quantity: item.quantity,
+    ...(item.unitPrice > 0 ? { unitPriceDzd: item.unitPrice } : {}),
+  }
+}
 
 /** calculateDebt - helper function. */
 function calculateDebt(
@@ -93,12 +103,12 @@ export function OutboundTransferCreatePageV2({ onBack }: { onBack: () => void })
   const handleSubmit = async () => {
     // Validate
     if (!counterpartyId) {
-      showErrorToast(t("validation.counterpartyRequired", "يرجى اختيار الطرف الخارجي"))
+      showValidationToast(t("validation.counterpartyRequired"))
       return
     }
 
     if (items.length === 0) {
-      showErrorToast(t("validation.itemsRequired", "يرجى إضافة عنصر واحد على الأقل"))
+      showValidationToast(t("validation.itemsRequired"))
       return
     }
 
@@ -126,12 +136,9 @@ export function OutboundTransferCreatePageV2({ onBack }: { onBack: () => void })
           fromId: group.sourceId,
           counterpartyId,
           transferType,
-          items: group.items.map((item) => ({
-            itemId: item.itemId,
-            quantity: item.quantity,
-            ...(item.unitPrice > 0 ? { unitPriceDzd: item.unitPrice } : {}),
-          })),
-          debtAmountDzd: remainingDebt > 0 ? remainingDebt : undefined,
+          items: group.items.map(mapSelectedItemToOutboundTransferInput),
+          debtAmountDzd: remainingDebt > 0 ? totalAmount : undefined,
+          firstPaymentAmountDzd: remainingDebt > 0 && firstPaymentAmount > 0 ? firstPaymentAmount : undefined,
           notes: notes.trim() || undefined,
         })
       }
@@ -313,17 +320,17 @@ export function OutboundTransferCreatePageV2({ onBack }: { onBack: () => void })
             <div className="rounded-lg border border-line/50 bg-surface-2/30 p-4 space-y-2">
               <div className="flex items-center justify-between text-sm">
                 <span className="text-ink-4">{t("inventory.transfer.totalAmount")}</span>
-                <span className="font-medium tabular-nums">{totalAmount.toLocaleString("ar-DZ")} {t("common.currency")}</span>
+                <span className="font-medium tabular-nums"><CurrencyRun amount={totalAmount.toLocaleString("ar-DZ")} currencyLabel={t("common.currency")} /></span>
               </div>
               {paymentType === "DEBT" && (
                 <>
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-ink-4">{t("inventory.transfer.firstPaymentAmount")}</span>
-                    <span className="font-medium tabular-nums text-good">{firstPaymentAmount.toLocaleString("ar-DZ")} {t("common.currency")}</span>
+                    <span className="font-medium tabular-nums text-good"><CurrencyRun amount={firstPaymentAmount.toLocaleString("ar-DZ")} currencyLabel={t("common.currency")} /></span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-ink-4">{t("inventory.transfer.remainingDebt")}</span>
-                    <span className="font-medium tabular-nums text-warn">{remainingDebt.toLocaleString("ar-DZ")} {t("common.currency")}</span>
+                    <span className="font-medium tabular-nums text-warn"><CurrencyRun amount={remainingDebt.toLocaleString("ar-DZ")} currencyLabel={t("common.currency")} /></span>
                   </div>
                 </>
               )}
@@ -345,7 +352,7 @@ export function OutboundTransferCreatePageV2({ onBack }: { onBack: () => void })
               <textarea
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder={t("common.noNotes", "لا توجد ملاحظات")}
+                placeholder={t("common.noNotes")}
                 className="min-h-20 rounded-xl border border-border bg-background px-3 py-2 text-sm"
               />
             </label>

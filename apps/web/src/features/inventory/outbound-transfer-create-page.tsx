@@ -1,15 +1,18 @@
+import { i18n as featureI18n } from "@/i18n"
 /**
  * Outbound transfer creation page for creating new inventory transfers.
  */
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { outboundPickUsage } from "@tuari/contracts"
+
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { PageActionGroup, PageHeader, PageSurfaceContent, Surface, SurfaceHeader } from "@/features/shared/page-primitives"
-import { showErrorToast } from "@/lib/toast"
+import { showValidationToast } from "@/lib/toast"
 import { ItemListEditor, type ItemEditorRow } from "./item-list-editor"
-import { useCreateOutboundTransferMutation, useInventoryExternalCounterpartiesQuery, useInventoryWarehousesQuery, useInventoryProjectsQuery, useInventoryItemDefinitionsQuery } from "./inventory-hooks"
+import { useCreateOutboundTransferMutation, useInventoryExternalCounterpartiesQuery, useInventoryWarehousesQuery, useInventoryProjectsQuery } from "./inventory-hooks"
 
 /**
  * @description Component
@@ -19,7 +22,6 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
   const counterpartiesQuery = useInventoryExternalCounterpartiesQuery()
   const warehousesQuery = useInventoryWarehousesQuery()
   const projectsQuery = useInventoryProjectsQuery()
-  const itemsQuery = useInventoryItemDefinitionsQuery()
   const createTransferMutation = useCreateOutboundTransferMutation()
 
   const [fromType, setFromType] = useState<"WAREHOUSE" | "PROJECT">("WAREHOUSE")
@@ -33,77 +35,82 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
   const counterparties = counterpartiesQuery.data?.items ?? []
   const warehouses = warehousesQuery.data?.items ?? []
   const projects = projectsQuery.data?.items ?? []
-  const itemDefinitions = itemsQuery.data?.items ?? []
 
   const locations = fromType === "WAREHOUSE" ? warehouses : projects
 
+  // The offer rule needs a source: an item is offerable only when it holds
+  // stock where it is leaving from. No source chosen means no options yet.
+  const sourceUsage = fromId
+    ? outboundPickUsage(
+        fromType === "WAREHOUSE"
+          ? { locationType: "WAREHOUSE", warehouseId: fromId }
+          : { locationType: "PROJECT", projectId: fromId },
+      )
+    : null
+
   const addItem = () => {
-    setItems([...items, { itemId: "", quantity: "", unitPrice: "" } as const])
+    setItems((prev) => [...prev, { id: crypto.randomUUID(), itemOption: null, quantity: "", unitPrice: "" }])
   }
 
   const removeItem = (index: number) => {
-    setItems(items.filter((_, i) => i !== index))
+    setItems((prev) => prev.filter((_, i) => i !== index))
   }
 
-  const updateItem = (index: number, field: string, value: string) => {
-    if (!items[index]) return
-    const newItems = [...items]
-    const currentItem = newItems[index]!
-    if (field === "itemId") {
-      newItems[index] = { itemId: value, quantity: currentItem.quantity, unitPrice: currentItem.unitPrice }
-    } else if (field === "quantity") {
-      newItems[index] = { itemId: currentItem.itemId, quantity: value, unitPrice: currentItem.unitPrice }
-    } else if (field === "unitPrice") {
-      newItems[index] = { itemId: currentItem.itemId, quantity: currentItem.quantity, unitPrice: value }
-    }
-    setItems(newItems)
+  const updateItem = (index: number, patch: Partial<ItemEditorRow>) => {
+    setItems((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)))
+  }
+
+  /**
+   * Availability is a fact about the source, so a pick made for one source is
+   * not evidence for another. Clearing the picked items on a source change
+   * keeps a stale choice from being submitted; the typed quantities and prices
+   * survive, so nothing the operator entered is lost.
+   */
+  const clearItemOptions = () => {
+    setItems((prev) => prev.map((item) => (item.itemOption ? { ...item, itemOption: null } : item)))
   }
 
   const handleSubmit = async () => {
     // Validate required fields
     if (!fromId) {
-      showErrorToast("يرجى اختيار الموقع الأصلي")
+      showValidationToast(featureI18n.t("featureCopy.outboundTransferCreatePage.sourceRequired"))
       return
     }
     if (!counterpartyId) {
-      showErrorToast("يرجى اختيار الطرف الخارجي")
+      showValidationToast(featureI18n.t("featureCopy.outboundTransferCreatePage.counterpartyRequired"))
       return
     }
 
     // Validate items
     const validationErrors: string[] = []
     const validatedItems = items.map((item, idx) => {
-      if (!item.itemId) {
-        validationErrors.push(`العنصر ${idx + 1}: يجب تحديد العنصر`)
-        return null
-      }
-      if (!itemDefinitions.some((def) => def.id === item.itemId)) {
-        validationErrors.push(`العنصر ${idx + 1}: العنصر المحدد غير موجود`)
+      if (!item.itemOption) {
+        validationErrors.push(featureI18n.t("featureCopy.outboundTransferCreatePage.itemRequired", { value1: idx + 1 }))
         return null
       }
       const quantity = Number(item.quantity)
       if (!item.quantity || quantity <= 0) {
-        validationErrors.push(`العنصر ${idx + 1}: يجب إدخال كمية أكبر من 0`)
+        validationErrors.push(featureI18n.t("featureCopy.outboundTransferCreatePage.quantityPositive", { value1: idx + 1 }))
         return null
       }
       if (!Number.isFinite(quantity)) {
-        validationErrors.push(`العنصر ${idx + 1}: الكمية غير صحيحة`)
+        validationErrors.push(featureI18n.t("featureCopy.outboundTransferCreatePage.invalidQuantity", { value1: idx + 1 }))
         return null
       }
       return {
-        itemId: item.itemId,
+        itemId: item.itemOption.id,
         quantity,
         ...(item.unitPrice ? { unitPriceDzd: Number(item.unitPrice) } : {}),
       }
     }).filter((item) => item !== null)
 
     if (validationErrors.length > 0) {
-      showErrorToast(validationErrors.join("\n"))
+      showValidationToast(validationErrors.join("\n"))
       return
     }
 
     if (validatedItems.length === 0) {
-      showErrorToast("يرجى إضافة عنصر واحد على الأقل")
+      showValidationToast(featureI18n.t("featureCopy.outboundTransferCreatePage.itemsRequired"))
       return
     }
 
@@ -111,7 +118,7 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
     if (debtAmount) {
       const debtValue = Number(debtAmount)
       if (!Number.isFinite(debtValue) || debtValue < 0) {
-        showErrorToast("مبلغ الدين غير صحيح")
+        showValidationToast(featureI18n.t("featureCopy.outboundTransferCreatePage.invalidDebt"))
         return
       }
     }
@@ -133,29 +140,30 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
     <div className="space-y-6">
       <Surface variant="panel">
         <PageSurfaceContent>
-          <PageHeader title="إنشاء تحويل خارجي" description="تحويل العناصر إلى طرف خارجي" action={<PageActionGroup><Button variant="outline" onClick={onBack}>إلغاء</Button></PageActionGroup>} />
+          <PageHeader title={featureI18n.t("featureCopy.outboundTransferCreatePage.title")} description={featureI18n.t("featureCopy.outboundTransferCreatePage.description")} action={<PageActionGroup><Button variant="outline" onClick={onBack}>{featureI18n.t("featureCopy.outboundTransferCreatePage.cancel")}</Button></PageActionGroup>} />
         </PageSurfaceContent>
       </Surface>
 
       <Surface variant="panel">
         <PageSurfaceContent>
-          <SurfaceHeader title="بيانات التحويل" description="اختر الموقع الأصلي والطرف الخارجي" />
+          <SurfaceHeader title={featureI18n.t("featureCopy.outboundTransferCreatePage.transferData")} description={featureI18n.t("featureCopy.outboundTransferCreatePage.transferDataDescription")} />
           <div className="grid gap-4">
             <div className="grid gap-2">
-              <label className="text-sm font-medium">نوع الموقع الأصلي</label>
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.sourceType")}</label>
               <select value={fromType} onChange={(e) => {
                 setFromType(e.target.value as "WAREHOUSE" | "PROJECT")
                 setFromId("")
+                clearItemOptions()
               }} className="h-10 rounded-xl border border-border bg-background px-3">
-                <option value="WAREHOUSE">مستودع</option>
-                <option value="PROJECT">مشروع</option>
+                <option value="WAREHOUSE">{featureI18n.t("featureCopy.outboundTransferCreatePage.warehouse")}</option>
+                <option value="PROJECT">{featureI18n.t("featureCopy.outboundTransferCreatePage.project")}</option>
               </select>
             </div>
 
             <div className="grid gap-2">
-              <label className="text-sm font-medium">اختر {fromType === "WAREHOUSE" ? "المستودع" : "المشروع"}</label>
-              <select value={fromId} onChange={(e) => setFromId(e.target.value)} className="h-10 rounded-xl border border-border bg-background px-3">
-                <option value="">اختر...</option>
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.choose")}{fromType === "WAREHOUSE" ? featureI18n.t("featureCopy.outboundTransferCreatePage.warehouseDefinite") : featureI18n.t("featureCopy.outboundTransferCreatePage.projectDefinite")}</label>
+              <select value={fromId} onChange={(e) => { setFromId(e.target.value); clearItemOptions() }} className="h-10 rounded-xl border border-border bg-background px-3">
+                <option value="">{featureI18n.t("featureCopy.outboundTransferCreatePage.choosePlaceholder")}</option>
                 {locations.map((loc) => (
                   <option key={loc.id} value={loc.id}>
                     {loc.name}
@@ -165,9 +173,9 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
             </div>
 
             <div className="grid gap-2">
-              <label className="text-sm font-medium">الطرف الخارجي</label>
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.counterparty")}</label>
               <select value={counterpartyId} onChange={(e) => setCounterpartyId(e.target.value)} className="h-10 rounded-xl border border-border bg-background px-3">
-                <option value="">اختر الطرف الخارجي</option>
+                <option value="">{featureI18n.t("featureCopy.outboundTransferCreatePage.chooseCounterparty")}</option>
                 {counterparties.map((cp) => (
                   <option key={cp.id} value={cp.id}>
                     {cp.fullName}
@@ -177,11 +185,11 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
             </div>
 
             <div className="grid gap-2">
-              <label className="text-sm font-medium">نوع التحويل</label>
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.transferType")}</label>
               <select value={transferType} onChange={(e) => setTransferType(e.target.value as "SALE" | "GIFT" | "RETURN")} className="h-10 rounded-xl border border-border bg-background px-3">
-                <option value="SALE">بيع</option>
-                <option value="GIFT">هدية</option>
-                <option value="RETURN">إرجاع</option>
+                <option value="SALE">{featureI18n.t("featureCopy.outboundTransferCreatePage.sale")}</option>
+                <option value="GIFT">{featureI18n.t("featureCopy.outboundTransferCreatePage.gift")}</option>
+                <option value="RETURN">{featureI18n.t("featureCopy.outboundTransferCreatePage.returned")}</option>
               </select>
             </div>
           </div>
@@ -190,23 +198,27 @@ export function OutboundTransferCreatePage({ onBack }: { onBack: () => void }) {
 
       <Surface variant="panel">
         <PageSurfaceContent>
-          <SurfaceHeader title="العناصر المحولة" />
-          <ItemListEditor items={items} itemDefinitions={itemDefinitions} onAdd={addItem} onRemove={removeItem} onUpdate={updateItem} />
+          <SurfaceHeader title={featureI18n.t("featureCopy.outboundTransferCreatePage.items")} />
+          {sourceUsage ? (
+            <ItemListEditor items={items} usage={sourceUsage} onAdd={addItem} onRemove={removeItem} onUpdate={updateItem} />
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("inventory.transfer.chooseSourceFirst")}</p>
+          )}
         </PageSurfaceContent>
       </Surface>
 
       <Surface variant="panel">
         <PageSurfaceContent>
-          <SurfaceHeader title="معلومات إضافية" />
+          <SurfaceHeader title={featureI18n.t("featureCopy.outboundTransferCreatePage.extraInformation")} />
           <div className="grid gap-4">
             <div className="grid gap-2">
-              <label className="text-sm font-medium">ملاحظات</label>
-              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="أي ملاحظات عن التحويل" className="min-h-20 rounded-xl border border-border bg-background px-3 py-2 text-sm" />
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.notes")}</label>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={featureI18n.t("featureCopy.outboundTransferCreatePage.notesPlaceholder")} className="min-h-20 rounded-xl border border-border bg-background px-3 py-2 text-sm" />
             </div>
 
             <div className="grid gap-2">
-              <label className="text-sm font-medium">مبلغ الدين (اختياري)</label>
-              <Input type="number" min="0" step="0.01" placeholder="إذا كان هناك دين مستحق" value={debtAmount} onChange={(e) => setDebtAmount(e.target.value)} />
+              <label className="text-sm font-medium">{featureI18n.t("featureCopy.outboundTransferCreatePage.debtAmount")}</label>
+              <Input type="number" min="0" step="0.01" placeholder={featureI18n.t("featureCopy.outboundTransferCreatePage.debtPlaceholder")} value={debtAmount} onChange={(e) => setDebtAmount(e.target.value)} />
             </div>
           </div>
         </PageSurfaceContent>

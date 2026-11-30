@@ -9,9 +9,14 @@ export function useHomeViewNavigation() {
   return {
     goToRoute,
     goToEmployees: () => goToRoute(workspaceRoutes.employees()),
+    goToSalaries: () => goToRoute(workspaceRoutes.salaries()),
+    goToSalaryEarnings: () => goToRoute(workspaceRoutes.salaryEarnings()),
+    goToSalaryWorkers: () => goToRoute(workspaceRoutes.salaryWorkers()),
     goToEmployeeCreate: () => goToRoute(workspaceRoutes.employeeCreate()),
     goToEmployeeDetails: (employeeId: string) => goToRoute(workspaceRoutes.employeeDetails(employeeId)),
     goToEmployeeEdit: (employeeId: string) => goToRoute(workspaceRoutes.employeeEdit(employeeId)),
+    goToEmployeeEarningCreate: (employeeId: string, returnTo: "employee-finance" | "salaries") =>
+      goToRoute(workspaceRoutes.employeeEarningCreate(employeeId, returnTo)),
     goToEmployeeFinance: (employeeId: string) => goToRoute(workspaceRoutes.employeeTab(employeeId, "finance")),
     goToEmployeeDebts: (employeeId: string) => goToRoute(workspaceRoutes.employeeTab(employeeId, "debts")),
     setEmployeeTab: (employeeId: string, tab: string) => goToRoute(workspaceRoutes.employeeTab(employeeId, tab)),
@@ -35,6 +40,8 @@ export function useHomeViewNavigation() {
     goToInvoices: () => goToRoute(workspaceRoutes.invoices()),
     goToInvoiceCreate: () => goToRoute(workspaceRoutes.invoiceCreate()),
     goToInvoiceDetails: (invoiceId: string) => goToRoute(workspaceRoutes.invoiceDetails(invoiceId)),
+    goToExperimentalInvoices: () => goToRoute(workspaceRoutes.ordinaryInvoices()),
+    goToExperimentalInvoiceDetails: (invoiceId: string) => goToRoute(workspaceRoutes.ordinaryInvoiceDetails(invoiceId)),
     goToOutboundTransfers: () => goToRoute(workspaceRoutes.outboundTransfers()),
     goToOutboundTransferCreate: () => goToRoute(workspaceRoutes.outboundTransferCreate()),
     goToOutboundTransferCreateV2: () => goToRoute(workspaceRoutes.outboundTransferCreateV2()),

@@ -8,9 +8,11 @@ import type {
   EmployeeManagerAssignment,
   EmployeeProjectAssignment,
   EmployeeSalaryPayment,
+  EmployeeSalaryPaymentProjectSplit,
   EmployeeStateHistory,
   EmployeeWarehouseAssignment,
   ExternalCounterparty,
+  Money,
   Project,
   ProjectManagerOwnershipHistory,
   Role,
@@ -125,8 +127,7 @@ export type EmployeeCreateData = {
   phone: string;
   roleId: string;
   status: EmployeeStatus;
-  salaryAmountDzd?: number | null;
-  salaryPeriod?: "DAILY" | "WEEKLY" | "MONTHLY" | null;
+  salaryReference?: Employee["salaryReference"];
   notes?: string | null;
   occupation?: string | null;
 };
@@ -149,8 +150,7 @@ export type EmployeeUpdateData = {
   phone?: string;
   roleId?: string;
   status?: EmployeeStatus;
-  salaryAmountDzd?: number | null;
-  salaryPeriod?: "DAILY" | "WEEKLY" | "MONTHLY" | null;
+  salaryReference?: Employee["salaryReference"];
   notes?: string | null;
   occupation?: string | null;
 };
@@ -257,8 +257,10 @@ export type WarehouseAssignmentEndData = {
 export type EmployeeSalaryPaymentCreateData = {
   employeeId: string;
   periodType: "DAILY" | "WEEKLY" | "MONTHLY";
+  days: number;
   expectedAmountDzd: number;
   actualAmountDzd: number;
+  projectSplits: EmployeeSalaryPaymentProjectSplit[];
   paymentDate: string;
   note?: string | null;
 };
@@ -271,6 +273,17 @@ export type ExternalCounterpartyCreateData = {
 
 export type ExternalCounterpartyListFilters = {
   fullName?: string;
+};
+
+/** Internal purchase creation seam. Amounts have already passed invoice validation. */
+export type InventoryPayableCreateInput = {
+  externalCounterpartyId: string;
+  grossAmount: Money;
+  paidAmount: Money;
+  entryDate: string;
+  openingEntryNote: string;
+  paymentEntryNote: string;
+  note?: string | null;
 };
 
 export type DebtAccountCreateData = {

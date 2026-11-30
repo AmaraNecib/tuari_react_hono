@@ -1,3 +1,4 @@
+import { CurrencyProse } from "@/features/shared/currency-prose"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -6,7 +7,7 @@ import { i18n } from "@/i18n"
 
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/form-controls"
-import { formatDateTimeInAlgeria } from "@/lib/algeria-time"
+import { AppDate } from "@/components/app-date"
 import { cn } from "@/lib/utils"
 
 import {
@@ -18,46 +19,13 @@ import {
   AppShellTableHeaderCell,
   AppShellTableRow,
   usePaginatedRows,
+  TableQueryState,
+  type TableQuery,
 } from "@/features/shared/table-primitives"
 import { RecordPageFrame } from "@/features/shared/record-page-frame"
 import { TablePaginationControls } from "@/features/shared/table-pagination-controls"
 
-function getActionTypeLabel(t: (key: string) => string, actionType: SystemLogEntry["actionType"]) {
-  const map: Record<SystemLogEntry["actionType"], string> = {
-    ACCOUNT_UPDATED: t("systemLog.accountUpdated"),
-    DEBT_ACCOUNT_CREATED: t("systemLog.debtAccountCreated"),
-    DEBT_ENTRY_RECORDED: t("systemLog.debtEntryRecorded"),
-    DEBT_SETTLED: t("systemLog.debtSettled"),
-    EMPLOYEE_CREATED: t("systemLog.employeeCreated"),
-    EMPLOYEE_UPDATED: t("systemLog.employeeUpdated"),
-    INVENTORY_ITEM_CREATED: t("systemLog.inventoryItemCreated"),
-    PROJECT_MANAGER_CHANGED: t("systemLog.projectManagerChanged"),
-    SALARY_PAYMENT_RECORDED: t("systemLog.salaryPaymentRecorded"),
-    WAREHOUSE_MANAGER_CHANGED: t("systemLog.warehouseManagerChanged"),
-    WORKPLACE_ASSIGNED: t("systemLog.workplaceAssigned"),
-  }
-
-  return map[actionType]
-}
-
-function getEntityTypeLabel(t: (key: string) => string, entityType: SystemLogEntry["entityType"]) {
-  const map: Record<SystemLogEntry["entityType"], string> = {
-    ACCOUNT: t("systemLog.entityAccount"),
-    DEBT_ACCOUNT: t("systemLog.entityDebtAccount"),
-    DEBT_ENTRY: t("systemLog.entityDebtEntry"),
-    EMPLOYEE: t("systemLog.entityEmployee"),
-    EXTERNAL_COUNTERPARTY: t("systemLog.entityExternalCounterparty"),
-    INVENTORY_ITEM: t("systemLog.entityInventoryItem"),
-    MANAGER_ASSIGNMENT: t("systemLog.entityManagerAssignment"),
-    PROJECT: t("systemLog.entityProject"),
-    PROJECT_ASSIGNMENT: t("systemLog.entityProjectAssignment"),
-    SALARY_PAYMENT: t("systemLog.entitySalaryPayment"),
-    WAREHOUSE: t("systemLog.entityWarehouse"),
-    WAREHOUSE_ASSIGNMENT: t("systemLog.entityWarehouseAssignment"),
-  }
-
-  return map[entityType]
-}
+import { getActionTypeLabel, getEntityTypeLabel } from "./system-log-labels"
 
 function parseDetailLines(detail: string | null | undefined) {
   if (!detail) {
@@ -101,7 +69,7 @@ function parseDetailTokens(line: string) {
 
 function getDetailTokenClassName(token: string) {
   if (token.startsWith(i18n.t("systemLog.value")) || token.startsWith(i18n.t("systemLog.balance"))) {
-    return "border-emerald-300 bg-emerald-100 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/35 dark:text-emerald-200 font-mono font-semibold"
+    return "border-good/30 bg-good-soft text-good font-mono font-semibold"
   }
 
   if (token.startsWith(i18n.t("systemLog.entryType")) || token.startsWith(i18n.t("systemLog.status"))) {
@@ -137,7 +105,7 @@ function SystemLogDetailsCell({ detail }: { detail: string | null | undefined })
                   getDetailTokenClassName(token),
                 )}
               >
-                {token}
+                <span><CurrencyProse text={token} /></span>
               </span>
             ))}
           </div>
@@ -154,8 +122,7 @@ function SystemLogDetailsCell({ detail }: { detail: string | null | undefined })
 export function SystemLogSection({
   entries,
   filters,
-  isError = false,
-  isLoading = false,
+  query,
   onFiltersChange,
   title,
 }: {
@@ -176,8 +143,7 @@ export function SystemLogSection({
     fromDate?: string
     toDate?: string
   }) => void
-  isError?: boolean
-  isLoading?: boolean
+  query: TableQuery
   title: string
 }) {
   const { t } = useTranslation()
@@ -261,6 +227,7 @@ export function SystemLogSection({
           />
         </AppShellFilterShell>
 
+        <TableQueryState query={query} resource={t("systemLog.title")}>
         <AppShellTableFrame>
             <table className="min-w-full text-sm">
               <AppShellTableHead>
@@ -275,14 +242,10 @@ export function SystemLogSection({
                 </tr>
               </AppShellTableHead>
               <tbody>
-                {isLoading ? (
-                  <AppShellEmptyStateRow colSpan={7}>{t("systemLog.loading")}</AppShellEmptyStateRow>
-                ) : isError ? (
-                  <AppShellEmptyStateRow colSpan={7}>{t("systemLog.loadError")}</AppShellEmptyStateRow>
-                ) : pagedEntries.length > 0 ? (
+                {pagedEntries.length > 0 ? (
                   pagedEntries.map((entry) => (
                     <AppShellTableRow key={entry.id} className="align-top">
-                      <td className="px-4 py-4 text-start text-muted-foreground">{formatDateTimeInAlgeria(new Date(entry.createdAt))}</td>
+                      <td className="px-4 py-4 text-start text-muted-foreground">{<AppDate value={entry.createdAt} includeTime />}</td>
                       <td
                         className="px-4 py-4 text-start text-muted-foreground"
                         title={entry.actorCurrentLabel && entry.actorCurrentLabel !== entry.actorLabel ? `${t("systemLog.currentActorName")}: ${entry.actorCurrentLabel}` : undefined}
@@ -292,7 +255,7 @@ export function SystemLogSection({
                       <td className="px-4 py-4 text-start text-foreground">{getActionTypeLabel(t, entry.actionType)}</td>
                       <td className="px-4 py-4 text-start text-muted-foreground">{entry.entityLabel ?? t("systemLog.targetUnknown")}</td>
                       <td className="px-4 py-4 text-start font-mono text-xs text-muted-foreground">{entry.entityId}</td>
-                      <td className="px-4 py-4 text-start font-medium text-foreground">{entry.summary}</td>
+                      <td className="px-4 py-4 text-start font-medium text-foreground"><CurrencyProse text={entry.summary} /></td>
                       <td className="px-4 py-4 text-start text-xs leading-6 text-muted-foreground whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                         <SystemLogDetailsCell detail={entry.detail} />
                       </td>
@@ -314,6 +277,7 @@ export function SystemLogSection({
             setPageSize(nextPageSize)
           }}
         />
+        </TableQueryState>
     </RecordPageFrame>
   )
 }

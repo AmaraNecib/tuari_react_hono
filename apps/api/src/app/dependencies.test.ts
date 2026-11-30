@@ -70,6 +70,7 @@ const stubCleanEnv = () => {
 
 /** Last created dependency graph, closed in afterEach (idempotent close). */
 let lastDeps: { close: () => void } | undefined;
+const temporaryRoots: string[] = [];
 
 beforeEach(() => {
   storageCtorMock.mockClear();
@@ -81,6 +82,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   lastDeps?.close();
   lastDeps = undefined;
+  for (const root of temporaryRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 // Cold-start guard (see .agents/wisdom/testing.md): this suite dynamically
@@ -89,6 +91,36 @@ afterEach(() => {
 // the pre-push hook chain) the cold transform can exceed 20s, so keep the
 // describe-level timeout generous.
 describe("createAppDependencies self-contained wiring", { timeout: 60000 }, () => {
+  it("gives a new database a lineage and gates an existing database until owner confirmation", async () => {
+    const { createAppDependencies } = await import("./dependencies");
+    const root = mkdtempSync(join(tmpdir(), "lineage-legacy-root-"));
+    temporaryRoots.push(root);
+    const path = join(root, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: TEST_AUTH_SECRET });
+    const first = await createAppDependencies({ databasePath: path, authInstance: fakeAuth }, config);
+    expect(first.backupService.getStatus().lineageStatus).toBe("ready");
+    first.close();
+
+    const reopened = await createAppDependencies({ databasePath: path, authInstance: fakeAuth }, config);
+    lastDeps = reopened;
+    expect(reopened.backupService.getStatus().lineageStatus).toBe("confirmation_required");
+    expect(await reopened.backupService.runDueBackup()).toMatchObject({ status: "failed", reason: /confirmation required/ });
+    expect(reopened.backupService.confirmLineage("continue")).toEqual({ success: true });
+    expect(reopened.backupService.getStatus().lineageStatus).toBe("ready");
+  });
+
+  it("creates the receipt owner-order index in the legacy root", async () => {
+    const {createAppDependencies}=await import("./dependencies");
+    const {createDatabaseConnection}=await import("../infrastructure/database/factory");
+    const path=join(mkdtempSync(join(tmpdir(),"625-legacy-index-")),"application.sqlite");
+    const deps=await createAppDependencies({databasePath:path,authInstance:fakeAuth});
+    lastDeps=deps;
+    const reader=createDatabaseConnection(path,"");
+    try {
+      const columns=reader.prepare("PRAGMA index_info(expense_attachment_owner_order_idx)").all() as {name:string}[];
+      expect(columns.map(column=>column.name)).toEqual(["expense_id","created_at","id"]);
+    } finally {reader.close();}
+  });
   it("uses the injected config for repository selection (inmemory adapter)", async () => {
     const { createAppDependencies } = await import("./dependencies");
     const config = createAppConfig({

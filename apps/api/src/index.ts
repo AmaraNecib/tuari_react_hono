@@ -1,21 +1,28 @@
 import { serve } from "@hono/node-server";
 
 import { createApp } from "./app/create-app";
-import { createAppDependencies } from "./app/dependencies";
+import { createSupportedInvoiceSettlementAppDependencies } from "./app/fresh-exact-dependencies";
 import { installShutdownHook } from "./app/shutdown";
 import { createAppConfig } from "./config";
+import { createStartupBackup } from "./modules/backup/backup.scheduler";
+
+import { createRuntimeSink, installRuntimeEvents } from "./infrastructure/observability/runtime-events";
+
+const eventSink = createRuntimeSink();
+installRuntimeEvents(eventSink);
 
 async function main() {
+  eventSink.emit({ severity: "info", source: "api", message: "startup", lifecycle: true });
   // Single validated config — env + optional TUARI_CONFIG_FILE merge. Every
   // consumer (server bind, transport security, dependencies) reads from this
   // one injected AppConfig instead of separate env singletons.
   const config = createAppConfig();
 
-  // Self-contained composition root: opens the database connection, runs the
-  // schema migrations, builds Drizzle + better-auth, and wires every domain
-  // service. No raw handles are created or passed here — the root keeps the
-  // connection and hands the rest of the app narrow ports.
-  const appDependencies = await createAppDependencies({}, config);
+  // Ordinary startup creates or opens the supported invoice-settlement profile.
+  // Unsupported or incompatible databases fail closed; startup never falls back.
+  eventSink.emit({ severity: "info", source: "api", message: "database initialization started", lifecycle: true });
+  const appDependencies = await createSupportedInvoiceSettlementAppDependencies({}, config);
+  eventSink.emit({ severity: "info", source: "api", message: "database initialization complete", lifecycle: true });
 
   const app = createApp(appDependencies, {
     allowedOrigins: config.allowedOrigins,
@@ -23,14 +30,33 @@ async function main() {
     authRateLimitMaxRequests: config.authRateLimitMaxRequests,
   });
 
+  // Daily local backup (#430): the snapshot copies the whole database on a
+  // dedicated connection in a worker thread, so it never blocks the event loop
+  // or the readiness probe. It is still deferred to a later turn and gated on
+  // the first `/health` response so the copy never competes with boot.
+  // `createStartupBackup` owns that timing. It never throws, so a failure only
+  // shows up on the `backupStatus` read and the app stays usable.
+  const startupBackup = createStartupBackup(appDependencies.backupService);
+
   const server = serve(
     {
-      fetch: app.fetch,
+      // The health probe is the desktop shell's readiness gate. Detect it here
+      // so the daily backup can be gated on the app proving readiness (see
+      // below) — the snapshot must never run on the path that answers it.
+      fetch: (request, env) => {
+        const response = app.fetch(request, env);
+        if (new URL(request.url).pathname === "/health") {
+          startupBackup.onHealthServed();
+        }
+        return response;
+      },
       port: config.port,
       hostname: config.host,
     },
     (info) => {
       console.log(`API listening on http://${info.address}:${info.port}`);
+      // Fallback so a deployment nobody probes still takes its daily backup.
+      startupBackup.onServerListening();
     },
   );
 
@@ -48,10 +74,23 @@ async function main() {
         server.close(() => resolve())
       }),
     close: appDependencies.close,
+  }, {
+    log: (message) => {
+      eventSink.emit({
+        severity: message.startsWith("Failed") || message.startsWith("Shutdown timed out") ? "error" : "info",
+        source: "api",
+        message,
+        lifecycle: true,
+      });
+      if (eventSink.degraded) {
+        try { console.error(message); } catch { /* Shutdown must continue if stderr is unavailable. */ }
+      }
+    },
   });
 }
 
 main().catch((error) => {
+  eventSink.emit({ severity: "error", source: "api", message: "startup failed", attributes: { error: error instanceof Error ? error.stack : String(error) } });
   console.error("Failed to start API", error);
   process.exit(1);
 });

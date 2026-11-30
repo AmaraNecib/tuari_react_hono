@@ -5,6 +5,7 @@ import {
   algerianPhoneSchema,
   type AppError,
   type AuthBootstrapInput,
+  type DebtEntryCreateInput,
   type Employee,
   type EmployeeBatchCreateInput,
   type EmployeeSaveInput,
@@ -22,7 +23,8 @@ import { isDesktopRuntime } from "@/lib/desktop-auth-session"
 import { getAuthClient } from "@/lib/auth-client"
 import { rpcClient } from "@/lib/orpc-client"
 import { getStartupQueryRetryDelay, shouldRetryStartupQuery } from "@/lib/startup-query-retry"
-import { showErrorToast, showSuccessToast } from "@/lib/toast"
+import { showErrorToast, showSuccessToast, showValidationToast } from "@/lib/toast"
+import { translateRpcValidationIssues } from "@/lib/rpc-error-handling"
 import { workspaceQueryPrefix } from "./workspace-queries"
 import {
   getCachedSessionUserId,
@@ -44,6 +46,8 @@ type DeleteResult =
   | { success: true; message: string }
   | { success: false; error: { message: string } }
 
+class AccountValidationError extends Error {}
+
 export class AppMutationError extends Error {
   code: AppError["code"]
   fieldErrors: AppError["fieldErrors"]
@@ -52,12 +56,29 @@ export class AppMutationError extends Error {
     super(error.message)
     this.name = "AppMutationError"
     this.code = error.code ?? "BUSINESS_RULE"
-    this.fieldErrors = error.fieldErrors ?? []
+    const fieldErrors = error.fieldErrors ?? []
+    const translatedIssues = translateRpcValidationIssues({
+      data: {
+        issues: fieldErrors.map(({ field, message }) => ({
+          path: field ? field.split(".") : [],
+          message,
+        })),
+      },
+    })
+    this.fieldErrors = translatedIssues.length > 0
+      ? translatedIssues.map(({ field, message }) => ({ field, message }))
+      : fieldErrors
   }
 }
 
 export type EmployeeBatchCreateResult = {
   createdCount: number
+  /**
+   * The created rows, with their real ids. Inline-create callers (project
+   * manager, warehouse manager, debt party) need the id to select the person
+   * they just created; a fabricated id would not exist on the server.
+   */
+  employees: Employee[]
 }
 
 /**
@@ -157,8 +178,8 @@ export function useBootstrapFirstUserMutation() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: authSetupStatusQueryKey })
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.bootstrapError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.bootstrapError"))
     },
   })
 }
@@ -214,27 +235,27 @@ export function useUpdateAccountSettingsMutation() {
       const newPassword = input.newPassword?.trim() || undefined
 
       if (!name && !phone && !currentPassword && !newPassword) {
-        throw new Error(i18n.t("toasts.accountNoChanges"))
+        throw new AccountValidationError(i18n.t("toasts.accountNoChanges"))
       }
 
       if (phone) {
         const phoneResult = algerianPhoneSchema.safeParse(phone)
         if (!phoneResult.success) {
-          throw new Error(i18n.t("auth.validation.phoneFormat"))
+          throw new AccountValidationError(i18n.t("auth.validation.phoneFormat"))
         }
       }
 
       if (currentPassword || newPassword) {
         if (!currentPassword) {
-          throw new Error(i18n.t("toasts.accountPasswordCurrentRequired"))
+          throw new AccountValidationError(i18n.t("toasts.accountPasswordCurrentRequired"))
         }
 
         if (!newPassword) {
-          throw new Error(i18n.t("toasts.accountPasswordNewRequired"))
+          throw new AccountValidationError(i18n.t("toasts.accountPasswordNewRequired"))
         }
 
         if (newPassword.length < 8 || newPassword.length > 128) {
-          throw new Error(i18n.t("auth.validation.passwordShort"))
+          throw new AccountValidationError(i18n.t("auth.validation.passwordShort"))
         }
       }
 
@@ -260,7 +281,8 @@ export function useUpdateAccountSettingsMutation() {
       showSuccessToast(i18n.t("toasts.accountUpdated"))
     },
     onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+      if (error instanceof AccountValidationError) { showValidationToast(error.message); return }
+      showErrorToast(i18n.t("toasts.actionError"))
     },
 /**
  * useUpdateEmployeeMutation() component.
@@ -279,6 +301,7 @@ export function useCreateEmployeesBatchMutation() {
 
       return {
         createdCount: success.item.employees.length,
+        employees: success.item.employees,
       }
     },
     onSuccess: async ({ createdCount }) => {
@@ -304,8 +327,7 @@ export function useUpdateEmployeeMutation() {
       phone?: string
       roleId?: string
       status?: Employee["status"]
-      salaryAmountDzd?: number | null
-      salaryPeriod?: Employee["salaryPeriod"]
+      salaryReference?: Employee["salaryReference"]
       notes?: string | null
       occupation?: string | null
     }) => {
@@ -319,8 +341,8 @@ export function useUpdateEmployeeMutation() {
  * useDeleteEmployeeMutation() component.
  */
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -342,8 +364,8 @@ export function useSaveEmployeeMutation() {
       })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -368,8 +390,8 @@ export function useLeaveEmployeeMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { employees: true, projects: true, warehouses: true, debtsSummary: true, debtsDetail: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -390,8 +412,8 @@ export function useDeleteEmployeeMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { employees: true, projects: true, warehouses: true, debtsSummary: true, debtsDetail: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -419,8 +441,8 @@ export function useUpdateProjectMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { projects: true, employees: true, warehouses: true, debtsSummary: true, debtsDetail: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -447,8 +469,8 @@ export function useCreateProjectMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { projects: true, employees: true, warehouses: true, debtsSummary: true, debtsDetail: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -476,8 +498,8 @@ export function useUpdateWarehouseMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { warehouses: true, employees: true, projects: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -504,8 +526,8 @@ export function useCreateWarehouseMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { warehouses: true, employees: true, projects: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -542,8 +564,8 @@ export function useUpdateEmployeeWorkplaceMutation() {
  */
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -568,8 +590,8 @@ export function useSyncManagedProjectsMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { projects: true, employees: true, warehouses: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -591,12 +613,16 @@ export function useSyncManagedWarehousesMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { warehouses: true, employees: true, projects: true, externalCounterparties: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
 
+/**
+ * @deprecated Legacy numeric payment export. The backend deliberately returns
+ * BUSINESS_RULE for this RPC; it is not an authoritative payment workflow.
+ */
 export function useCreateSalaryPaymentMutation() {
   const queryClient = useQueryClient()
 
@@ -604,7 +630,9 @@ export function useCreateSalaryPaymentMutation() {
     mutationKey: ["phase1", "workspace", "salary-payments", "create"],
     mutationFn: async (input: {
       employeeId: string
-      actualAmountDzd: number
+      days?: number
+      actualAmountDzd?: number
+      projectSplits?: Array<{ projectId: string; days: number }>
       paymentDate?: string
       note?: string | null
     }) => {
@@ -615,8 +643,8 @@ export function useCreateSalaryPaymentMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { employees: true, debtsSummary: true, debtsDetail: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -638,8 +666,8 @@ export function useCreateExternalCounterpartyMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true, externalCounterparties: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -653,7 +681,7 @@ export function useCreateDebtAccountMutation() {
       partyType: "INTERNAL_WORKER" | "EXTERNAL_COUNTERPARTY"
       workerId?: string | null
       externalCounterpartyId?: string | null
-      direction?: "PAYABLE" | "RECEIVABLE"
+      direction: "PAYABLE" | "RECEIVABLE"
       note?: string | null
       openingBalanceDzd?: number
       openingEntryDate?: string
@@ -663,12 +691,13 @@ export function useCreateDebtAccountMutation() {
     }) => {
       const result = await rpcClient.debtAccountsCreate({
         externalCounterpartyId: input.externalCounterpartyId ?? null,
-        // Issue #22: backward-compatible default — purchase-ledger
-        // (PAYABLE) accounts keep their pre-#22 behavior. Sale-ledger
-        // (RECEIVABLE) accounts will be wired by Issue #26.
-        direction: input.direction ?? "PAYABLE",
+        // The direction is required on the wire (no implicit PAYABLE default),
+        // so the mutation passes what the caller chose rather than defaulting.
+        direction: input.direction,
         note: input.note ?? null,
-        openingBalanceDzd: input.openingBalanceDzd ?? 0,
+        // Omitted means "no opening balance"; the wire rejects a supplied 0 or
+        // negative, so absence must stay absent.
+        openingBalanceDzd: input.openingBalanceDzd,
         openingEntryDate: input.openingEntryDate,
         openingEntryNote: input.openingEntryNote ?? null,
         reasonCategory: input.reasonCategory as "INVOICE_DRIVEN" | "SALARY_ADVANCE" | "REIMBURSEMENT" | "CASH_TAKE" | "EQUIPMENT_DAMAGE" | "PERSONAL_LOAN" | "DIRECT_LOAN_GIVEN" | "DIRECT_LOAN_TAKEN" | "OTHER" | undefined,
@@ -683,8 +712,8 @@ export function useCreateDebtAccountMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true, externalCounterparties: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -697,13 +726,15 @@ export function useCreateDebtEntryMutation() {
     mutationFn: async (input: {
       debtAccountId: string
       signedAmountDzd: number
+      /** Defaults to ADJUSTMENT; the cases form posts a PAYMENT. */
+      entryType?: DebtEntryCreateInput["entryType"]
       entryDate?: string
       note?: string | null
     }) => {
       const result = await rpcClient.debtEntriesCreate({
         debtAccountId: input.debtAccountId,
         entryDate: input.entryDate,
-        entryType: "ADJUSTMENT",
+        entryType: input.entryType ?? "ADJUSTMENT",
         note: input.note,
         signedAmountDzd: input.signedAmountDzd,
       })
@@ -714,8 +745,8 @@ export function useCreateDebtEntryMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -744,8 +775,8 @@ export function useRecordDebtPaymentMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -770,8 +801,8 @@ export function useVoidDebtEntryMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -796,8 +827,8 @@ export function useDebtEntriesConsolidateMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -820,8 +851,8 @@ export function useSettleDebtAccountMutation() {
       await invalidateWorkspaceDomains(queryClient, getCachedSessionUserId(queryClient), { debtsSummary: true, debtsDetail: true, employees: true })
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }
@@ -894,8 +925,8 @@ export function useAddWorkspaceRecordMutation() {
       }
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.addError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.addError"))
     },
   })
 }
@@ -946,8 +977,8 @@ export function useRemoveWorkspaceRecordMutation() {
       }
       showSuccessToast(message)
     },
-    onError: (error) => {
-      showErrorToast(error instanceof Error ? error.message : i18n.t("toasts.actionError"))
+    onError: () => {
+      showErrorToast(i18n.t("toasts.actionError"))
     },
   })
 }

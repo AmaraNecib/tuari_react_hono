@@ -1,8 +1,11 @@
+import { i18n as featureI18n } from "@/i18n"
+import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 
 import { getArabicStatusLabel } from "@/features/shared/status-meta"
 import { InventoryLocationContentsSection } from "@/features/inventory/inventory-location-contents-section"
 import { LocationTransferHistory } from "@/features/inventory/location-transfer-history"
+import { ProjectCostSection } from "./project-cost-section"
 import { workspaceRoutes } from "@/router/navigation"
 import {
   RecordHistoryTable,
@@ -41,7 +44,7 @@ export function ProjectDetailsPage({
     typeLabel: string
     title: string
     detail?: string | null
-    periodLabel: string
+    periodLabel: ReactNode
     statusLabel: string
   }>
   onTabChange: (tabId: string) => void
@@ -51,12 +54,12 @@ export function ProjectDetailsPage({
     typeLabel: string
     title: string
     detail?: string | null
-    periodLabel: string
+    periodLabel: ReactNode
     statusLabel: string
   }>
 }) {
   const { t } = useTranslation()
-  const resolvedTab = ["overview", "history", "workers", "items", "transfers"].includes(activeTab) ? activeTab : "overview"
+  const resolvedTab = ["overview", "history", "workers", "items", "transfers", "cost"].includes(activeTab) ? activeTab : "overview"
   const hasExpandedNotes = (project.notes?.trim().length ?? 0) > 90
   const tabsBaseId = `project-record-${project.id}`
 
@@ -76,8 +79,9 @@ export function ProjectDetailsPage({
           { id: "overview", label: t("detailPages.project.overviewTab") },
           { id: "history", label: t("detailPages.project.historyTab") },
           { id: "workers", label: t("detailPages.project.workersTab") },
-          { id: "items", label: "العناصر" },
-          { id: "transfers", label: "سجل التحويلات" },
+          { id: "items", label: featureI18n.t("featureCopy.projectDetailsPage.items") },
+          { id: "transfers", label: featureI18n.t("featureCopy.projectDetailsPage.transfers") },
+          { id: "cost", label: t("detailPages.project.cost.tab") },
         ]}
         onChange={onTabChange}
       />
@@ -124,6 +128,10 @@ export function ProjectDetailsPage({
 
       <RecordTabPanel activeTab={resolvedTab} baseId={tabsBaseId} tabId="transfers">
         <LocationTransferHistory locationId={project.id} locationType="PROJECT" />
+      </RecordTabPanel>
+
+      <RecordTabPanel activeTab={resolvedTab} baseId={tabsBaseId} tabId="cost">
+        <ProjectCostSection projectId={project.id} onOpenItems={() => onTabChange("items")} />
       </RecordTabPanel>
     </RecordPageFrame>
   )

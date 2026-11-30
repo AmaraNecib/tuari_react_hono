@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next"
 import type { HomeViewPage } from "@/features/app-shell/home-view"
 import { AppProviders } from "@/providers/app-providers"
 import { AppShellSkeleton } from "@/components/skeleton"
+import { parseSalariesSearch, patchSalariesSearch } from "@/features/app-shell/salaries-route-search"
 
 const HomeView = lazy(async () => import("@/features/app-shell/home-view").then((module) => ({ default: module.HomeView })))
 
@@ -84,6 +85,7 @@ const employeesRoute = createRoute({
 const employeesCreateRoute = createWorkspaceRoute("/employees/create", "employees-create")
 const debtsRoute = createWorkspaceRoute("/debts", "debts")
 const debtCreateRoute = createWorkspaceRoute("/debts/create", "debt-create")
+const expensesRoute = createWorkspaceRoute("/expenses", "expenses")
 const externalsRoute = createWorkspaceRoute("/externals", "externals")
 const externalCreateRoute = createWorkspaceRoute(
   "/externals/create",
@@ -102,6 +104,14 @@ const employeeEditRoute = createRoute({
   path: "/employees/$employeeId/edit",
   component: EmployeeEditRouteComponent,
 })
+const employeeEarningCreateRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/employees/$employeeId/earnings/new",
+  validateSearch: (search: Record<string, unknown>) => ({
+    returnTo: search.returnTo === "salaries" ? "salaries" as const : "employee-finance" as const,
+  }),
+  component: EmployeeEarningCreateRouteComponent,
+})
 const externalDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/externals/$externalId",
@@ -109,7 +119,12 @@ const externalDetailsRoute = createRoute({
 })
 const projectsRoute = createWorkspaceRoute("/projects", "projects")
 const projectsCreateRoute = createWorkspaceRoute("/projects/create", "project-create")
-const salariesRoute = createWorkspaceRoute("/salaries", "salaries")
+const salariesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/salaries",
+  validateSearch: parseSalariesSearch,
+  component: SalariesRouteComponent,
+})
 const projectDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId",
@@ -127,8 +142,10 @@ const warehousesRoute = createWorkspaceRoute("/warehouses", "warehouses")
 const warehousesCreateRoute = createWorkspaceRoute("/warehouses/create", "warehouse-create")
 const inventoryRoute = createWorkspaceRoute("/inventory", "inventory")
 const invoicesRoute = createWorkspaceRoute("/invoices", "invoices")
+const ordinaryInvoicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/ordinary-invoices", component: ExperimentalInvoicesRouteComponent })
+const experimentalInvoicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/experimental/invoices", component: ExperimentalInvoicesRouteComponent })
 const invoiceCreateRoute = createWorkspaceRoute("/invoices/create", "invoice-create")
-const outboundTransfersRoute = createWorkspaceRoute("/outbound-transfers", "outbound-transfers")
+const outboundTransfersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/outbound-transfers", validateSearch: (search: Record<string, unknown>) => ({ source: typeof search.source === "string" ? search.source : undefined, party: typeof search.party === "string" ? search.party : undefined }), component: () => { const { source, party } = outboundTransfersRoute.useSearch(); return renderHomeView(<HomeView page="outbound-transfers" outboundId={source} counterpartyId={party} />) } })
 const outboundTransferCreateRoute = createWorkspaceRoute("/outbound-transfers/create", "outbound-transfer-create")
 const outboundTransferCreateV2Route = createWorkspaceRoute("/outbound-transfers/create-v2", "outbound-transfer-create-v2" as HomeViewPage)
 const transferHistoryRoute = createWorkspaceRoute("/transfer-history", "transfer-history" as HomeViewPage)
@@ -150,6 +167,16 @@ const invoiceDetailsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/invoices/$invoiceId",
   component: InvoiceDetailsRouteComponent,
+})
+const ordinaryInvoiceDetailsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/ordinary-invoices/$invoiceId",
+  component: OrdinaryInvoiceDetailsRouteComponent,
+})
+const experimentalInvoiceDetailsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/experimental/invoices/$invoiceId",
+  component: ExperimentalInvoiceDetailsRouteComponent,
 })
 const rolesRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -179,6 +206,24 @@ function EmployeesListRouteComponent() {
 function EmployeeEditRouteComponent() {
   const { employeeId } = employeeEditRoute.useParams()
   return renderHomeView(<HomeView employeeId={employeeId} page="employee-edit" />)
+}
+
+function EmployeeEarningCreateRouteComponent() {
+  const { employeeId } = employeeEarningCreateRoute.useParams()
+  const { returnTo } = employeeEarningCreateRoute.useSearch()
+  return renderHomeView(<HomeView employeeId={employeeId} earningApproval returnTo={returnTo} page="employee-details" />)
+}
+
+function SalariesRouteComponent() {
+  const search = salariesRoute.useSearch()
+  const navigate = salariesRoute.useNavigate()
+  return renderHomeView(
+    <HomeView
+      page="salaries"
+      salariesSearch={search}
+      onSalariesSearchChange={patch => void navigate({ search: previous => patchSalariesSearch(previous, patch) })}
+    />,
+  )
 }
 
 function ExternalDetailsRouteComponent() {
@@ -213,16 +258,32 @@ function InvoiceDetailsRouteComponent() {
   return renderHomeView(<HomeView invoiceId={invoiceId} page="invoice-details" />)
 }
 
+function ExperimentalInvoicesRouteComponent() {
+  return renderHomeView(<HomeView experimentalInvoiceIntent page="invoices" />)
+}
+
+function OrdinaryInvoiceDetailsRouteComponent() {
+  const { invoiceId } = ordinaryInvoiceDetailsRoute.useParams()
+  return renderHomeView(<HomeView experimentalInvoiceIntent invoiceId={invoiceId} page="invoice-details" />)
+}
+
+function ExperimentalInvoiceDetailsRouteComponent() {
+  const { invoiceId } = experimentalInvoiceDetailsRoute.useParams()
+  return renderHomeView(<HomeView experimentalInvoiceIntent invoiceId={invoiceId} page="invoice-details" />)
+}
+
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   employeesRoute,
   employeesCreateRoute,
   debtsRoute,
   debtCreateRoute,
+  expensesRoute,
   externalsRoute,
   externalCreateRoute,
   employeeDetailsRoute,
   employeeEditRoute,
+  employeeEarningCreateRoute,
   externalDetailsRoute,
   projectsRoute,
   projectsCreateRoute,
@@ -233,6 +294,8 @@ const routeTree = rootRoute.addChildren([
   warehousesCreateRoute,
   inventoryRoute,
   invoicesRoute,
+  ordinaryInvoicesRoute,
+  experimentalInvoicesRoute,
   invoiceCreateRoute,
   outboundTransfersRoute,
   outboundTransferCreateRoute,
@@ -242,6 +305,8 @@ const routeTree = rootRoute.addChildren([
   warehouseDetailsRoute,
   warehouseEditRoute,
   invoiceDetailsRoute,
+  ordinaryInvoiceDetailsRoute,
+  experimentalInvoiceDetailsRoute,
   rolesRoute,
   settingsRoute,
 ])

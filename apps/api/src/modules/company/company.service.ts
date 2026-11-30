@@ -165,6 +165,9 @@ export class CompanyService {
   listDebtEntries(filters: DebtEntryListFilters) {
     return this.finance.listDebtEntries(filters);
   }
+  createInventoryPayable(input: Parameters<FinanceService["createInventoryPayable"]>[0], auditContext?: MutationAuditContext) {
+    return this.finance.createInventoryPayable(input, auditContext);
+  }
   createDebtAccount(input: DebtAccountCreateInput, auditContext?: MutationAuditContext) {
     return this.finance.createDebtAccount(input, auditContext);
   }
