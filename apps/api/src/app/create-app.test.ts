@@ -144,6 +144,92 @@ describe("expense file authorization", () => {
   });
 });
 
+describe("expense wildcard middleware with encoded line terminators", () => {
+  it("keeps upload, list, and download handlers behind the session guard", async () => {
+    const dependencies = {
+      ...createDependencies(),
+      expenseAttachments: {
+        list: vi.fn(() => []),
+        add: vi.fn(async () => []),
+        download: vi.fn(async () => ({
+          attachment: { mimeType: "application/pdf", byteSize: 2, originalName: "receipt.pdf" },
+          body: new Uint8Array([1, 2]),
+        })),
+      },
+    };
+    dependencies.sessionService.getCurrentUser.mockResolvedValue({
+      id: "reader-writer",
+      permissions: ["expenses:read", "expenses:update"],
+    });
+    const app = createApp(dependencies as never, transportSecurity);
+    const encodings = [
+      ["%0A", "\n"],
+      ["%0D", "\r"],
+      ["%E2%80%A8", "\u2028"],
+      ["%E2%80%A9", "\u2029"],
+    ] as const;
+    const origin = { origin: "http://localhost:3000" };
+
+    for (const [encoded, decoded] of encodings) {
+      const base = `http://localhost/api/expenses/${encoded}/attachments`;
+      const upload = () => {
+        const form = new FormData();
+        form.append("files", new File(["receipt"], "receipt.pdf", { type: "application/pdf" }));
+        return app.request(base, { method: "POST", headers: origin, body: form });
+      };
+      const authorized = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(authorized.map(response => response.status)).toEqual([200, 200, 200]);
+      expect(dependencies.expenseAttachments.list).toHaveBeenCalledExactlyOnceWith(decoded);
+      expect(dependencies.expenseAttachments.add).toHaveBeenCalledExactlyOnceWith(decoded, [
+        expect.objectContaining({
+          name: "receipt.pdf", type: "application/pdf", size: 7, bytes: expect.any(Function),
+        }),
+      ]);
+      expect(dependencies.expenseAttachments.download).toHaveBeenCalledExactlyOnceWith(decoded, "file-1");
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue(null);
+      dependencies.expenseAttachments.list.mockClear();
+      dependencies.expenseAttachments.add.mockClear();
+      dependencies.expenseAttachments.download.mockClear();
+      const anonymous = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(anonymous.map(response => response.status)).toEqual([401, 401, 401]);
+      expect(dependencies.expenseAttachments.list).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.add).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue({
+        id: "unprivileged",
+        permissions: [],
+      });
+      dependencies.expenseAttachments.list.mockClear();
+      dependencies.expenseAttachments.add.mockClear();
+      dependencies.expenseAttachments.download.mockClear();
+      const denied = [
+        await app.request(base, { headers: origin }),
+        await upload(),
+        await app.request(`${base}/file-1`, { headers: origin }),
+      ];
+      expect(denied.map(response => response.status)).toEqual([403, 403, 403]);
+      expect(dependencies.expenseAttachments.list).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.add).not.toHaveBeenCalled();
+      expect(dependencies.expenseAttachments.download).not.toHaveBeenCalled();
+
+      dependencies.sessionService.getCurrentUser.mockResolvedValue({
+        id: "reader-writer",
+        permissions: ["expenses:read", "expenses:update"],
+      });
+    }
+  });
+});
+
 describe("createApp RPC wiring", () => {
   it("skips session resolution for public RPC procedures that do not need auth", async () => {
     const dependencies = createDependencies();
