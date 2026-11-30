@@ -1,6 +1,7 @@
 import { createDatabaseConnection } from "./factory";
 import { expenseAttachmentSchema, expenseAttachmentOwnerIndex } from "../../modules/expenses/expense-attachments";
 import { freshExactSchemaPlan, freshExactSchemaPlanBeforeReceipts } from "./fresh-exact-schema-plan";
+import { exactProjectMovementIndexStatements } from "./schema-definitions";
 import { manualSettlementSchemaStatements } from "../../modules/company/adapters/manual-settlement-schema";
 import { ensureFreshApplicationIdentity } from "./schema";
 import { BetterSqlite3Executor } from "./sqlite-executor";
@@ -12,26 +13,36 @@ const physical = (db: BetterSqliteDatabase) => db.prepare("SELECT type,name,tbl_
 const markers = (db: BetterSqliteDatabase) => db.prepare("SELECT slice,version FROM exact_money_schema ORDER BY slice").all();
 const unsupported = () => new Error("Unsupported manual settlement schema: a fresh disposable or fully attested settlement application database is required");
 async function construct(db: BetterSqliteDatabase, receipts = true) {
-  for (const statement of [...(receipts ? freshExactSchemaPlan : freshExactSchemaPlanBeforeReceipts), ...manualSettlementSchemaStatements]) db.exec(statement);
+  const basePlan = receipts ? freshExactSchemaPlan : freshExactSchemaPlanBeforeReceipts;
+  for (const statement of [...basePlan, ...manualSettlementSchemaStatements]) db.exec(statement);
   db.exec("INSERT INTO exact_money_schema(slice,version) VALUES ('manual_settlement',1)");
   await ensureFreshApplicationIdentity(new BetterSqlite3Executor(db));
   for (const key of keys) db.prepare("INSERT INTO app_schema_state(key,executed_at) VALUES (?,?)").run(key, new Date().toISOString());
 }
 
-/** Explicit disposable-data opt-in. Only receipt metadata upgrades an attested older graph. */
+/** Explicit disposable-data opt-in. Only known receipt and index additions upgrade an attested older graph. */
 export async function ensureFreshManualSettlementApplicationSchema(db: BetterSqliteDatabase): Promise<void> {
   if (db.inTransaction) throw new Error("Manual settlement startup requires its own transaction");
   const oracle = createDatabaseConnection(":memory:", "");
   let expectedSchema: string;
   let expectedMarkers: string;
   let previousSchema: string;
+  let previousSchemaWithProjectMovementIndexes: string;
   let beforeIndex: string;
+  let beforeIndexWithProjectMovementIndexes: string;
+  let beforeProjectMovementIndexes: string;
   try {
     await construct(oracle, false);
     previousSchema = JSON.stringify(physical(oracle));
+    for (const statement of exactProjectMovementIndexStatements) oracle.exec(statement);
+    previousSchemaWithProjectMovementIndexes = JSON.stringify(physical(oracle));
     oracle.exec(expenseAttachmentSchema);
+    beforeIndexWithProjectMovementIndexes = JSON.stringify(physical(oracle));
+    oracle.exec("DROP INDEX inventory_movement_to_project_material_idx; DROP INDEX inventory_movement_from_project_material_idx");
     beforeIndex = JSON.stringify(physical(oracle));
     oracle.exec(expenseAttachmentOwnerIndex);
+    beforeProjectMovementIndexes = JSON.stringify(physical(oracle));
+    for (const statement of exactProjectMovementIndexStatements) oracle.exec(statement);
     expectedSchema = JSON.stringify(physical(oracle));
     expectedMarkers = JSON.stringify(markers(oracle));
   } finally { oracle.close(); }
@@ -39,15 +50,18 @@ export async function ensureFreshManualSettlementApplicationSchema(db: BetterSql
   db.exec("BEGIN IMMEDIATE");
   try {
     if (physical(db).length === 0) await construct(db);
-    if (JSON.stringify(physical(db)) === previousSchema) {
-      if (JSON.stringify(markers(db)) !== expectedMarkers) throw unsupported();
+    if ([previousSchema, previousSchemaWithProjectMovementIndexes].includes(JSON.stringify(physical(db))) && JSON.stringify(markers(db)) === expectedMarkers) {
       for (const key of keys) if (!db.prepare("SELECT key FROM app_schema_state WHERE key=?").get(key)) throw unsupported();
       db.exec(expenseAttachmentSchema);
     }
-    if (JSON.stringify(physical(db)) === beforeIndex) {
-      if (JSON.stringify(markers(db)) !== expectedMarkers) throw unsupported();
+    if ([beforeIndex, beforeIndexWithProjectMovementIndexes].includes(JSON.stringify(physical(db))) && JSON.stringify(markers(db)) === expectedMarkers) {
       for (const key of keys) if (!db.prepare("SELECT key FROM app_schema_state WHERE key=?").get(key)) throw unsupported();
       db.exec(expenseAttachmentOwnerIndex);
+    }
+    if (JSON.stringify(physical(db)) === beforeProjectMovementIndexes) {
+      if (JSON.stringify(markers(db)) !== expectedMarkers) throw unsupported();
+      for (const key of keys) if (!db.prepare("SELECT key FROM app_schema_state WHERE key=?").get(key)) throw unsupported();
+      for (const statement of exactProjectMovementIndexStatements) db.exec(statement);
     }
     if (JSON.stringify(physical(db)) !== expectedSchema) throw unsupported();
     if (JSON.stringify(markers(db)) !== expectedMarkers) throw unsupported();

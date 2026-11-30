@@ -1,4 +1,5 @@
 import {
+  ExactHistoryLimitError,
   ExactLine,
   Money,
   Quantity,
@@ -19,9 +20,14 @@ export class ProjectCostService {
   constructor(private readonly repository: ProjectCostRepository) {}
 
   getProjectCost(input: ProjectCostInput) {
-    return this.repository.withReadConsistency
-      ? this.repository.withReadConsistency(() => this.getProjectCostFromSnapshot(input))
-      : this.getProjectCostFromSnapshot(input);
+    try {
+      return this.repository.withReadConsistency
+        ? this.repository.withReadConsistency(() => this.getProjectCostFromSnapshot(input))
+        : this.getProjectCostFromSnapshot(input);
+    } catch (error) {
+      if (error instanceof ExactHistoryLimitError) throw new ProjectCostError("BUSINESS_RULE", "Project material history exceeds the supported resource limit.");
+      throw error;
+    }
   }
 
   private getProjectCostFromSnapshot(input: ProjectCostInput) {

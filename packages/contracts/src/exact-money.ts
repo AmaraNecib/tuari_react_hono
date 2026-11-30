@@ -2,6 +2,10 @@
 const MAX = 9223372036854775807n;
 const MAX_ITEMS = 10_000;
 const MAX_DIGITS = 256;
+// Match the exact inventory adapters' 100,000-row read ceiling.
+const MAX_EXACT_HISTORY_LINES = 100_000;
+// The 301-source exact tie uses 2,636 digits; retain roughly 55% headroom.
+const MAX_EXACT_FALLBACK_DIGITS = 4_096;
 export type MoneyCurrency = "DZD";
 export type SalaryReferencePeriod = "DAILY" | "MONTHLY" | "WEEKLY";
 
@@ -134,8 +138,15 @@ type DerivedSource = Readonly<{ mode: "derived-price"; total: string; originalQu
 type Fraction = Readonly<{ numerator: bigint; denominator: bigint }>;
 const lineValues = new WeakMap<ExactLine, Fraction>();
 
-function limited(value: bigint): bigint {
-  if (value.toString().length > MAX_DIGITS) throw new RangeError("Exact calculation resource limit exceeded");
+export class ExactHistoryLimitError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExactHistoryLimitError";
+  }
+}
+
+function limited(value: bigint, maxDigits = MAX_DIGITS): bigint {
+  if (value.toString().length > maxDigits) throw new RangeError("Exact calculation resource limit exceeded");
   return value;
 }
 function gcd(a: bigint, b: bigint): bigint {
@@ -143,8 +154,8 @@ function gcd(a: bigint, b: bigint): bigint {
   while (b !== 0n) [a, b] = [b, a % b];
   return a;
 }
-function fraction(numerator: bigint, denominator: bigint): Fraction {
-  limited(numerator); limited(denominator);
+function fraction(numerator: bigint, denominator: bigint, maxDigits = MAX_DIGITS): Fraction {
+  limited(numerator, maxDigits); limited(denominator, maxDigits);
   if (denominator <= 0n) throw new RangeError("Expected a positive denominator");
   const divisor = gcd(numerator, denominator);
   return { numerator: numerator / divisor, denominator: denominator / divisor };
@@ -215,6 +226,41 @@ export function derivedPrice(total: Money, quantity: Quantity): Readonly<{
   });
 }
 
+const HISTORY_SCALE = 10n ** 128n;
+
+function floorDivide(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  return numerator % denominator < 0n ? quotient - 1n : quotient;
+}
+
+function ceilDivide(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  return numerator % denominator > 0n ? quotient + 1n : quotient;
+}
+
+function roundScaled(value: bigint): bigint {
+  const sign = value < 0n ? -1n : 1n;
+  const magnitude = value * sign;
+  return sign * (magnitude / HISTORY_SCALE + (2n * (magnitude % HISTORY_SCALE) >= HISTORY_SCALE ? 1n : 0n));
+}
+
+function checkHistoryMagnitude(value: bigint): void {
+  const whole = value / HISTORY_SCALE;
+  limited(whole);
+}
+
+/** Bound exact fallback digits by the product of accepted denominators and numerator sum. */
+function exactHistoryDigitBudget(values: readonly Fraction[]): number {
+  let denominatorDigits = 0;
+  let maxNumeratorDigits = 1;
+  for (const value of values) {
+    denominatorDigits += value.denominator.toString().length;
+    const numerator = value.numerator < 0n ? -value.numerator : value.numerator;
+    maxNumeratorDigits = Math.max(maxNumeratorDigits, numerator.toString().length);
+  }
+  return denominatorDigits + maxNumeratorDigits + values.length.toString().length + 2;
+}
+
 /** Finalize the whole document, nearest with exact ties away from zero. */
 export function finalizeLines(lines: readonly ExactLine[]): Money {
   boundedItems(lines.length);
@@ -223,19 +269,48 @@ export function finalizeLines(lines: readonly ExactLine[]): Money {
 
 /** Read-only source history rounds once, without document count or persisted int64 limits. */
 export function sumExactLineHistory(lines: Iterable<ExactLine>): string {
-  let total = fraction(0n, 1n);
+  let lower = 0n;
+  let upper = 0n;
+  const exact: Fraction[] = [];
   for (const line of lines) {
+    if (exact.length >= MAX_EXACT_HISTORY_LINES) throw new ExactHistoryLimitError("Exact history line resource limit exceeded");
     const value = lineValues.get(line);
     if (!value) throw new TypeError("Expected an exact source line");
+    exact.push(value);
+    lower += floorDivide(value.numerator * HISTORY_SCALE, value.denominator);
+    upper += ceilDivide(value.numerator * HISTORY_SCALE, value.denominator);
+    checkHistoryMagnitude(lower);
+    checkHistoryMagnitude(upper);
+  }
+
+  const roundedLower = roundScaled(lower);
+  const roundedUpper = roundScaled(upper);
+  if (roundedLower === roundedUpper) return render(limited(roundedLower), 2);
+
+  // Group matching source denominators before growing a common denominator.
+  const exactDigitBudget = exactHistoryDigitBudget(exact);
+  if (exactDigitBudget > MAX_EXACT_FALLBACK_DIGITS) throw new ExactHistoryLimitError("Exact history fallback resource limit exceeded");
+  const ordered = [...exact].sort((a, b) => a.denominator < b.denominator ? -1 : a.denominator > b.denominator ? 1 : 0);
+  let total = fraction(0n, 1n, exactDigitBudget);
+  for (let index = 0; index < ordered.length;) {
+    const denominator = ordered[index]!.denominator;
+    let numerator = 0n;
+    while (index < ordered.length && ordered[index]!.denominator === denominator) {
+      numerator = limited(numerator + ordered[index]!.numerator, exactDigitBudget);
+      index++;
+    }
+    const value = fraction(numerator, denominator, exactDigitBudget);
     const shared = gcd(total.denominator, value.denominator);
     const left = value.denominator / shared;
     const right = total.denominator / shared;
-    total = fraction(limited(total.numerator * left + value.numerator * right), limited(total.denominator * left));
+    const nextNumerator = limited(total.numerator * left + value.numerator * right, exactDigitBudget);
+    const nextDenominator = limited(total.denominator * left, exactDigitBudget);
+    total = fraction(nextNumerator, nextDenominator, exactDigitBudget);
   }
   const sign = total.numerator < 0n ? -1n : 1n;
   const magnitude = total.numerator * sign;
   const rounded = magnitude / total.denominator + (2n * (magnitude % total.denominator) >= total.denominator ? 1n : 0n);
-  return render(sign * rounded, 2);
+  return render(limited(sign * rounded, exactDigitBudget), 2);
 }
 
 /** Combine already finalized report amounts without narrowing them back to persisted Money. */

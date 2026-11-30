@@ -11,6 +11,7 @@ import {
   debtAccountWorkerDirectionMigrationKey,
   debtEntryReasonCategoryMigrationKey,
   debtSingleAccountMigrationKey,
+  exactProjectMovementIndexStatements,
   invoiceDebtLinkageMigrationKey,
   obsoleteMigrationKey,
   paymentAllocationRestrictMigrationKey,
@@ -52,6 +53,21 @@ async function getTableSql(db: DbExecutor, tableName: string) {
   );
 
   return row?.sql ?? "";
+}
+
+async function assertProjectMovementIndex(db: DbExecutor, statement: string) {
+  const match = /^CREATE INDEX IF NOT EXISTS "([^"]+)"/.exec(statement);
+  const name = match?.[1];
+  if (!name) throw new Error("Invalid project movement index definition");
+  const [row] = await db.$queryRawUnsafe<Array<{ sql: string | null }>>(
+    'SELECT "sql" FROM "sqlite_master" WHERE "type" = ? AND "name" = ? LIMIT 1',
+    "index",
+    name,
+  );
+  const expectedSql = statement.replace(/^CREATE INDEX IF NOT EXISTS /, "CREATE INDEX ");
+  if (!row?.sql || row.sql !== expectedSql) {
+    throw new Error(`Unsupported inventory movement index: ${name}`);
+  }
 }
 
 /** Check if all status CHECK constraints are already applied. */
@@ -169,6 +185,16 @@ async function ensureInventoryProjectIndexes(db: DbExecutor) {
   await db.$executeRawUnsafe(
     'CREATE INDEX IF NOT EXISTS "inventory_movement_asset_unit_id_idx" ON "inventory_movement" ("asset_unit_id", "occurred_at")',
   )
+
+  if (await hasColumn(db, "inventory_movement", "item_type")
+    && await hasColumn(db, "inventory_movement", "to_project_id")
+    && await hasColumn(db, "inventory_movement", "from_project_id")
+    && await hasColumn(db, "inventory_movement", "inventory_entry_id")) {
+    for (const statement of exactProjectMovementIndexStatements) {
+      await db.$executeRawUnsafe(statement);
+      await assertProjectMovementIndex(db, statement);
+    }
+  }
 }
 
 /** Repair legacy auth tables with wrong column naming. */
@@ -1754,6 +1780,8 @@ export async function ensureDatabaseSchema(db: DbExecutor): Promise<void> {
   await runActorLabelBackfillMigration(db);
   await runDebtSingleAccountMigration(db);
   await runAddOutboundTransferMigration(db);
+  // The outbound-transfer migration may rebuild inventory_movement, which drops its indexes.
+  await ensureInventoryProjectIndexes(db);
   await runAddAdvanceDebtEntryMigration(db);
   await runInvoiceDebtLinkageMigration(db);
   await runDebtEntryConstraintsMigration(db);

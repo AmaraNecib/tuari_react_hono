@@ -37,14 +37,35 @@ describe.each([["plain", ""], ["keyed", "524-public-fixture-key"]])("money start
     let db = createDatabaseConnection(path, key);
     try {
       await ensureDatabaseSchema(new BetterSqlite3Executor(db));
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('inventory_movement_to_project_material_idx','inventory_movement_from_project_material_idx') ORDER BY name").all()).toEqual([
+        { name: "inventory_movement_from_project_material_idx" },
+        { name: "inventory_movement_to_project_material_idx" },
+      ]);
+      db.exec("DROP INDEX inventory_movement_to_project_material_idx; DROP INDEX inventory_movement_from_project_material_idx");
       db.close();
       db = createDatabaseConnection(path, key);
       await ensureDatabaseSchema(new BetterSqlite3Executor(db));
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('inventory_movement_to_project_material_idx','inventory_movement_from_project_material_idx') ORDER BY name").all()).toEqual([
+        { name: "inventory_movement_from_project_material_idx" },
+        { name: "inventory_movement_to_project_material_idx" },
+      ]);
       const debt = db.pragma("table_info(debt_account)") as { name: string; type: string }[];
       const expenses = db.pragma("table_info(expense)") as { name: string; type: string }[];
       expect(debt.find(column => column.name === "current_balance")?.type).toBe("REAL");
       expect(expenses.find(column => column.name === "amount_dzd")?.type).toBe("REAL");
       expect(db.prepare("SELECT slice, version FROM exact_money_schema").all()).toEqual([{ slice: "workforce", version: 1 }]);
+    } finally { db.close(); }
+  });
+
+  it("refuses a malformed project movement index without repairing it", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "tuari-project-index-")), "fixture.sqlite");
+    const db = createDatabaseConnection(path, key);
+    try {
+      await ensureDatabaseSchema(new BetterSqlite3Executor(db));
+      db.exec("DROP INDEX inventory_movement_to_project_material_idx; CREATE INDEX inventory_movement_to_project_material_idx ON inventory_movement(id) WHERE item_type='CONSUMABLE'");
+      const before = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+      await expect(ensureDatabaseSchema(new BetterSqlite3Executor(db))).rejects.toThrow(/unsupported inventory movement index/i);
+      expect(db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all()).toEqual(before);
     } finally { db.close(); }
   });
 

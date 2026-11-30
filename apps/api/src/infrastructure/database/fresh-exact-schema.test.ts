@@ -77,6 +77,36 @@ describe("selected fresh exact application schema", () => {
     expect(snapshot(db)).toEqual(invalid);
   });
 
+  it.each(["", "558-project-index-upgrade-key"]) ("adds project-direction indexes to the previously attested graph without changing rows (%s)", async key => {
+    const db = database(key);
+    await ensureFreshExactApplicationSchema(db);
+    db.prepare(`INSERT INTO inventory_movement(id,movement_type,item_type,quantity,occurred_at,created_at)
+      VALUES ('preserved-movement','PURCHASE','CONSUMABLE',1,'2026-11-25T12:00:00.000Z','2026-11-25T12:00:00.000Z')`).run();
+    db.exec("DROP INDEX inventory_movement_to_project_material_idx; DROP INDEX inventory_movement_from_project_material_idx");
+    const rows = db.prepare("SELECT * FROM inventory_movement ORDER BY id").all();
+    const markers = db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all();
+
+    await ensureFreshExactApplicationSchema(db);
+    expect(db.prepare("SELECT * FROM inventory_movement ORDER BY id").all()).toEqual(rows);
+    expect(db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all()).toEqual(markers);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('inventory_movement_to_project_material_idx','inventory_movement_from_project_material_idx') ORDER BY name").all()).toEqual([
+      { name: "inventory_movement_from_project_material_idx" },
+      { name: "inventory_movement_to_project_material_idx" },
+    ]);
+    const beforeReattestation = snapshot(db);
+    await ensureFreshExactApplicationSchema(db);
+    expect(snapshot(db)).toEqual(beforeReattestation);
+  });
+
+  it("refuses a malformed project-direction index without repairing or modifying the schema", async () => {
+    const db = database();
+    await ensureFreshExactApplicationSchema(db);
+    db.exec("DROP INDEX inventory_movement_to_project_material_idx; CREATE INDEX inventory_movement_to_project_material_idx ON inventory_movement(id) WHERE item_type='CONSUMABLE'");
+    const before = snapshot(db);
+    await expect(ensureFreshExactApplicationSchema(db)).rejects.toThrow(/schema/i);
+    expect(snapshot(db)).toEqual(before);
+  });
+
   it("refuses an existing unsupported database without modifying it", async () => {
     const db = database();
     db.exec("CREATE TABLE debt_account(id TEXT PRIMARY KEY,current_balance REAL); INSERT INTO debt_account VALUES ('preserved',1.25)");

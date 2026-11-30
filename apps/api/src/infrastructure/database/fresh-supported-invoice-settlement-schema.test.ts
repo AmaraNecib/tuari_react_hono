@@ -40,6 +40,28 @@ it("creates and reattests only the supported profile identity on the settled phy
   }
 });
 
+it.each(["supported", "experimental"] as const)("upgrades the attested prior %s profile with indexes only", async kind => {
+  const db = createDatabaseConnection(":memory:", "", { journalMode: "preserve" });
+  const initialize = kind === "supported" ? ensureFreshSupportedInvoiceSettlementSchema : ensureFreshExperimentalInvoiceSettlementSchema;
+  try {
+    await initialize(db);
+    db.prepare(`INSERT INTO inventory_movement(id,movement_type,item_type,quantity,occurred_at,created_at)
+      VALUES ('preserved-movement','PURCHASE','CONSUMABLE',1,'2026-11-25T12:00:00.000Z','2026-11-25T12:00:00.000Z')`).run();
+    db.exec("DROP INDEX inventory_movement_to_project_material_idx; DROP INDEX inventory_movement_from_project_material_idx");
+    const rows = db.prepare("SELECT * FROM inventory_movement ORDER BY id").all();
+    const beforeMarkers = db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all();
+    const beforeApp = db.prepare("SELECT key FROM app_schema_state ORDER BY key").all();
+    await initialize(db);
+    expect(db.prepare("SELECT * FROM inventory_movement ORDER BY id").all()).toEqual(rows);
+    expect(db.prepare("SELECT * FROM exact_money_schema ORDER BY slice").all()).toEqual(beforeMarkers);
+    expect(db.prepare("SELECT key FROM app_schema_state ORDER BY key").all()).toEqual(beforeApp);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'inventory_movement_%_project_material_idx' ORDER BY name").all()).toEqual([
+      { name: "inventory_movement_from_project_material_idx" },
+      { name: "inventory_movement_to_project_material_idx" },
+    ]);
+  } finally { db.close(); }
+});
+
 it.each(["exact", "experimental"] as const)("refuses the existing %s profile without writes", async kind => {
   const path = join(mkdtempSync(join(tmpdir(), `tuari-615-supported-refuse-${kind}-`)), "app.sqlite");
   let db = createDatabaseConnection(path, "", { journalMode: "preserve" });
@@ -59,13 +81,14 @@ it.each(["exact", "experimental"] as const)("refuses the existing %s profile wit
   }
 });
 
-it.each(["physical-schema", "invoice-marker", "app-marker", "foreign-key"] as const)("refuses a tampered supported graph without writes (%s)", async tamper => {
+it.each(["physical-schema", "invoice-marker", "app-marker", "foreign-key", "project-movement-index"] as const)("refuses a tampered supported graph without writes (%s)", async tamper => {
   const db = createDatabaseConnection(":memory:", "", { journalMode: "preserve" });
   try {
     await ensureFreshSupportedInvoiceSettlementSchema(db);
     if (tamper === "physical-schema") db.exec("DROP TRIGGER exact_invoice_owner_immutable");
     if (tamper === "invoice-marker") db.prepare("UPDATE exact_money_schema SET version=99 WHERE slice='invoice_supported_settlement'").run();
     if (tamper === "app-marker") db.prepare("DELETE FROM app_schema_state WHERE key='fresh_supported_invoice_settlement_v1'").run();
+    if (tamper === "project-movement-index") db.exec("DROP INDEX inventory_movement_to_project_material_idx; CREATE INDEX inventory_movement_to_project_material_idx ON inventory_movement(id) WHERE item_type='CONSUMABLE'");
     if (tamper === "foreign-key") {
       db.pragma("foreign_keys=OFF");
       db.prepare("INSERT INTO invoice_line_item(id,invoice_id,description,line_order,price_source) VALUES ('orphan','missing','x',0,'{}')").run();

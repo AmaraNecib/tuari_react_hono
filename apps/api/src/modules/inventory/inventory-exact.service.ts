@@ -1,7 +1,7 @@
 import { absoluteHistoryAmount, commonHistoryDestination, type HistoryCandidate, type HistoryKey } from "./inventory-history-read";
 import { createHash } from "node:crypto";
 import {
-  Money, UnitPrice, Quantity, ExactLine, finalizeLines, parseExactLine, sumMoney, sumMoneyHistory, sumExactLineHistory, sumMoneyReports,
+  Money, UnitPrice, Quantity, ExactLine, ExactHistoryLimitError, finalizeLines, parseExactLine, sumMoney, sumMoneyHistory, sumExactLineHistory, sumMoneyReports,
   exactInventoryInvoiceCreateSchema, exactInventoryPaymentSchema, exactInventoryOutboundPaymentSchema, exactInventoryAssetTransferSchema, exactInventoryChargeUpdateSchema, exactInventoryChargeVoidSchema, exactInventoryOutboundCreateSchema, exactInventoryConsumableTransferSchema, exactInventoryHistoryInputSchema,
   invoiceLineUsage, outboundPickUsage, matchesItemOfferFilter, resolveItemOffer,
   type ExactInventoryInvoiceInput, type ExactInventoryPayment, type ExactInventoryOutboundPayment, type ExactInventoryInvoice, type ExactInventoryAsset,
@@ -405,7 +405,14 @@ export class ExactInventoryService {
   getProjectContribution(projectId: string) {
     return this.repo.withTransaction(() => {
       if (!this.repo.projectExists(projectId)) throw new ExactDebtError("Project not found", "NOT_FOUND");
-      const movements = this.repo.listMovements().filter(row => row.itemType === "CONSUMABLE" && (row.toProjectId === projectId || row.fromProjectId === projectId));
+      let allMovements: InventoryMovement[];
+      try {
+        allMovements = this.repo.listMovements();
+      } catch (error) {
+        if (error instanceof RangeError && error.message === "Exact inventory read resource limit exceeded") throw new ExactDebtError("Exact inventory read resource limit exceeded");
+        throw error;
+      }
+      const movements = allMovements.filter(row => row.itemType === "CONSUMABLE" && (row.toProjectId === projectId || row.fromProjectId === projectId));
       const sources = movements.map(row => {
         const entry = row.inventoryEntryId ? this.repo.getEntry(row.inventoryEntryId) : null;
         if (!entry) throw new ExactDebtError("Material movement has no attributable purchase source", "CONFLICT");
@@ -414,7 +421,13 @@ export class ExactInventoryService {
         return source.mode === "unit-price" ? ExactLine.fromPrice(UnitPrice.parse(source.price), signedQuantity)
           : ExactLine.fromDerived(Money.parse(source.total), Quantity.inventory(source.mode === "derived-price" ? source.originalQuantity : source.quantity), signedQuantity);
       });
-      const chargedMaterialsDzd = sumExactLineHistory(sources);
+      let chargedMaterialsDzd: string;
+      try {
+        chargedMaterialsDzd = sumExactLineHistory(sources);
+      } catch (error) {
+        if (error instanceof ExactHistoryLimitError) throw new ExactDebtError("Exact inventory read resource limit exceeded");
+        throw error;
+      }
       const equipmentChargesDzd = this.getProjectCharges(projectId).totalDzd;
       const parkedAssets = this.repo.listAssets().filter(row => row.currentProjectId === projectId);
       return { projectId, chargedMaterialsDzd, equipmentChargesDzd,
