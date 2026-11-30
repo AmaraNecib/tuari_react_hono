@@ -1,9 +1,10 @@
 import { fork, type ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { createRequire } from "node:module"
 import { performance } from "node:perf_hooks"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { expect, test } from "@playwright/test"
 import { BOOTSTRAP_SETUP_KEY, bootstrapOrSignIn } from "./helpers/session"
@@ -19,6 +20,9 @@ test.use({ baseURL: `http://127.0.0.1:${webPort}` })
 let fixture: Awaited<ReturnType<typeof prepareVite8ProductionSmoke>> | undefined
 
 test.beforeAll(async () => {
+  // API startup alone may take 90 seconds; this hook also builds the frontend.
+  // Keep the setup budget local so the default CI config applies it too.
+  test.setTimeout(180_000)
   fixture = await prepareVite8ProductionSmoke()
 })
 test.afterAll(async () => {
@@ -123,6 +127,25 @@ export async function prepareVite8ProductionSmoke() {
   if (existsSync(databasePath)) throw new Error(`Refusing to reuse synthetic database ${databasePath}`)
   mkdirSync(resolve(root, "apps/api/data"), { recursive: true })
   setEnv("APP_DB_PATH", databasePath)
+  const outDir = mkdtempSync(join(tmpdir(), "tuari-vite8-production-"))
+  const close = async () => {
+    try {
+      if (previewServer) await previewServer.close()
+    } finally {
+      try {
+        if (managedApi) await stopSyntheticApi(managedApi)
+      } finally {
+        try {
+          rmSync(outDir, { recursive: true, force: true })
+        } finally {
+          for (const [name, value] of previousEnv) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }
+      }
+    }
+  }
   try {
     managedApi = await startSyntheticApi(databasePath)
 
@@ -140,6 +163,7 @@ export async function prepareVite8ProductionSmoke() {
     await build({
       root: webRoot,
       configFile,
+      build: { outDir },
       plugins: [{
         name: "capture-vite8-production-route-graph",
         generateBundle(_options, bundle) {
@@ -193,29 +217,15 @@ export async function prepareVite8ProductionSmoke() {
     previewServer = await preview({
       root: webRoot,
       configFile,
+      build: { outDir },
       preview: { host: "127.0.0.1", port: webPort, strictPort: true },
     })
     expect(previewServer.httpServer.listening).toBe(true)
     const ready = await fetch(webUrl)
     expect(ready.status).toBe(200)
-    return {
-      webUrl,
-      async close() {
-        if (previewServer) await previewServer.close()
-        if (managedApi) await stopSyntheticApi(managedApi)
-        for (const [name, value] of previousEnv) {
-          if (value === undefined) delete process.env[name]
-          else process.env[name] = value
-        }
-      },
-    }
+    return { webUrl, close }
   } catch (error) {
-    if (previewServer) await previewServer.close()
-    if (managedApi) await stopSyntheticApi(managedApi)
-    for (const [name, value] of previousEnv) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
+    await close()
     throw error
   }
 }
