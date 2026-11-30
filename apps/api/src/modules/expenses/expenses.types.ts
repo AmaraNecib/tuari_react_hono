@@ -180,6 +180,13 @@ export type ExpenseAudit = MutationAuditContext;
 
 // --- Typed errors ---
 
+export class ExpenseCreateConflictError extends Error {
+  constructor(public readonly expenseId: string) {
+    super(`Expense create request ${expenseId} conflicts with an existing expense`);
+    this.name = "ExpenseCreateConflictError";
+  }
+}
+
 export class ExpenseNotFoundError extends Error {
   constructor(public readonly expenseId: string) {
     super(`Expense ${expenseId} not found`);

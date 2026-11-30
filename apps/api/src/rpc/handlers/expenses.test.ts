@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExpensesModule } from "../../modules/expenses/expenses-module.interface";
 import {
   ExpenseAlreadyVoidedError,
+  ExpenseCreateConflictError,
   ExpenseInvalidAmountError,
   ExpenseNotFoundError,
 } from "../../modules/expenses/expenses.types";
@@ -68,6 +69,7 @@ describe("expense mutation handlers", () => {
     for (const [error, code] of [
       [new ExpenseNotFoundError(id), "NOT_FOUND"],
       [new ExpenseAlreadyVoidedError(id), "CONFLICT"],
+      [new ExpenseCreateConflictError(id), "CONFLICT"],
       [new ExpenseInvalidAmountError(0), "BAD_REQUEST"],
     ] as const) {
       const operation = vi.fn().mockRejectedValue(error);

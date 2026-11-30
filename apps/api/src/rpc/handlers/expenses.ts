@@ -2,14 +2,14 @@ import { implement, ORPCError } from "@orpc/server";
 import crypto from "node:crypto";
 
 import type { ExpensesModule } from "../../modules/expenses/expenses-module.interface";
-import { ExpenseAlreadyVoidedError, ExpenseInvalidAmountError, ExpenseNotFoundError } from "../../modules/expenses/expenses.types";
+import { ExpenseAlreadyVoidedError, ExpenseCreateConflictError, ExpenseInvalidAmountError, ExpenseNotFoundError } from "../../modules/expenses/expenses.types";
 import type { CreateExpenseInput, ExpenseListFilters, UpdateExpenseInput, VoidExpenseInput } from "../../modules/expenses/expenses.types";
 import type { RpcContext } from "../context";
 import type { RpcMiddleware } from "../rpc-middleware";
 
 function mapExpenseError(error: unknown): unknown {
   if (error instanceof ExpenseNotFoundError) return new ORPCError("NOT_FOUND", { message: error.message });
-  if (error instanceof ExpenseAlreadyVoidedError) return new ORPCError("CONFLICT", { message: error.message });
+  if (error instanceof ExpenseAlreadyVoidedError || error instanceof ExpenseCreateConflictError) return new ORPCError("CONFLICT", { message: error.message });
   if (error instanceof ExpenseInvalidAmountError) return new ORPCError("BAD_REQUEST", { message: error.message });
   return error;
 }
