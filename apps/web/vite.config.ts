@@ -90,6 +90,8 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
+    // Preserve Vite 7's emitted-syntax floor instead of raising it implicitly.
+    target: ["chrome107", "edge107", "firefox104", "safari16"],
     // Home-view chunk is now split per-section (issue #286); keep the
     // warning ceiling above the remaining shared app chunks.
     chunkSizeWarningLimit: 400,

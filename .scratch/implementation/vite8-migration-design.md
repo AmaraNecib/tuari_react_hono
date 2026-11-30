@@ -6,6 +6,10 @@ This work uses the isolated worktree `D:/worktrees/tuari_react_hono/t3-fda16603-
 
 The parent completed transitive vetting and installed the frozen Vite 8 lockfile. This lane has not changed `apps/web/package.json` or `pnpm-lock.yaml`. The config migration and output assertions passed the focused build, dev-server, and type checks recorded below.
 
+## Preserved emitted-syntax baseline
+
+The first independent review identified that leaving Vite 8's new default target implicit could raise the browser/WebView syntax floor. The parent inspected the installed Vite 7.3.7 constant and pinned its exact targets: Chrome 107, Edge 107, Firefox 104 and Safari 16. This preserves the prior compiler target; it does not declare new browser support or prove all application APIs work on those versions. The affected production HTML/chunk/font tests passed again with this target through the heavy-work queue. No installer certification is claimed.
+
 ## Current package state
 
 The parent's current `apps/web/package.json` pins Vite `8.3.8`, `@vitejs/plugin-react-swc` `4.3.0`, `@tailwindcss/vite` `4.2.2`, and Tailwind CSS `4.2.2`. The generated lock resolves those versions with Vitest `5.1.0`.
