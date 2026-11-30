@@ -6,7 +6,7 @@ import { expect, test } from "./helpers/test"
 
 import { bootstrapOrSignIn } from "./helpers/session"
 
-installManagedApiLifecycle()
+installManagedApiLifecycle(90_000)
 
 /**
  * Backup status surface (#439) + backup-folder setting (#436).
@@ -17,7 +17,7 @@ installManagedApiLifecycle()
  * chosen folder is actually written where the next sidecar start reads it.
  * The state-specific rendering is covered by the component tests.
  */
-test.describe.configure({ mode: "serial" })
+test.describe.configure({ mode: "serial", timeout: 90_000 })
 
 test("settings system tab shows the backup status and folder setting", async ({ page }) => {
   await bootstrapOrSignIn(page)
@@ -30,6 +30,54 @@ test("settings system tab shows the backup status and folder setting", async ({ 
   await expect(page.getByRole("heading", { name: "النسخ الاحتياطي اليومي" })).toBeVisible()
   await expect(page.getByRole("heading", { name: "مجلد النسخ الاحتياطي" })).toBeVisible()
   await expect(page.getByRole("button", { name: "حفظ المسار" })).toBeVisible()
+})
+
+test("an existing workspace requires owner confirmation before backups resume", async ({ page }) => {
+  let selectedIntent: string | undefined
+  let confirmationResult: { success: boolean; lineageStatus?: string } | undefined
+  page.on("request", request => {
+    if (request.url().endsWith("/rpc/confirmWorkspaceLineage")) {
+      selectedIntent = request.postDataJSON()?.json?.intent
+    }
+  })
+  page.on("response", response => {
+    if (response.url().endsWith("/rpc/confirmWorkspaceLineage")) {
+      void response.json().then(body => { confirmationResult = body.json })
+    }
+  })
+  let initialStatus = true
+  await page.route("**/rpc/backupStatus", async route => {
+    if (!initialStatus) {
+      await route.continue()
+      return
+    }
+    initialStatus = false
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        json: {
+          lastSuccessAt: null,
+          lastBackupPath: null,
+          lastFailure: null,
+          backupsRootPath: "/synthetic/backups",
+          retention: { daily: 14, weekly: 8, monthly: 6 },
+          lineageStatus: "confirmation_required",
+        },
+        meta: [],
+      }),
+    })
+  })
+  await bootstrapOrSignIn(page)
+  await page.getByRole("link", { name: "الإعدادات" }).first().click()
+  await page.getByRole("button", { name: "النظام" }).click()
+  await expect(page.getByRole("heading", { name: "أكد هوية مساحة العمل للنسخ الاحتياطي" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "هذه نسخة مستقلة، ابدأ سجلًا جديدًا" })).toBeVisible()
+  await page.getByRole("button", { name: "هذه نسخة مستقلة، ابدأ سجلًا جديدًا" }).click()
+  await expect.poll(() => selectedIntent).toBe("independent-copy")
+  await expect.poll(() => confirmationResult?.success).toBe(true)
+  await expect.poll(() => confirmationResult?.lineageStatus).toBe("ready")
+  await expect(page.getByRole("heading", { name: "أكد هوية مساحة العمل للنسخ الاحتياطي" })).toBeHidden()
 })
 
 test("the chosen folder is persisted for the next start", async ({ page }) => {

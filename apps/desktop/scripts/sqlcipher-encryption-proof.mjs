@@ -40,6 +40,7 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -64,6 +65,7 @@ export const SQLITE_HEADER_MAGIC = Buffer.from("SQLite format 3\u0000", "latin1"
 export const BACKUP_DIRECTORY_NAME_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 const DATABASE_FILE_NAME = "tuari.sqlite";
+const LINEAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The marker that makes a folder OURS, per `backup.service.ts`. */
 const BACKUP_MARKER_FILE_NAME = "snapshot.json";
 const SIDECAR_ENTRY = path.join("dist", "index.cjs");
@@ -153,8 +155,9 @@ export function requiredRuntimeFiles(runtimeDir, nodeExe) {
  * Newest daily-backup database under a backups root, or null.
  *
  * Mirrors the layout the API owns: `backup.service.ts` / `backup.policy.ts`
- * write one `YYYY-MM-DD` folder per run holding `tuari.sqlite` plus the
- * `snapshot.json` marker, and treat only a marked folder as a snapshot. If that
+ * write `<lineage UUID>/YYYY-MM-DD/tuari.sqlite` with a matching namespace
+ * claim and snapshot marker. The expected UUID comes from the keyed live
+ * database, never an arbitrary directory. If that
  * layout changes, this returns null and the job goes red — the duplication
  * fails closed, which is the right failure for a gate.
  *
@@ -164,27 +167,33 @@ export function requiredRuntimeFiles(runtimeDir, nodeExe) {
  * the folder layout is a project decision that can change, so this copy carries
  * real drift risk and is mitigated only by failing closed.
  */
-export function findSnapshotDatabase(backupsRoot, { readdir = readdirSync } = {}) {
-  if (!existsSync(backupsRoot)) return null;
+export function findSnapshotDatabase(backupsRoot, { lineageId, readdir = readdirSync } = {}) {
+  if (typeof lineageId !== "string" || !LINEAGE_ID_PATTERN.test(lineageId)) return null;
+  const namespace = path.join(backupsRoot, lineageId);
+  if (!existsSync(namespace)) return null;
+  try {
+    const claim = JSON.parse(readFileSync(path.join(namespace, ".tuari-lineage.json"), "utf8"));
+    if (claim.version !== 1 || claim.lineageId !== lineageId) return null;
+  } catch { return null; }
 
-  const folders = readdir(backupsRoot, { withFileTypes: true })
+  const folders = readdir(namespace, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && BACKUP_DIRECTORY_NAME_PATTERN.test(entry.name))
     .map((entry) => entry.name)
     .sort();
 
   for (let index = folders.length - 1; index >= 0; index -= 1) {
-    const folder = path.join(backupsRoot, folders[index]);
+    const folder = path.join(namespace, folders[index]);
     const candidate = path.join(folder, DATABASE_FILE_NAME);
-    if (!existsSync(candidate)) continue;
-    // A dated folder with a database file in it is not a backup. The marker is
-    // what the app itself requires before it will call a folder ours.
-    if (!existsSync(path.join(folder, BACKUP_MARKER_FILE_NAME))) continue;
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+    try {
+      const marker = JSON.parse(readFileSync(path.join(folder, BACKUP_MARKER_FILE_NAME), "utf8"));
+      if (marker.app !== "tuari" || marker.format !== 1 || marker.databaseFile !== DATABASE_FILE_NAME
+        || marker.lineageId !== lineageId) continue;
+    } catch { continue; }
     return candidate;
   }
-
   return null;
 }
-
 export function parseArgs(argv) {
   const options = {
     runtimeDir: DEFAULT_RUNTIME_DIR,
@@ -507,13 +516,13 @@ export async function waitForHealth(port, { timeoutMs, child, transcript }) {
   throw new Error(`sidecar did not answer /health within ${timeoutMs}ms\n${transcript()}`);
 }
 
-async function waitForSnapshot(backupsRoot, { timeoutMs, child, transcript }) {
+async function waitForSnapshot(backupsRoot, { timeoutMs, child, transcript, lineageId }) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`sidecar exited (${child.exitCode}) before writing a daily backup\n${transcript()}`);
     }
-    const found = findSnapshotDatabase(backupsRoot);
+    const found = findSnapshotDatabase(backupsRoot, { lineageId });
     if (found) return found;
     await delay(250);
   }
@@ -685,14 +694,27 @@ export async function runProof(options, { log = console.log } = {}) {
     );
     const liveTables = keyedTableNames(liveDb);
     assertApplicationRows(keyedApplicationRows(liveDb), "sidecar database");
-    results.push(`sidecar initialized ${liveTables.length} application tables in ${liveSize} encrypted bytes and returned all five persisted schema rows`);
+    results.push(`sidecar initialized ${liveTables.length} application tables in ${liveSize} encrypted bytes and returned the expected persisted schema rows`);
 
+    const readLineageId = (databasePath) => JSON.parse(runBundledNode(nodeExe, runtimeDir, READ_ROWS_PROBE_SOURCE, {
+      TUARI_PROOF_DB: databasePath,
+      TUARI_PROOF_KEY: key,
+      TUARI_PROOF_SQL: "SELECT lineage_id FROM workspace_lineage WHERE singleton = 1",
+    }) || "[]")[0]?.lineage_id;
+    const lineageId = readLineageId(liveDb);
+    if (typeof lineageId !== "string" || !LINEAGE_ID_PATTERN.test(lineageId)) {
+      throw new Error("the live application database did not persist a valid workspace lineage");
+    }
     const snapshot = await waitForSnapshot(backupsRoot, {
+      lineageId,
       timeoutMs: options.backupTimeoutMs,
       child,
       transcript,
     });
     const snapshotSize = assertNotPlaintextDatabase(snapshot, "daily backup");
+    if (readLineageId(snapshot) !== lineageId) {
+      throw new Error("the daily backup database lineage does not match the live workspace");
+    }
     const snapshotTables = keyedTableNames(snapshot);
     assertApplicationRows(keyedApplicationRows(snapshot), "daily backup");
     // The backup is a `VACUUM INTO` copy of the live database, so every table
@@ -715,7 +737,7 @@ export async function runProof(options, { log = console.log } = {}) {
         + `(the backup has [${snapshotTables.join(", ")}])`,
       );
     }
-    results.push(`daily backup ${path.relative(backupsRoot, snapshot)} is ${snapshotSize} encrypted bytes and returned all five persisted schema rows`);
+    results.push(`daily backup ${path.relative(backupsRoot, snapshot)} is ${snapshotSize} encrypted bytes and returned the expected persisted schema rows`);
     for (const [databasePath, databaseLabel] of [[liveDb, "sidecar database"], [snapshot, "daily backup"]]) {
       for (const [mode, probeKey, label] of [
         ["wrong-key", `wrong-${randomBytes(16).toString("hex")}`, "wrong key"],

@@ -21,7 +21,7 @@ async function run(args: string[], restore: (...args: unknown[]) => unknown) {
   await import("./restore-standalone-snapshot.cli");
 }
 
-it.each([[[]], [["snapshot"]], [["snapshot", "destination", "extra"]]])("prints usage and exits for invalid args %j", async args => {
+it.each([[[]], [["snapshot"]], [["snapshot", "destination"]], [["snapshot", "destination", "extra"]]])("prints usage and exits for invalid args %j", async args => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const restore = vi.fn();
   await run(args, restore);
@@ -35,15 +35,15 @@ it.each([undefined, "secret-key"])("restores with resolved paths and the configu
   else process.env.APP_DB_KEY = key;
   const restore = vi.fn(async () => ({ verified: 3, databasePath: "/restored/tuari.sqlite" }));
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  await run(["relative-snapshot", "relative-destination"], restore);
-  expect(restore).toHaveBeenCalledWith(resolve("relative-snapshot"), resolve("relative-destination"), key ?? "");
+  await run(["relative-snapshot", "relative-destination", "--independent-copy"], restore);
+  expect(restore).toHaveBeenCalledWith(resolve("relative-snapshot"), resolve("relative-destination"), "independent-copy", key ?? "");
   expect(log).toHaveBeenCalledWith(expect.stringContaining("3 referenced files"));
   expect(process.exitCode).toBe(originalExitCode);
 });
 
 it.each([new Error("disk failed"), "unexpected rejection"])("reports restore failure %#", async failure => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await run(["snapshot", "destination"], vi.fn(async () => { throw failure; }));
+  await run(["snapshot", "destination", "--independent-copy"], vi.fn(async () => { throw failure; }));
   expect(error).toHaveBeenCalledWith(expect.stringContaining("Restore is incomplete"));
   expect(error).toHaveBeenCalledWith(failure instanceof Error ? failure.message : failure);
   expect(process.exitCode).toBe(1);

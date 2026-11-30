@@ -4,6 +4,8 @@ import {
   backupStatusSchema,
   setBackupsRootInputSchema,
   setBackupsRootResultSchema,
+  confirmWorkspaceLineageInputSchema,
+  confirmWorkspaceLineageResultSchema,
 } from "./backup";
 
 export const backupContract = {
@@ -13,6 +15,10 @@ export const backupContract = {
   setBackupsRoot: oc
     .input(setBackupsRootInputSchema)
     .output(setBackupsRootResultSchema),
+  /** Confirm whether this existing workspace keeps its history or starts a new lineage. */
+  confirmWorkspaceLineage: oc
+    .input(confirmWorkspaceLineageInputSchema)
+    .output(confirmWorkspaceLineageResultSchema),
 } as const;
 
 export type BackupContract = typeof backupContract;

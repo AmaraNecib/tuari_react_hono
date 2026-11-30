@@ -7,7 +7,8 @@ import { BetterSqlite3Executor } from "./sqlite-executor";
 import type { BetterSqliteDatabase } from "../../types/sqlite";
 
 const keys = ["fresh_exact_financial_v1", "payroll_opening_v1", "manual_debt_settlement_v1"];
-const physical = (db: BetterSqliteDatabase) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+// Shared identity metadata is attested and preserved separately by the lineage service.
+const physical = (db: BetterSqliteDatabase) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> 'workspace_lineage' ORDER BY type,name").all();
 const markers = (db: BetterSqliteDatabase) => db.prepare("SELECT slice,version FROM exact_money_schema ORDER BY slice").all();
 const unsupported = () => new Error("Unsupported manual settlement schema: a fresh disposable or fully attested settlement application database is required");
 async function construct(db: BetterSqliteDatabase, receipts = true) {

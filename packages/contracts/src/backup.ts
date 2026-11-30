@@ -42,12 +42,23 @@ export const backupStatusSchema = z.object({
   lastFailure: backupFailureSchema.nullable(),
   backupsRootPath: z.string().min(1),
   retention: backupRetentionSchema,
+  lineageStatus: z.enum(["ready", "confirmation_required"]),
 });
 
 /** Input for choosing the folder the daily snapshots are written to (#436). */
 export const setBackupsRootInputSchema = z.object({
   path: z.string().min(1),
 });
+
+/** Owner-confirmed intent for an existing or copied workspace. */
+export const confirmWorkspaceLineageInputSchema = z.object({
+  intent: z.enum(["continue", "independent-copy"]),
+});
+
+export const confirmWorkspaceLineageResultSchema = z.discriminatedUnion("success", [
+  z.object({ success: z.literal(true), lineageStatus: z.literal("ready") }),
+  z.object({ success: z.literal(false), error: z.string().min(1) }),
+]);
 
 /**
  * Result of saving the backup folder.

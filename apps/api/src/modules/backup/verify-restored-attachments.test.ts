@@ -15,7 +15,7 @@ it("rejects same-size attachment bytes whose recorded digest differs", async () 
   db.close();
   await mkdir(join(root,"attachments"));
   await writeFile(join(root,"attachments/receipt.pdf"),bytes);
-  await expect(restoreStandaloneSnapshot(root,join(root,"restored"))).rejects.toThrow(/hash mismatch/i);
+  await expect(restoreStandaloneSnapshot(root,join(root,"restored"),"independent-copy")).rejects.toThrow(/hash mismatch/i);
 });
 
 it.each([false,true])("checks recorded legacy size without a digest, sha column=%s", async hasDigest => {
@@ -26,9 +26,9 @@ it.each([false,true])("checks recorded legacy size without a digest, sha column=
   db.close();
   await mkdir(join(root,"attachments"));
   await writeFile(join(root,"attachments/receipt.pdf"),"original");
-  expect(await restoreStandaloneSnapshot(root,join(root,"intact"))).toMatchObject({verified:1});
+  expect(await restoreStandaloneSnapshot(root,join(root,"intact"),"independent-copy")).toMatchObject({verified:1});
   for(const [label,content] of [["empty",""],["truncated","orig"]]) {
     await writeFile(join(root,"attachments/receipt.pdf"),content!);
-    await expect(restoreStandaloneSnapshot(root,join(root,label!))).rejects.toThrow(/size mismatch/i);
+    await expect(restoreStandaloneSnapshot(root,join(root,label!),"independent-copy")).rejects.toThrow(/size mismatch/i);
   }
 });
