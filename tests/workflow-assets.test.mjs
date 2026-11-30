@@ -40,7 +40,7 @@ test('branch workflow doc and PR templates stay aligned', async () => {
   const agentTemplate = await readRepoFile('.github/PULL_REQUEST_TEMPLATE/agent-branch.md');
   const integrationTemplate = await readRepoFile('.github/PULL_REQUEST_TEMPLATE/integration-branch.md');
 
-  assert.equal(packageJson.scripts['check:workflow-assets'], 'node --test ./tests/workflow-assets.test.mjs ./tests/nightly-tag-build-identity.test.mjs');
+  assert.equal(packageJson.scripts['check:workflow-assets'], 'node --test ./tests/workflow-assets.test.mjs ./tests/nightly-tag-build-identity.test.mjs ./tests/preview-tag-security.test.mjs');
   assert.match(packageJson.scripts.lint, /check:workflow-assets/);
   assert.match(readme, /docs\/branch-workflow\.md/);
   assert.match(readme, /plans\/tuari-multi-agent-delivery-plan\.md/);
@@ -115,18 +115,22 @@ test('metadata workflow routes preview, stable and beta tags to the expected cha
   assert.ok(blocks.length >= 2, 'workflow must contain channel and parameter blocks');
   for (const [tag, channel, asset] of [
     ['v1.0.0-preview.1', 'preview', 'tuari-1.0.0-preview.1-preview.update'],
+    ['v1.0.0-preview', 'preview', 'tuari-1.0.0-preview-preview.update'],
+    ['v1.0.0-preview-rc.1', 'preview', 'tuari-1.0.0-preview-rc.1-preview.update'],
+    ['v1.0.0-Preview.1', 'preview', 'tuari-1.0.0-Preview.1-preview.update'],
     ['v1.0.0', 'stable', 'update-1.0.0.update'],
     ['v1.0.0-beta.1', 'beta', 'update-1.0.0-beta.1.update'],
   ]) {
     const dir = await mkdtemp(path.join(tmpdir(), 'tag-routing-'));
     const output = path.join(dir, 'channel.txt').replaceAll('\\', '/');
     const env = { ...process.env, GITHUB_OUTPUT: output, INPUT_TAG_REF: `refs/tags/${tag}` };
-    const classify = spawnSync('bash', ['-c', blocks[0]], { env, encoding: 'utf8' });
+    const classify = spawnSync('bash', ['-e', '-c', blocks[0]], { env, encoding: 'utf8', cwd: rootDir });
     assert.equal(classify.status, 0, classify.stderr);
     const classified = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map((line) => line.split('=')));
     assert.equal(classified.channel, channel);
     const paramsOutput = path.join(dir, 'params.txt').replaceAll('\\', '/');
-    const params = spawnSync('bash', ['-c', blocks[1]], {
+    const params = spawnSync('bash', ['-e', '-c', blocks[1]], {
+      cwd: rootDir,
       env: { ...env, GITHUB_OUTPUT: paramsOutput, NEEDS_CHANNEL: classified.channel,
         NEEDS_MIN_VERSION: classified.min_version, TAG_REF: `refs/tags/${tag}`, TAG_NAME: tag,
         REPO: 'AmaraNecib/tuari_react_hono' },
@@ -138,6 +142,18 @@ test('metadata workflow routes preview, stable and beta tags to the expected cha
     assert.equal(values.version, tag.slice(1));
     assert.equal(values.update_url, `https://github.com/AmaraNecib/tuari_react_hono/releases/download/${tag}/${asset}`);
   }
+});
+
+test('release shell blocks never interpolate tag-derived strings as source code', async () => {
+  const source = await readRepoFile('.github/workflows/release.yml');
+  const blocks = [...source.matchAll(/^        run: (?:\|\n((?:          .*\n|\n)+)|([^\n]+))/gm)];
+  assert.ok(blocks.length > 0);
+  for (const block of blocks) {
+    assert.doesNotMatch(block[1] ?? block[2], /\$\{\{[^}\n]*(?:github\.ref_name|outputs\.version|outputs\.channel)[^}\n]*\}\}/);
+  }
+  assert.match(source, /contains\(github\.ref_name, '-preview'\)/);
+  assert.match(source, /node scripts\/is-preview-tag\.mjs/);
+  assert.match(await readRepoFile('.github/workflows/release-metadata.yml'), /node scripts\/is-preview-tag\.mjs/);
 });
 
 test('publish workflows run the installer smoke test after packaging and before the upload', async () => {

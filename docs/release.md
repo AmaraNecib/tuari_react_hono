@@ -103,7 +103,8 @@ version from the dispatch input before building, then deletes and recreates the
 dispatched commit).
 
 `release.yml` takes the version from the tag, patches the Tauri app version,
-and requires the tag to be an ancestor of `main`. A `-preview.` tag uses the
+and requires the tag to be an ancestor of `main`. A tag containing `-preview`
+case-insensitively uses the
 `preview` environment and metadata channel, creates a prerelease, and cannot
 become GitHub's latest stable release. Other version tags retain the stable
 channel. Release metadata is attached to that GitHub release; this workflow
