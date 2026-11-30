@@ -7,7 +7,7 @@ import { sessionQueryKey } from "@/features/app-shell/workspace-keys"
 import { useExactDebtDetail, useExactDebtSummary } from "@/features/debts/debts-exact-queries"
 import { settlementClientPrefix } from "@/features/debts/settlement-client"
 import { transferHistoryKeys } from "./transfer-history-hooks"
-import { useExactInventoryAction, type ExactInventoryAction } from "./inventory-exact-queries"
+import { useExactInventoryAction, useExactInventoryInvoices, useExactInventoryOutbounds, type ExactInventoryAction } from "./inventory-exact-queries"
 import { exactCommercePrefix } from "@/features/shared/exact-commerce-queries"
 
 const clients: QueryClient[] = []
@@ -150,6 +150,39 @@ it("refreshes filtered and location transfer history without refetching debt rea
   expect(query.getQueryState(otherHistoryKey)?.isInvalidated).toBe(false)
   expect(query.getQueryState(detailKey)?.isInvalidated).toBe(false)
   expect(debt.result.current.data).toEqual({ balance: 100 })
+})
+
+it("fetches the saved commerce client once and still refreshes other clients for that owner", async () => {
+  const { query, wrapper, inventoryClient } = fixture()
+  const otherClient = {
+    listInvoices: vi.fn(async () => []),
+    listOutbounds: vi.fn(async () => []),
+  } as unknown as ExactInventoryClient
+  const currentClient = {
+    ...inventoryClient,
+    listInvoices: vi.fn(async () => []),
+    listOutbounds: vi.fn(async () => []),
+  } as unknown as ExactInventoryClient
+  const currentInvoices = renderHook(() => useExactInventoryInvoices(currentClient), { wrapper })
+  const currentOutbounds = renderHook(() => useExactInventoryOutbounds(currentClient), { wrapper })
+  const otherInvoices = renderHook(() => useExactInventoryInvoices(otherClient), { wrapper })
+  const otherOutbounds = renderHook(() => useExactInventoryOutbounds(otherClient), { wrapper })
+  const otherOwnerKey = [...exactCommercePrefix(currentClient), "other", "invoices"]
+  query.setQueryData(otherOwnerKey, [])
+  const mutation = renderHook(() => useExactInventoryAction(currentClient), { wrapper })
+  await waitFor(() => expect(currentInvoices.result.current.data).toEqual([]))
+  await waitFor(() => expect(currentOutbounds.result.current.data).toEqual([]))
+  await waitFor(() => expect(otherInvoices.result.current.data).toEqual([]))
+  await waitFor(() => expect(otherOutbounds.result.current.data).toEqual([]))
+
+  await act(async () => { await mutation.result.current.mutateAsync(payment) })
+  await waitFor(() => expect(currentInvoices.result.current.data).toEqual([]))
+  await waitFor(() => expect(otherOutbounds.result.current.data).toEqual([]))
+  expect(currentClient.listInvoices).toHaveBeenCalledTimes(2)
+  expect(currentClient.listOutbounds).toHaveBeenCalledTimes(2)
+  expect(otherClient.listInvoices).toHaveBeenCalledTimes(2)
+  expect(otherClient.listOutbounds).toHaveBeenCalledTimes(2)
+  expect(query.getQueryState(otherOwnerKey)?.isInvalidated).toBe(false)
 })
 
 const invoiceInput = {

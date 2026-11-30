@@ -14,12 +14,19 @@ export type ExactInventoryAction =
 export async function invalidateExactInventoryDebtQueries(
   queries: QueryClient,
   owner: string,
-  refresh = { debts: true, settlements: true, transferHistory: true, commerceDebtViews: true },
+  refresh: {
+    debts: boolean
+    settlements: boolean
+    transferHistory: boolean
+    commerceDebtViews?: boolean
+    excludeCommerceScope?: number
+  } = { debts: true, settlements: true, transferHistory: true, commerceDebtViews: true },
 ) {
   await queries.invalidateQueries({
     predicate: query => {
       const key = query.queryKey
-      const commerceDebtView = refresh.commerceDebtViews && key[0] === "phase1" && key[1] === "workspace" && key[2] === "exact-commerce" && key[4] === owner
+      const commerceDebtView = refresh.commerceDebtViews && key[0] === "phase1" && key[1] === "workspace" && key[2] === "exact-commerce"
+        && key[3] !== refresh.excludeCommerceScope && key[4] === owner
         && ["invoices", "invoice", "outbounds", "outbound"].includes(String(key[5]))
       const exactDebt = refresh.debts && key[0] === "phase1" && key[1] === "workspace" && key[2] === "debts-exact" && key[4] === owner
       const settlement = refresh.settlements && key[0] === "manual-settlement" && key[3] === owner
@@ -85,6 +92,7 @@ export function useExactInventoryAction(client: ExactInventoryClient) {
       transferHistory: true,
       commerceDebtViews: command.kind === "createInvoice" || command.kind === "recordPayment"
         || command.kind === "recordOutboundPayment" || command.kind === "createOutbound",
+      excludeCommerceScope: exactCommercePrefix(client)[3],
     })
   })
 }
