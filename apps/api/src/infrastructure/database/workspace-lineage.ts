@@ -87,8 +87,9 @@ export function createWorkspaceLineage(
     lineageId = readLineageId(database);
     if (isNewWorkspace) {
       if (lineageId === null) {
-        lineageId = randomUUID();
-        writeLineageId(database, lineageId);
+        const nextId = randomUUID();
+        writeLineageId(database, nextId);
+        lineageId = nextId;
       }
       confirmed = true;
     }

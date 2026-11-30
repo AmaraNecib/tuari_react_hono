@@ -54,6 +54,25 @@ describe("workspace lineage", () => {
     }
   });
 
+  it("does not expose a new identity when its initial persistence fails", () => {
+    const workspace = open("workspace.sqlite");
+    const db = createDatabaseConnection(workspace.path, "");
+    try {
+      db.exec(`CREATE TABLE workspace_lineage (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1), lineage_id TEXT NOT NULL
+      );
+      CREATE TRIGGER reject_lineage BEFORE INSERT ON workspace_lineage
+      BEGIN SELECT RAISE(ABORT, 'lineage write blocked'); END;`);
+      const lineage = createWorkspaceLineage(db, true);
+      expect(lineage.getState()).toMatchObject({
+        status: "confirmation_required", lineageId: null, reason: "lineage write blocked",
+      });
+      expect(db.prepare("SELECT * FROM workspace_lineage").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("does not trust copied durable metadata until the owner confirms intent", () => {
     const first = open("workspace.sqlite");
     const db = createDatabaseConnection(first.path, "");
