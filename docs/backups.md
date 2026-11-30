@@ -46,6 +46,13 @@ is required on every process start because a file copy preserves the UUID; the
 app cannot distinguish a move or restore from a fork by inspecting the file or
 its path. Backups stay blocked until the owner confirms.
 
+If the lineage table has an incompatible layout, neither confirmation action
+rewrites it. Settings reports that the table was preserved and backups remain
+blocked; the rest of the app stays usable. Ask the workspace administrator to
+review the metadata. Automatic schema repair is not supported. A missing or
+invalid UUID in the expected table layout can be replaced through the explicit
+independent-copy action.
+
 Backups live in a per-lineage subdirectory beneath the configured root. This
 keeps same-date backups from separate databases apart, and retention only
 prunes snapshots in the active lineage. Existing untagged or foreign-lineage

@@ -467,7 +467,7 @@ export const createBackupService = (
         lastBackupPath: null,
         lastSuccessAt: null,
         lastFailure: state?.status === "confirmation_required"
-          ? { at: now().toISOString(), reason: "workspace lineage confirmation required" }
+          ? { at: now().toISOString(), reason: state.reason || "workspace lineage confirmation required" }
           : null,
       };
     }

@@ -39,21 +39,31 @@ export function claimNewWorkspaceDatabase(databasePath: string): boolean {
   return true;
 }
 
-function readLineageId(database: BetterSqliteDatabase): string | null {
-  try {
-    const row = database.prepare(
-      "SELECT lineage_id FROM workspace_lineage WHERE singleton = 1",
-    ).get() as { lineage_id?: unknown } | undefined;
-    const parsed = lineageIdSchema.safeParse(row?.lineage_id);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+function assertLineageLayout(database: BetterSqliteDatabase): void {
+  const columns = database.prepare("PRAGMA table_info(workspace_lineage)").all() as Array<{
+    name: string; type: string; pk: number; notnull: number;
+  }>;
+  const singleton = columns.find(column => column.name === "singleton");
+  const identity = columns.find(column => column.name === "lineage_id");
+  if (singleton?.type.toUpperCase() !== "INTEGER" || singleton.pk !== 1
+    || identity?.type.toUpperCase() !== "TEXT" || identity.notnull !== 1) {
+    throw new Error("Workspace lineage metadata has an incompatible table layout. Backups are blocked and the existing table was preserved. Ask the workspace administrator to review the metadata; no automatic repair was attempted.");
   }
+}
+
+function readLineageId(database: BetterSqliteDatabase): string | null {
+  assertLineageLayout(database);
+  const row = database.prepare(
+    "SELECT lineage_id FROM workspace_lineage WHERE singleton = 1",
+  ).get() as { lineage_id?: unknown } | undefined;
+  const parsed = lineageIdSchema.safeParse(row?.lineage_id);
+  return parsed.success ? parsed.data : null;
 }
 
 function writeLineageId(database: BetterSqliteDatabase, lineageId: string): void {
   const parsed = lineageIdSchema.parse(lineageId);
   database.exec(LINEAGE_TABLE);
+  assertLineageLayout(database);
   database.prepare(`
     INSERT INTO workspace_lineage(singleton, lineage_id) VALUES (1, ?)
     ON CONFLICT(singleton) DO UPDATE SET lineage_id = excluded.lineage_id
@@ -103,8 +113,9 @@ export function createWorkspaceLineage(
           }
           lineageId = current;
         } else {
-          lineageId = randomUUID();
-          writeLineageId(database, lineageId);
+          const nextId = randomUUID();
+          writeLineageId(database, nextId);
+          lineageId = nextId;
         }
         identityReadFailure = null;
         confirmed = true;

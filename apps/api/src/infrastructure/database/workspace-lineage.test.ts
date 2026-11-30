@@ -89,16 +89,33 @@ describe("workspace lineage", () => {
     }
   });
 
-  it("fails closed when existing lineage metadata is absent or malformed", () => {
+  it("replaces an invalid UUID only after owner intent without changing the metadata schema", () => {
     const workspace = open("workspace.sqlite");
     const db = createDatabaseConnection(workspace.path, "");
     try {
-      db.exec("CREATE TABLE workspace_lineage (broken TEXT)");
+      createWorkspaceLineage(db, true);
+      db.prepare("UPDATE workspace_lineage SET lineage_id = ?").run("invalid");
       const lineage = createWorkspaceLineage(db, false);
-      expect(lineage.getState().status).toBe("confirmation_required");
       expect(lineage.confirm("continue").success).toBe(false);
-      expect(lineage.confirm("independent-copy").success).toBe(false);
-      expect(lineage.getState().status).toBe("confirmation_required");
+      expect(lineage.confirm("independent-copy").success).toBe(true);
+      expect(createWorkspaceLineage(db, false).getState().lineageId).toBe(lineage.getState().lineageId);
+      expect(lineage.getState().lineageId).toMatch(/^[0-9a-f-]{36}$/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("preserves an incompatible metadata table and reports why backup stays blocked", () => {
+    const workspace = open("workspace.sqlite");
+    const db = createDatabaseConnection(workspace.path, "");
+    try {
+      db.exec("CREATE TABLE workspace_lineage (broken TEXT); INSERT INTO workspace_lineage VALUES (\'preserve me\')");
+      const lineage = createWorkspaceLineage(db, false);
+      expect(lineage.getState()).toMatchObject({ status: "confirmation_required", lineageId: null, reason: expect.stringContaining("incompatible table layout") });
+      expect(lineage.confirm("continue")).toMatchObject({ success: false, reason: expect.stringContaining("existing table was preserved") });
+      expect(lineage.confirm("independent-copy")).toMatchObject({ success: false, reason: expect.stringContaining("existing table was preserved") });
+      expect(lineage.getState()).toMatchObject({ status: "confirmation_required", lineageId: null });
+      expect(db.prepare("SELECT broken FROM workspace_lineage").all()).toEqual([{ broken: "preserve me" }]);
     } finally {
       db.close();
     }
