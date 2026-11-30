@@ -1,6 +1,6 @@
 import { ExpenseAttachments } from "./expense-attachments"
 import { i18n as featureI18n } from "@/i18n"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { CreateExpenseInput, Expense, ExactExpense, ExactExpensesClient, InventoryItemDefinition, UpdateExpenseInput } from "@tuari/contracts"
@@ -104,9 +104,18 @@ function ExpenseFormView<Amount extends string | number>({
   const [stockItem, setStockItem] = useState<InventoryItemDefinition | null>(null)
   const [note, setNote] = useState("")
   const [reason, setReason] = useState("")
+  const [draftId, setDraftId] = useState(() => globalThis.crypto.randomUUID())
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const wasOpen = useRef(open)
 
   const isEdit = Boolean(expense)
-  const pending = createMutation.isPending || updateMutation.isPending
+  const pending = createMutation.isPending || updateMutation.isPending || saving
+
+  useEffect(() => {
+    if (open && !wasOpen.current) setDraftId(globalThis.crypto.randomUUID())
+    wasOpen.current = open
+  }, [open])
 
   // An edit stores only the stock item id; resolve it so the current selection
   // (including an archived one) still renders instead of a blank select.
@@ -146,12 +155,13 @@ function ExpenseFormView<Amount extends string | number>({
   }
 
   const close = (next: boolean) => {
+    if (!next && (pending || savingRef.current)) return
     if (!next) resetForm()
     onOpenChange(next)
   }
 
   const handleSubmit = async () => {
-    if (!hasValidAmount || pending) return
+    if (!hasValidAmount || pending || savingRef.current) return
     const expenseDate = date ? toAlgeriaDayBoundaryIso(date, "start") : undefined
     if (!expenseDate) return
 
@@ -166,6 +176,8 @@ function ExpenseFormView<Amount extends string | number>({
       note: note.trim() || null,
     }
 
+    savingRef.current = true
+    setSaving(true)
     try {
       if (expense) {
         await updateMutation.mutateAsync({
@@ -174,13 +186,16 @@ function ExpenseFormView<Amount extends string | number>({
           reason: reason.trim() || null,
         })
       } else {
-        await createMutation.mutateAsync(base)
+        await createMutation.mutateAsync({ id: draftId, ...base })
       }
     } catch {
       // The mutation's onError already surfaced the failure toast. Swallow the
       // rejection here so the submit path never leaks an unhandled rejection;
       // the dialog stays open with the user's input intact.
       return
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
 
     resetForm()
@@ -189,12 +204,12 @@ function ExpenseFormView<Amount extends string | number>({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto">
+      <DialogContent showCloseButton={!pending} className="max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t("expenses.form.editTitle") : t("expenses.form.createTitle")}</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <fieldset disabled={pending} className="min-w-0 space-y-4 border-0 p-0">
           {exact ? (
             <CurrencyAmountInput exact label={t("expenses.form.amount")} placeholder="0" value={amount} onChange={setAmount}
               error={amount.trim() && !hasValidAmount ? featureI18n.t("featureCopy.expenseFormDialog.invalidAmount") : undefined} />
@@ -282,6 +297,7 @@ function ExpenseFormView<Amount extends string | number>({
               usage={{ surface: "STOCK_REFERENCE" }}
               value={stockItem}
               onChange={setStockItem}
+              disabled={pending}
               emptyLabel={t("expenses.form.none")}
             />
           </div>
@@ -313,10 +329,10 @@ function ExpenseFormView<Amount extends string | number>({
               />
             </label>
           ) : null}
-        </div>
+        </fieldset>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => close(false)}>
+          <Button variant="outline" disabled={pending} onClick={() => close(false)}>
             {t("common.cancel")}
           </Button>
           <Button disabled={!hasValidAmount || pending} onClick={() => void handleSubmit()}>

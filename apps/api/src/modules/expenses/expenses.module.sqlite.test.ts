@@ -81,6 +81,32 @@ describe("ExpensesModule (sqlite adapter)", () => {
     });
   });
 
+  it("returns the committed expense after the repository response is lost", async () => {
+    const originalCreate = env.repo.create.bind(env.repo)
+    const create = vi.spyOn(env.repo, "create").mockImplementationOnce(async (data, audit) => {
+      await originalCreate(data, audit)
+      throw new Error("response lost after commit")
+    })
+    const input = {
+      id: "e-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+
+    await expect(expensesModule.create(input, AUDIT)).rejects.toThrow("response lost after commit")
+    const retry = await expensesModule.create(input, { ...AUDIT, transactionId: "retry-transaction" })
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(retry.id).toBe(input.id)
+    expect(await env.rawDb.prepare(`SELECT COUNT(*) AS count FROM "expense" WHERE id = ?`).get(input.id))
+      .toMatchObject({ count: 1 })
+    await expect(expensesModule.list()).resolves.toMatchObject({
+      totals: { count: 1, total: input.amount, taggedToProject: input.amount },
+      groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
+    })
+  })
+
   it("persists the revision history across edits", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-09T10:00:00.000Z"));

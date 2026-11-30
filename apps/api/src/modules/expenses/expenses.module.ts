@@ -6,6 +6,7 @@ import type { ExpensesModule } from "./expenses-module.interface";
 import { toUtcInstant } from "./expenses.time";
 import {
   ExpenseAlreadyVoidedError,
+  ExpenseCreateConflictError,
   ExpenseInvalidAmountError,
   ExpenseNotFoundError,
 } from "./expenses.types";
@@ -43,6 +44,36 @@ export interface ExpenseAmountPolicy<Amount> {
   normalize(value: Amount): Amount;
   sum(values: Amount[]): Amount;
   compare(left: Amount, right: Amount): number;
+}
+
+function resolveCreateRetry<Amount>(
+  existing: Expense<Amount>,
+  requested: {
+    id: string;
+    currency?: "DZD";
+    amount: Amount;
+    expenseDate: string;
+    whatFor: string | null;
+    responsibleWorkerId: string | null;
+    sellerId: string | null;
+    projectId: string | null;
+    stockItemId: string | null;
+    note: string | null;
+  },
+  audit?: ExpenseAudit,
+): Expense<Amount> {
+  const matches = existing.actorUserId === (audit?.actorUserId ?? null)
+    && existing.amount === requested.amount
+    && existing.currency === requested.currency
+    && existing.expenseDate === requested.expenseDate
+    && existing.whatFor === requested.whatFor
+    && existing.responsibleWorkerId === requested.responsibleWorkerId
+    && existing.sellerId === requested.sellerId
+    && existing.projectId === requested.projectId
+    && existing.stockItemId === requested.stockItemId
+    && existing.note === requested.note;
+  if (!matches) throw new ExpenseCreateConflictError(requested.id);
+  return existing;
 }
 
 const numericAmounts: ExpenseAmountPolicy<number> = {
@@ -142,23 +173,32 @@ export function createExpenseLifecycle<Amount>(
     }
     const now = new Date().toISOString();
 
-    return repo.create(
-      {
-        id: input.id,
-        ...(amounts.currency ? { currency: amounts.currency } : {}),
-        amount,
-        expenseDate: toUtcInstant(input.expenseDate),
-        whatFor: input.whatFor ?? null,
-        responsibleWorkerId: input.responsibleWorkerId ?? null,
-        sellerId: input.sellerId ?? null,
-        projectId: input.projectId ?? null,
-        stockItemId: input.stockItemId ?? null,
-        note: input.note ?? null,
-        createdAt: now,
-        updatedAt: now,
-      },
-      audit,
-    );
+    const record = {
+      id: input.id,
+      ...(amounts.currency ? { currency: amounts.currency } : {}),
+      amount,
+      expenseDate: toUtcInstant(input.expenseDate),
+      whatFor: input.whatFor ?? null,
+      responsibleWorkerId: input.responsibleWorkerId ?? null,
+      sellerId: input.sellerId ?? null,
+      projectId: input.projectId ?? null,
+      stockItemId: input.stockItemId ?? null,
+      note: input.note ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const existing = await repo.findById(record.id);
+    if (existing) return resolveCreateRetry(existing, record, audit);
+
+    try {
+      return await repo.create(record, audit);
+    } catch (error) {
+      // The insert may have committed even when its response was lost. Read
+      // by the caller's stable ID before deciding whether the request failed.
+      const committed = await repo.findById(record.id);
+      if (committed) return resolveCreateRetry(committed, record, audit);
+      throw error;
+    }
   }
 
   async function get(id: string): Promise<ExpenseWithRevisions<Amount> | null> {

@@ -154,6 +154,41 @@ describe("ExpenseFormDialog", () => {
     )
   })
 
+  it("reuses the draft id when retrying after a create rejection", async () => {
+    createMutateAsync.mockRejectedValueOnce(new Error("response lost after commit"))
+    renderDialog()
+    fireEvent.change(screen.getByPlaceholderText("0"), { target: { value: "100" } })
+
+    fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
+    const firstId = createMutateAsync.mock.calls[0]![0].id
+
+    fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(2))
+    expect(createMutateAsync.mock.calls[1]![0].id).toBe(firstId)
+  })
+
+  it("blocks form changes and every close path while a save is pending", async () => {
+    let resolveCreate!: (value: unknown) => void
+    createMutateAsync.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = resolve }))
+    const onOpenChange = vi.fn()
+    render(
+      <ExpenseFormDialog open onOpenChange={onOpenChange} expense={null} projects={[]} employees={[]} sellers={[]} />,
+    )
+    const amount = screen.getByPlaceholderText("0") as HTMLInputElement
+    fireEvent.change(amount, { target: { value: "100" } })
+    fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
+    expect(amount.matches(":disabled")).toBe(true)
+    expect(screen.getByRole("button", { name: "إلغاء" }).hasAttribute("disabled")).toBe(true)
+    fireEvent.keyDown(document, { key: "Escape" })
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    resolveCreate({})
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
   it("keeps the dialog open and swallows a rejected submit", async () => {
     createMutateAsync.mockRejectedValueOnce(new Error("network down"))
     const onOpenChange = vi.fn()
