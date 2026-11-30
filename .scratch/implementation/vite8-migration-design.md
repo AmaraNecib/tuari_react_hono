@@ -85,6 +85,18 @@ All commands below used Node `22.14.0` and native ABI `127`. Vite resolved to `8
 
 The full web test suite, browser navigation tests, CI checks, and Tauri packaging were not run. The route check proves emitted dynamic import edges, not a browser navigation through every route. CI acceptance remains pending; this lane did not run a full suite, browser suite, Tauri build, or installer.
 
+## Test-audit follow-up at `d7d62144e467ffe00e71ceca518e571f2e21e7bb`
+
+Added a resolved-config regression test in `apps/web/src/web-hygiene/prod-html.test.ts`. It pins Vite's build target to `chrome107`, `edge107`, `firefox104`, and `safari16`. The focused Vitest command passed 1 test with 2 skipped in 6.79 seconds. Log: `.scratch/reviews/vite8/target-test-20261130-014222.log`.
+
+Added one production-preview Playwright case in `tests/e2e/vite8-production-lazy-route.spec.ts`, isolated by `tests/browser/vite8-production.config.ts`. It builds the app and checks the emitted graph, then opens the app in the installed Edge channel. The test starts the real managed API entry against a unique synthetic SQLite database and uses the existing sign-in/bootstrap helper. It does not mock API routes or bypass authentication. The test confirms that the inventory chunk is absent from requests before navigation, returns HTTP 200 after navigating through the real `دليل العناصر` link, and renders the inventory heading. It checks uncaught page errors and HTTP error responses. It filters the known oRPC `AbortError` logged when route teardown cancels stale dashboard queries, and fulfills the browser's implicit `/favicon.ico` request with 204 because the app has no favicon.
+
+The single browser case passed in 119.7 seconds under Node `22.14.0`, using the existing Edge installation. The output records `target=chrome107,edge107,firefox104,safari16`, route chunk `assets/inventory-exact-page-z-H_EKHG.js`, no initial request, and navigation response 200. Log: `.scratch/reviews/vite8/production-route-smoke-20261130-014256.log`. A post-run check confirmed ports 18437 and 18438 were free and no managed API or smoke processes remained.
+
+The focused target test, web TypeScript check, `git diff --check`, and direct ESLint run passed. The direct ESLint run covered the changed Vitest test, browser spec, browser config, and Vite configs. An earlier ESLint invocation from the web package ignored the two root-level browser files because they are outside that package's base path; the root-invoked ESLint command with `apps/web/eslint.config.mjs` checked them instead. The TypeScript check took 342.9 seconds. Logs: `.scratch/reviews/vite8/vite8-final-web-tsc-20261130-014618.log` and `.scratch/reviews/vite8/vite8-final-eslint-20261130-014618.log`.
+
+The smoke needed several corrections before it passed: use the app's Arabic link label, match Vite's complete emitted filename instead of prefixing `assets/` twice, and distinguish expected query cancellation from uncaught browser errors. Failed-run logs remain in `.scratch/reviews/vite8/`. The smoke builds production output, but it does not replace CI, the full web/browser suites, Tauri packaging, or the three independent review lenses. Those gates remain open.
+
 ## Applied lessons
 
 - Applied `testing/phantom-test-failures-after-dependency-bumps-stale-node-modules-per-checkout-worktree`: after the parent authorizes a lockfile update, verify the installed package versions in this specific worktree before trusting test results.

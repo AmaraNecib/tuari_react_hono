@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { build } from "vite";
+import { build, resolveConfig } from "vite";
 
 /**
  * Prod-HTML hygiene regression tests for issue #282.
@@ -53,6 +53,20 @@ afterAll(() => {
 });
 
 describe("web prod-HTML hygiene (#282)", () => {
+  it("keeps Vite's previous emitted-syntax target floor", async () => {
+    const config = await resolveConfig(
+      { configFile: resolve(webRoot, "vite.config.ts"), root: webRoot },
+      "build",
+    );
+
+    expect(config.build.target).toEqual([
+      "chrome107",
+      "edge107",
+      "firefox104",
+      "safari16",
+    ]);
+  });
+
   it("does not carry the impeccable dev-livereload block in index.html source", () => {
     const lower = indexHtmlSource.toLowerCase();
     for (const marker of devScriptMarkers) {
