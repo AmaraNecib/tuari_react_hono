@@ -63,25 +63,38 @@ describe("exact project cost on the selected application schema", () => {
     await graph.expenses.create({ id: randomUUID(), amount: "90071992547409.93", expenseDate: now, projectId: "project" }, audit);
     expect(cost.getProjectCost({ projectId: "project" }).item.totalAmount).toBe("90071992582536.70");
 
-    const primes = Array.from({ length: 591 }, (_, index) => index + 101)
-      .filter(candidate => Array.from({ length: Math.floor(Math.sqrt(candidate)) - 1 }, (_, index) => index + 2)
-        .every(divisor => candidate % divisor !== 0));
-    const primePurchase = graph.inventory.createInvoiceGroup({
-      requestId: "prime-source-history", warehouseId: "warehouse",
-      entries: primes.map(prime => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: prime, priceSource: { mode: "agreed-total" as const, total: "10000.00", quantity: String(prime) } })),
+    const multipliers = [
+      1000000000100011, 1000000000100077, 1000000000100083, 1000000000100149,
+      1000000000100209, 1000000000100219, 1000000000100221, 1000000000100273,
+      1000000000100279, 1000000000100363, 1000000000100371, 1000000000100411,
+      1000000000100473, 1000000000100527, 1000000000100557, 1000000000100579,
+      1000000000100617, 1000000000100627,
+    ];
+    expect(multipliers.every(multiplier => Number.isSafeInteger(6 * multiplier))).toBe(true);
+    const warehouseSources = multipliers.flatMap(multiplier => [
+      { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 2 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(2 * multiplier) } },
+      { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 3 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(3 * multiplier) } },
+    ]);
+    const warehousePurchase = graph.inventory.createInvoiceGroup({ requestId: "cross-denominator-warehouse", warehouseId: "warehouse", entries: warehouseSources, ...audit });
+    const projectPurchase = graph.inventory.createInvoiceGroup({
+      requestId: "cross-denominator-project", projectId: "project",
+      entries: [
+        ...multipliers.map(multiplier => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 6 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(6 * multiplier) } })),
+        { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 1, unitPriceDzd: "0.0050" },
+      ],
       ...audit,
     });
-    const insertTransfer = db.prepare(`INSERT INTO inventory_movement
+    const insertIncoming = db.prepare(`INSERT INTO inventory_movement
       (id,movement_type,item_type,inventory_entry_id,quantity,from_warehouse_id,to_project_id,occurred_at,created_at)
       VALUES (?,'TRANSFER','CONSUMABLE',?,1,'warehouse','project',?,?)`);
+    const insertOutgoing = db.prepare(`INSERT INTO inventory_movement
+      (id,movement_type,item_type,inventory_entry_id,quantity,from_project_id,to_warehouse_id,occurred_at,created_at)
+      VALUES (?,'TRANSFER','CONSUMABLE',?,5,'project','warehouse',?,?)`);
     db.transaction(() => {
-      for (const [index, entry] of primePurchase.entries.entries()) {
-        insertTransfer.run(`prime-transfer-${primes[index]}`, entry.id, now, now);
-      }
+      for (const [index, entry] of warehousePurchase.entries.entries()) insertIncoming.run(`cross-in-${index}`, entry.id, now, now);
+      for (const [index, entry] of projectPurchase.entries.slice(0, multipliers.length).entries()) insertOutgoing.run(`cross-out-${index}`, entry.id, now, now);
     })();
-    expect(primes).toHaveLength(100);
-    expect(primes.at(-1)).toBe(691);
-    expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("3447.53");
-    expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("3447.53");
+    expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("6.85");
+    expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("6.85");
   }, 30000);
 });

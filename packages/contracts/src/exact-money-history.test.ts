@@ -44,6 +44,51 @@ it("keeps distinct-denominator cancellation exact at a half-minor-unit boundary"
   expect(sumExactLineHistory(telescoping)).toBe("0.01");
 });
 
+it("rounds a safely bounded 301-source exact tie without denominator overflow", () => {
+  let state = 1;
+  const denominators = [2n];
+  let splits = 0;
+  while (splits < 300) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    const index = state % denominators.length;
+    const denominator = denominators[index]!;
+    const product = denominator * (denominator + 1n);
+    if (product > 9_000_000_000_000_000n) continue;
+    denominators.splice(index, 1, denominator + 1n, product);
+    splits++;
+  }
+
+  expect(denominators).toHaveLength(301);
+  expect(denominators.every(value => value <= 9_000_000_000_000_000n)).toBe(true);
+  const lines = denominators.map(denominator => ExactLine.fromDerived(
+    Money.parse("0.01"), Quantity.parse(denominator.toString()), Quantity.parse("1"),
+  ));
+  expect(sumExactLineHistory(lines)).toBe("0.01");
+});
+
+it("cancels wide-lcm accepted movement values at an exact half-minor-unit", () => {
+  // Verified 16-digit primes; 6M remains below JavaScript's safe-integer limit.
+  const multipliers = [
+    1000000000100011n, 1000000000100077n, 1000000000100083n, 1000000000100149n,
+    1000000000100209n, 1000000000100219n, 1000000000100221n, 1000000000100273n,
+    1000000000100279n, 1000000000100363n, 1000000000100371n, 1000000000100411n,
+    1000000000100473n, 1000000000100527n, 1000000000100557n, 1000000000100579n,
+    1000000000100617n, 1000000000100627n,
+  ];
+  const movementLines = multipliers.flatMap(multiplier => [
+    ExactLine.fromDerived(Money.parse("0.01"), Quantity.parse((2n * multiplier).toString()), Quantity.parse("1")),
+    ExactLine.fromDerived(Money.parse("0.01"), Quantity.parse((3n * multiplier).toString()), Quantity.parse("1")),
+    ExactLine.fromDerived(Money.parse("0.01"), Quantity.parse((6n * multiplier).toString()), Quantity.parse("-5")),
+  ]);
+  const halfMinorUnit = ExactLine.fromPrice(UnitPrice.parse("0.0050"), Quantity.parse("1"));
+
+  expect(multipliers.every(multiplier => 6n * multiplier < 9_007_199_254_740_991n)).toBe(true);
+  expect(sumExactLineHistory([...movementLines, halfMinorUnit])).toBe("0.01");
+});
+
 it("sums 100 agreed totals with distinct prime source quantities", () => {
   const primes = Array.from({ length: 591 }, (_, index) => index + 101)
     .filter(candidate => Array.from({ length: Math.floor(Math.sqrt(candidate)) - 1 }, (_, index) => index + 2)

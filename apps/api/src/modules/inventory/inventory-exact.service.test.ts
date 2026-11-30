@@ -227,6 +227,69 @@ it("reports more than ten thousand material movements with one final rounding", 
   for (let index = 0; index < 10001; index++) repo.saveMovement({ ...purchase, id: `report-transfer-${index}`, movementType: "TRANSFER", quantity: 1, fromWarehouseId: "warehouse", toWarehouseId: null, toProjectId: "project" });
   expect(inventory.getProjectContribution("project")).toMatchObject({ chargedMaterialsDzd: "50.01", totalDzd: "50.01" });
 });
+it("rounds 301 accepted recursively split purchase sources once", () => {
+  const { inventory, repo } = setup("memory");
+  let state = 1;
+  const denominators = [2n];
+  let splits = 0;
+  while (splits < 300) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    const index = state % denominators.length;
+    const denominator = denominators[index]!;
+    const product = denominator * (denominator + 1n);
+    if (product > 9_000_000_000_000_000n) continue;
+    denominators.splice(index, 1, denominator + 1n, product);
+    splits++;
+  }
+  for (let start = 0; start < denominators.length; start += 32) {
+    const batch = denominators.slice(start, start + 32);
+    const purchase = inventory.createInvoiceGroup({
+      requestId: `egyptian-purchase-${start}`, warehouseId: "warehouse",
+      entries: batch.map(denominator => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: Number(denominator), priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: denominator.toString() } })),
+    });
+    for (const [index, entry] of purchase.entries.entries()) {
+      const movement = purchase.movements.find(row => row.inventoryEntryId === entry.id)!;
+      repo.saveMovement({ ...movement, id: `egyptian-transfer-${start + index}`, movementType: "TRANSFER", quantity: 1, fromWarehouseId: "warehouse", toWarehouseId: null, toProjectId: "project" });
+    }
+  }
+  expect(denominators).toHaveLength(301);
+  expect(inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("0.01");
+}, 60000);
+it("rounds accepted wide-denominator purchases and transfers once", () => {
+  const { inventory } = setup("memory");
+  // Verified 16-digit primes; 6M remains below JavaScript's safe-integer limit.
+  const multipliers = [
+    1000000000100011, 1000000000100077, 1000000000100083, 1000000000100149,
+    1000000000100209, 1000000000100219, 1000000000100221, 1000000000100273,
+    1000000000100279, 1000000000100363, 1000000000100371, 1000000000100411,
+    1000000000100473, 1000000000100527, 1000000000100557, 1000000000100579,
+    1000000000100617, 1000000000100627,
+  ];
+  const warehousePurchase = inventory.createInvoiceGroup({
+    requestId: "wide-lcm-warehouse", warehouseId: "warehouse",
+    entries: multipliers.flatMap(multiplier => [
+      { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 2 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(2 * multiplier) } },
+      { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 3 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(3 * multiplier) } },
+    ]),
+  });
+  for (const [index, entry] of warehousePurchase.entries.entries()) {
+    inventory.transferConsumable({ requestId: `wide-lcm-in-${index}`, inventoryEntryId: entry.id, quantity: 1, fromWarehouseId: "warehouse", toProjectId: "project" });
+  }
+  const projectPurchase = inventory.createInvoiceGroup({
+    requestId: "wide-lcm-project", projectId: "project",
+    entries: [
+      ...multipliers.map(multiplier => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 6 * multiplier, priceSource: { mode: "agreed-total" as const, total: "0.01", quantity: String(6 * multiplier) } })),
+      { kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: 1, unitPriceDzd: "0.0050" },
+    ],
+  });
+  for (const [index, entry] of projectPurchase.entries.slice(0, multipliers.length).entries()) {
+    inventory.transferConsumable({ requestId: `wide-lcm-out-${index}`, inventoryEntryId: entry.id, quantity: 5, fromProjectId: "project", toWarehouseId: "warehouse" });
+  }
+  expect(inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("0.19");
+});
 it.each(["memory", "plain", "keyed"] as const)("%s: settles outbound-owned sale and return debt without generic bypass or duplicate payments", kind => {
   const { inventory, finance, ledger } = setup(kind);
   inventory.createInvoiceGroup({ requestId: "outbound-payment-stock", warehouseId: "warehouse", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 3, unitPriceDzd: "1.0000" }] });
