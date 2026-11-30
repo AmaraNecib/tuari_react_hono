@@ -175,7 +175,7 @@ test('selectSpecs: docs-only diff is a skip', () => {
 
 test('selectSpecs: always_specs join an affected run but not a skip', () => {
   const affected = selectSpecs(['apps/web/src/features/expenses/expenses-page.tsx']);
-  for (const crossCutting of ['foundation-smoke.spec.ts', 'fonts.spec.ts', 'splashscreen.spec.ts', 'web-hygiene.spec.ts']) {
+  for (const crossCutting of ['foundation-smoke.spec.ts', 'fonts.spec.ts', 'splashscreen.spec.ts', 'web-hygiene.spec.ts', 'vite8-production-lazy-route.spec.ts']) {
     assert.ok(affected.specs.includes(crossCutting), `${crossCutting} should join an affected run`);
   }
 

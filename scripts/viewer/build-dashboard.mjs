@@ -14,6 +14,7 @@ async function compile() {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: [
+      { find: /^react\/jsx-runtime$/, replacement: require.resolve('react/jsx-runtime') },
       { find: /^react-dom\/client$/, replacement: require.resolve('react-dom/client') },
       { find: /^react-dom$/, replacement: require.resolve('react-dom') },
       { find: /^react$/, replacement: require.resolve('react') },

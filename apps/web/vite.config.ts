@@ -61,6 +61,17 @@ function preloadArabicFont(): Plugin {
   };
 }
 
+const nodeModulesPackage = (packageRoots: string[]) => (id: string) => {
+  const normalized = id.split("\\").join("/");
+  const marker = "/node_modules/";
+  const markerIndex = normalized.lastIndexOf(marker);
+  if (markerIndex === -1) {
+    return false;
+  }
+  const packageRoot = normalized.slice(markerIndex + marker.length).split("/")[0];
+  return packageRoot !== undefined && packageRoots.includes(packageRoot);
+};
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), preloadArabicFont()],
   resolve: {
@@ -79,60 +90,51 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
+    // Preserve Vite 7's emitted-syntax floor instead of raising it implicitly.
+    target: ["chrome107", "edge107", "firefox104", "safari16"],
     // Home-view chunk is now split per-section (issue #286); keep the
     // warning ceiling above the remaining shared app chunks.
     chunkSizeWarningLimit: 400,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        // Stable vendor chunks for long-term caching (issue #286). Vendor
-        // filenames only change when the underlying dependency does.
-        // Match on the node_modules package root so groups stay precise
-        // (e.g. @base-ui/react / react-i18next are not swallowed by the
-        // generic react match, which would create circular chunk imports).
-        manualChunks(id: string) {
-          const normalized = id.split("\\").join("/")
-          const marker = "/node_modules/"
-          const markerIndex = normalized.lastIndexOf(marker)
-          if (markerIndex === -1) {
-            return undefined
-          }
-          const packageRoot = normalized.slice(markerIndex + marker.length).split("/")[0] as string
-          if (packageRoot === "react" || packageRoot === "react-dom" || packageRoot === "scheduler") {
-            return "vendor-react"
-          }
-          if (packageRoot.startsWith("@tanstack")) {
-            return "vendor-tanstack"
-          }
-          if (packageRoot === "i18next" || packageRoot === "react-i18next") {
-            return "vendor-i18next"
-          }
-          if (packageRoot === "zod") {
-            return "vendor-zod"
-          }
-          if (packageRoot === "fuse.js") {
-            return "vendor-fuse"
-          }
-          if (packageRoot.startsWith("@orpc")) {
-            return "vendor-orpc"
-          }
-          if (packageRoot === "better-auth") {
-            return "vendor-auth"
-          }
-          // Stable UI libraries (headless primitives + icon set) — cached
-          // long-term and kept out of the home-view app chunk.
-          if (
-            packageRoot.startsWith("@base-ui")
-            || packageRoot.startsWith("@floating-ui")
-            || packageRoot.startsWith("@radix-ui")
-            || packageRoot === "lucide-react"
-            || packageRoot === "sonner"
-            || packageRoot === "react-day-picker"
-            || packageRoot === "date-fns"
-            || packageRoot === "input-otp"
-          ) {
-            return "vendor-ui"
-          }
-          return undefined
+        // Stable vendor chunks for long-term caching (issue #286). Match
+        // package roots precisely; broad matches can swallow sibling packages
+        // such as react-i18next or @base-ui/react into the React group.
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: nodeModulesPackage(["react", "react-dom", "scheduler"]),
+            },
+            {
+              name: "vendor-tanstack",
+              test: nodeModulesPackage(["@tanstack"]),
+            },
+            {
+              name: "vendor-i18next",
+              test: nodeModulesPackage(["i18next", "react-i18next"]),
+            },
+            {
+              name: "vendor-zod",
+              test: nodeModulesPackage(["zod"]),
+            },
+            {
+              name: "vendor-fuse",
+              test: nodeModulesPackage(["fuse.js"]),
+            },
+            {
+              name: "vendor-orpc",
+              test: nodeModulesPackage(["@orpc"]),
+            },
+            {
+              name: "vendor-auth",
+              test: nodeModulesPackage(["better-auth"]),
+            },
+            {
+              name: "vendor-ui",
+              test: nodeModulesPackage(["@base-ui", "@floating-ui", "@radix-ui", "lucide-react", "sonner", "react-day-picker", "date-fns", "input-otp"]),
+            },
+          ],
         },
       },
     },
