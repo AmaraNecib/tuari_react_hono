@@ -263,8 +263,17 @@ export function sumExactLineHistory(lines: Iterable<ExactLine>): string {
   const roundedUpper = roundScaled(upper);
   if (roundedLower === roundedUpper) return render(limited(roundedLower), 2);
 
+  // Group matching source denominators before growing a common denominator.
+  const ordered = [...exact].sort((a, b) => a.denominator < b.denominator ? -1 : a.denominator > b.denominator ? 1 : 0);
   let total = fraction(0n, 1n);
-  for (const value of exact) {
+  for (let index = 0; index < ordered.length;) {
+    const denominator = ordered[index]!.denominator;
+    let numerator = 0n;
+    while (index < ordered.length && ordered[index]!.denominator === denominator) {
+      numerator = limited(numerator + ordered[index]!.numerator);
+      index++;
+    }
+    const value = fraction(numerator, denominator);
     const shared = gcd(total.denominator, value.denominator);
     const left = value.denominator / shared;
     const right = total.denominator / shared;

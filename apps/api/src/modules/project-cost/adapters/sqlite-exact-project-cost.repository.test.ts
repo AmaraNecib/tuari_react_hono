@@ -66,17 +66,19 @@ describe("exact project cost on the selected application schema", () => {
     const primes = Array.from({ length: 591 }, (_, index) => index + 101)
       .filter(candidate => Array.from({ length: Math.floor(Math.sqrt(candidate)) - 1 }, (_, index) => index + 2)
         .every(divisor => candidate % divisor !== 0));
-    for (const prime of primes) {
-      const purchase = graph.inventory.createInvoiceGroup({
-        requestId: `prime-purchase-${prime}`, warehouseId: "warehouse",
-        entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: prime, priceSource: { mode: "agreed-total", total: "10000.00", quantity: String(prime) } }],
-        ...audit,
-      });
-      graph.inventory.transferConsumable({
-        requestId: `prime-transfer-${prime}`, inventoryEntryId: purchase.entries[0]!.id,
-        quantity: 1, fromWarehouseId: "warehouse", toProjectId: "project", ...audit,
-      });
-    }
+    const primePurchase = graph.inventory.createInvoiceGroup({
+      requestId: "prime-source-history", warehouseId: "warehouse",
+      entries: primes.map(prime => ({ kind: "CONSUMABLE" as const, itemDefinitionId: "material", quantity: prime, priceSource: { mode: "agreed-total" as const, total: "10000.00", quantity: String(prime) } })),
+      ...audit,
+    });
+    const insertTransfer = db.prepare(`INSERT INTO inventory_movement
+      (id,movement_type,item_type,inventory_entry_id,quantity,from_warehouse_id,to_project_id,occurred_at,created_at)
+      VALUES (?,'TRANSFER','CONSUMABLE',?,1,'warehouse','project',?,?)`);
+    db.transaction(() => {
+      for (const [index, entry] of primePurchase.entries.entries()) {
+        insertTransfer.run(`prime-transfer-${primes[index]}`, entry.id, now, now);
+      }
+    })();
     expect(primes).toHaveLength(100);
     expect(primes.at(-1)).toBe(691);
     expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("3447.53");
