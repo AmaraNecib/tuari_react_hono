@@ -46,8 +46,8 @@ export interface ExpenseAmountPolicy<Amount> {
   compare(left: Amount, right: Amount): number;
 }
 
-function resolveCreateRetry<Amount>(
-  existing: Expense<Amount>,
+async function resolveCreateRetry<Amount>(
+  repo: ExpenseRepository<Amount>,
   requested: {
     id: string;
     currency?: "DZD";
@@ -61,19 +61,34 @@ function resolveCreateRetry<Amount>(
     note: string | null;
   },
   audit?: ExpenseAudit,
-): Expense<Amount> {
-  const matches = existing.actorUserId === (audit?.actorUserId ?? null)
-    && existing.amount === requested.amount
-    && existing.currency === requested.currency
-    && existing.expenseDate === requested.expenseDate
-    && existing.whatFor === requested.whatFor
-    && existing.responsibleWorkerId === requested.responsibleWorkerId
-    && existing.sellerId === requested.sellerId
-    && existing.projectId === requested.projectId
-    && existing.stockItemId === requested.stockItemId
-    && existing.note === requested.note;
-  if (!matches) throw new ExpenseCreateConflictError(requested.id);
-  return existing;
+): Promise<Expense<Amount>> {
+  return repo.runInTransaction(async () => {
+    const existing = await repo.findById(requested.id);
+    if (!existing || existing.status !== "LIVE") {
+      throw new ExpenseCreateConflictError(requested.id);
+    }
+
+    // Expense rows keep the last actor, not the creator. Revisions are the
+    // durable evidence that a live row has been edited; once one exists, its
+    // current fields cannot prove the original create intent. Keep replay
+    // checks and this history read under the repository transaction lock.
+    if ((await repo.listRevisionsByExpenseId(requested.id)).length > 0) {
+      throw new ExpenseCreateConflictError(requested.id);
+    }
+
+    const matches = existing.actorUserId === (audit?.actorUserId ?? null)
+      && existing.amount === requested.amount
+      && existing.currency === requested.currency
+      && existing.expenseDate === requested.expenseDate
+      && existing.whatFor === requested.whatFor
+      && existing.responsibleWorkerId === requested.responsibleWorkerId
+      && existing.sellerId === requested.sellerId
+      && existing.projectId === requested.projectId
+      && existing.stockItemId === requested.stockItemId
+      && existing.note === requested.note;
+    if (!matches) throw new ExpenseCreateConflictError(requested.id);
+    return existing;
+  });
 }
 
 const numericAmounts: ExpenseAmountPolicy<number> = {
@@ -188,7 +203,7 @@ export function createExpenseLifecycle<Amount>(
       updatedAt: now,
     };
     const existing = await repo.findById(record.id);
-    if (existing) return resolveCreateRetry(existing, record, audit);
+    if (existing) return resolveCreateRetry(repo, record, audit);
 
     try {
       return await repo.create(record, audit);
@@ -196,7 +211,7 @@ export function createExpenseLifecycle<Amount>(
       // The insert may have committed even when its response was lost. Read
       // by the caller's stable ID before deciding whether the request failed.
       const committed = await repo.findById(record.id);
-      if (committed) return resolveCreateRetry(committed, record, audit);
+      if (committed) return resolveCreateRetry(repo, record, audit);
       throw error;
     }
   }

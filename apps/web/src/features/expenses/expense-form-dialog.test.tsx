@@ -3,6 +3,7 @@
 import "@/i18n"
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { Expense } from "@tuari/contracts"
@@ -180,6 +181,44 @@ describe("ExpenseFormDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(2))
     expect(createMutateAsync.mock.calls[1]![0].id).toBe(firstId)
+  })
+
+  it("uses a new draft ID after success and reopening with the same values", async () => {
+    function StatefulExpenseDialog() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button type="button" aria-label="reopen-expense" onClick={() => setOpen(true)} />
+          <ExpenseFormDialog
+            open={open}
+            onOpenChange={setOpen}
+            expense={null}
+            projects={[]}
+            employees={[]}
+            sellers={[]}
+          />
+        </>
+      )
+    }
+
+    render(<StatefulExpenseDialog />)
+    const fillAndSubmit = async (expectedCalls: number) => {
+      fireEvent.change(screen.getByPlaceholderText("0"), { target: { value: "100" } })
+      fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
+      await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(expectedCalls))
+    }
+
+    await fillAndSubmit(1)
+    const firstRequest = createMutateAsync.mock.calls[0]![0]
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+    fireEvent.click(screen.getByRole("button", { name: "reopen-expense" }))
+    await screen.findByRole("dialog")
+    await fillAndSubmit(2)
+    const secondRequest = createMutateAsync.mock.calls[1]![0]
+
+    expect(secondRequest.id).not.toBe(firstRequest.id)
+    expect(secondRequest).toEqual({ ...firstRequest, id: secondRequest.id })
   })
 
   it("keeps an already-open date calendar from changing the request during a pending save", async () => {

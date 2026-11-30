@@ -16,6 +16,8 @@ const AUDIT = {
   actorLabel: "أمين",
   transactionId: "11111111-1111-4111-8111-111111111111",
 };
+const ALICE = { actorUserId: "alice", actorLabel: "Alice", transactionId: "alice-create" };
+const BOB = { actorUserId: "bob", actorLabel: "Bob", transactionId: "bob-change" };
 
 function makeExpense(overrides: Partial<CreateExpenseInput> = {}): CreateExpenseInput {
   return {
@@ -106,6 +108,31 @@ describe("ExpensesModule", () => {
         groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
       })
     })
+
+    it("rejects replay after another actor edits the created expense", async () => {
+      const input = makeExpense({ projectId: "project-1" });
+      const created = await expensesModule.create(input, ALICE);
+      await expect(expensesModule.create(input, ALICE)).resolves.toEqual(created);
+      await expect(expensesModule.create({ ...input, amount: 13000 }, ALICE))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+
+      const edited = await expensesModule.update({ id: input.id, amount: 13000 }, BOB);
+      expect(edited.actorUserId).toBe(BOB.actorUserId);
+
+      await expect(expensesModule.create({ ...input, amount: 13000 }, BOB))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+      await expect(expensesModule.create(input, ALICE))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+    });
+
+    it("rejects create replay after the expense is voided", async () => {
+      const input = makeExpense();
+      await expensesModule.create(input, ALICE);
+      await expensesModule.void({ id: input.id, reason: "duplicate" }, BOB);
+
+      await expect(expensesModule.create(input, BOB))
+        .rejects.toBeInstanceOf(ExpenseCreateConflictError);
+    });
 
     it("creates an expense with no optional fields at all", async () => {
       const created = await expensesModule.create(makeExpense(), AUDIT);
