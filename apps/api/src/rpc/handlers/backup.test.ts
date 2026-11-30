@@ -10,13 +10,24 @@ import type { BackupService } from "../../modules/backup/backup.types";
 
 // Exercise handler + output validation without booting an unrelated SQLite store.
 // Auth/rate/audit guards remain covered by router.test.ts, not this adapter.
-type BackupClient = { setBackupsRoot(input: { path: string }): Promise<SetBackupsRootResult> };
+type BackupClient = {
+  setBackupsRoot(input: { path: string }): Promise<SetBackupsRootResult>;
+  confirmWorkspaceLineage(input: { intent: "continue" | "independent-copy" }): Promise<{ success: boolean; lineageStatus?: string; error?: string }>;
+};
 const middleware = {
   queryAuth: (handler: unknown) => handler,
   mutationAuditRateLimited: (handler: unknown) => handler,
 } as unknown as RpcMiddleware;
 
 describe("backup folder reason propagation", () => {
+  it("validates and returns the owner's explicit lineage choice", async () => {
+    const confirmLineage = vi.fn(() => ({ success: true as const }));
+    const router = createBackupHandlers(implement(appContract), middleware,
+      { confirmLineage } as unknown as BackupService, {} as never);
+    const client = createRouterClient(router) as BackupClient;
+    await expect(client.confirmWorkspaceLineage({ intent: "independent-copy" })).resolves.toEqual({ success: true, lineageStatus: "ready" });
+    expect(confirmLineage).toHaveBeenCalledWith("independent-copy");
+  });
   it("preserves typed file rejection across the RPC output and never persists it", async () => {
     const root = mkdtempSync(join(tmpdir(), "tuari-folder-reason-"));
     try {

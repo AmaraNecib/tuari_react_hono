@@ -1,6 +1,7 @@
 import type { BackupFailure, BackupRetention, BackupStatus } from "@tuari/contracts";
 
 import type { BackupRetentionPolicy } from "./backup.policy";
+import type { WorkspaceLineage } from "../../infrastructure/database/workspace-lineage";
 
 /**
  * Result of one successful snapshot.
@@ -55,13 +56,17 @@ export type BackupService = {
    * caller validates/persists the path first.
    */
   setBackupsRoot: (path: string) => void;
+  /** Apply an authenticated owner's explicit lineage decision for this run. */
+  confirmLineage: (intent: "continue" | "independent-copy") => { success: true } | { success: false; reason: string };
 };
 
 export type BackupServiceDeps = {
   /** Snapshot writer; production passes the worker-backed implementation. */
   snapshot: BackupSnapshotter;
-  /** Root that holds the dated backup folders. */
+  /** Root that holds per-lineage backup namespaces. */
   backupsRootPath: string;
+  /** Durable workspace identity and per-process owner confirmation. */
+  workspaceLineage?: WorkspaceLineage;
   /** Retention policy; defaults to `BACKUP_RETENTION`. */
   policy?: BackupRetentionPolicy;
   /** Injected clock so "due" is testable without waiting a day. */

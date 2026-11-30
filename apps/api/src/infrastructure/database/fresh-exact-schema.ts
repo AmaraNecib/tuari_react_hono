@@ -12,7 +12,10 @@ const unsupported = () => new Error("Unsupported financial schema: a fresh or fu
 
 type SchemaRow = { type: string; name: string; tbl_name: string; sql: string | null };
 function physicalSchema(db: BetterSqliteDatabase): SchemaRow[] {
-  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all() as SchemaRow[];
+  // Workspace identity is cross-composition metadata, not part of the exact
+  // financial application schema attestation. The shared lineage service owns
+  // this table and creates it after the first schema attestation.
+  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> 'workspace_lineage' ORDER BY type,name").all() as SchemaRow[];
 }
 
 const openingKey = "payroll_opening_v1";

@@ -68,6 +68,17 @@ export const en = {
     },
     settings: {
       tabs: { diagnostics: "Diagnostics" },
+      backups: {
+        lineageTitle: "Confirm this workspace's backup identity",
+        lineageDescription: "Tuari cannot automatically tell a moved workspace from an independent copy. Choose whether this workspace keeps its current history or starts a new lineage.",
+        lineageWarning: "Backups stay paused until the workspace owner confirms. Starting a new lineage does not move or delete older backups.",
+        lineageContinue: "Keep this workspace's history",
+        lineageIndependent: "This is an independent copy",
+        lineageSaving: "Saving choice...",
+        lineageContinued: "Workspace history confirmed for this run.",
+        lineageRestarted: "A new backup lineage has started for this workspace.",
+        lineageFailed: "Could not save the workspace identity choice.",
+      },
       diagnostics: {
         title: "App diagnostics",
         description: "View local logging status and recent events without business data or secrets.",

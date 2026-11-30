@@ -11,8 +11,8 @@ app bug that loses a week of entered data.
 ## Where
 
 ```
-<backups root>/<YYYY-MM-DD>/tuari.sqlite
-<backups root>/<YYYY-MM-DD>/attachments/<database-relative path>
+<backups root>/<workspace-lineage-id>/<YYYY-MM-DD>/tuari.sqlite
+<backups root>/<workspace-lineage-id>/<YYYY-MM-DD>/attachments/<database-relative path>
 ```
 
 The folder is named for the period the backup covers (the day that just ended),
@@ -36,9 +36,30 @@ over the config file when both are set. A deployment with no `config.json`
 (bare `pnpm dev:api`) has no durable place to store the choice, so the app says
 the setting applies to the current session only.
 
+## Workspace ownership
+
+Each database has a UUID lineage stored in its SQLite metadata. A new database
+gets one automatically. An existing database, including one that already has
+a lineage UUID, requires the authenticated bootstrap owner to confirm whether
+this process continues that lineage or is an independent copy. The confirmation
+is required on every process start because a file copy preserves the UUID; the
+app cannot distinguish a move or restore from a fork by inspecting the file or
+its path. Backups stay blocked until the owner confirms.
+
+Backups live in a per-lineage subdirectory beneath the configured root. This
+keeps same-date backups from separate databases apart, and retention only
+prunes snapshots in the active lineage. Existing untagged or foreign-lineage
+folders are left untouched.
+
+A standalone restore is always treated as an independent copy. Its command
+requires `--independent-copy` and writes a new lineage UUID before the restored
+database can be used. Replacing a live database with a snapshot is a different
+operation: the snapshot keeps its lineage, and the next process start still
+requires owner confirmation.
+
 ## When
 
-On every API startup the backup service looks at the newest dated folder:
+On every API startup the backup service looks at the newest dated folder in the active lineage:
 
 - no backup yet, or the newest is older than yesterday → take a backup for the
   period that just ended;
@@ -62,11 +83,11 @@ runs on a dedicated connection in a worker thread, so it never blocks the API's
 event loop, and it is written to a staging folder first and renamed into place,
 so a crashed or failed run never leaves a half-written dated folder behind.
 
-Every snapshot folder also holds a small `snapshot.json` marker naming the app
-and the snapshot format. The marker is what identifies a folder as **ours**:
-listing, pruning and deletion only ever touch marked folders, so pointing
-`APP_BACKUPS_ROOT` at a shared directory can never have an unrelated same-named
-folder treated as a backup or removed. Before a folder is accepted as a
+Every snapshot folder also holds a small `snapshot.json` marker naming the app,
+snapshot format and workspace lineage. Each lineage directory has its own
+exclusive ownership claim. Listing and retention only touch dated folders with
+a valid marker for the active lineage, so a shared `APP_BACKUPS_ROOT` cannot
+make another workspace's same-date snapshot look like yours or remove it. Before a folder is accepted as a
 snapshot, its copy must pass `PRAGMA integrity_check`, and a plaintext copy must
 start with the SQLite file magic; a non-empty file is not automatically a
 usable database.
@@ -82,7 +103,7 @@ Copying the folder materializes normal files; the object store is not needed.
 First verify a standalone restore into a new disposable directory, from the repository:
 
 ```sh
-pnpm --filter @tuari/api exec tsx src/modules/backup/restore-standalone-snapshot.cli.ts <dated-backup-directory> <new-disposable-directory>
+pnpm --filter @tuari/api exec tsx src/modules/backup/restore-standalone-snapshot.cli.ts <dated-backup-directory> <new-disposable-directory> --independent-copy
 ```
 
 For encrypted snapshots, supply their original key through `APP_DB_KEY`, not a command argument.
@@ -98,16 +119,16 @@ Use the verified disposable database and attachment tree for the following manua
 
 1. **Close the app.** The API sidecar holds the database open; replacing it
    while the app runs can corrupt it.
-2. Find the backup you want: `<backups root>/<YYYY-MM-DD>/tuari.sqlite`.
+2. Find the backup you want: `<backups root>/<workspace-lineage-id>/<YYYY-MM-DD>/tuari.sqlite`.
 3. Replace the live database with the backup:
-   - copy `<backups root>/<date>/tuari.sqlite` over
+   - copy `<backups root>/<workspace-lineage-id>/<date>/tuari.sqlite` over
      `<project>/tuari.sqlite` (desktop) or `<repo>/data/tuari.sqlite` (dev);
    - delete any leftover `tuari.sqlite-wal` and `tuari.sqlite-shm` files next
      to it. A stale write-ahead log belongs to the old database and must not be
      replayed against the restored one.
 4. Copy the dated folder's `attachments/` contents into the configured live
    attachment root, normally `<project>/attachments/invoices/`, preserving paths.
-5. Start the app.
+5. Start the app and confirm that the owner is continuing the restored lineage.
 
 If the database is encrypted, the backup carries the encryption key that was
 **in force when the snapshot was taken**. A restore onto a **fresh install with
@@ -130,7 +151,7 @@ rotated keys for backups is deliberately out of scope here.
 
 Keep a bounded history, oldest-first, never touching the newest backup:
 
-- **14 daily** backups (the newest 14 folders);
+- **14 daily** backups (the newest 14 folders in this lineage);
 - then one per **week** for the newest **8** ISO weeks;
 - then one per **month** for the newest **6** calendar months.
 
@@ -150,8 +171,9 @@ logged, and the status is available to the UI through the authenticated
   lastSuccessAt: string | null,   // when the last backup succeeded
   lastBackupPath: string | null,  // the newest backup folder on disk
   lastFailure: { at, reason } | null,
-  backupsRootPath: string,        // the configured root (present before any backup)
-  retention: { daily, weekly, monthly }  // the active policy
+  backupsRootPath: string,        // configured root (present before any backup)
+  retention: { daily, weekly, monthly }, // active policy
+  lineageStatus: string           // ready or owner confirmation required
 }
 ```
 

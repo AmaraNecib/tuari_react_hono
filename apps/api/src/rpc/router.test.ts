@@ -188,9 +188,11 @@ describe("RPC router", () => {
           lastFailure: null,
           backupsRootPath: join(tmpdir(), "tuari-backups"),
           retention: { daily: 14, weekly: 8, monthly: 6 },
+          lineageStatus: "ready",
         }),
         runDueBackup: async () => ({ status: "not-due" }),
         setBackupsRoot: () => {},
+        confirmLineage: () => ({ success: true }),
       }) as never,
       backupFolderPersister: (modules.backupFolderPersister ?? {
         persistBackupsRoot: () => ({ success: true, persisted: true }),
@@ -309,7 +311,29 @@ describe("RPC router", () => {
       lastFailure: null,
       backupsRootPath: join(tmpdir(), "tuari-backups"),
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
+  });
+
+  it("accepts lineage intent only from an authenticated bootstrap owner", async () => {
+    const harness = createHarness();
+    const confirmLineage = vi.fn(() => ({ success: true as const }));
+    const backupService = {
+      getStatus: () => ({ lastSuccessAt: null, lastBackupPath: null, lastFailure: null, backupsRootPath: "/backups", retention: { daily: 14, weekly: 8, monthly: 6 }, lineageStatus: "confirmation_required" }),
+      runDueBackup: async () => ({ status: "not-due" as const }),
+      setBackupsRoot: () => {},
+      confirmLineage,
+    };
+    const router = createTestRouter(harness, undefined, {}, undefined, undefined, {}, { backupService });
+    const owner = createRouterClient(router, { context: createContext() as never }) as AppClient;
+    await expect(owner.confirmWorkspaceLineage({ intent: "independent-copy" })).resolves.toEqual({ success: true, lineageStatus: "ready" });
+    expect(confirmLineage).toHaveBeenCalledWith("independent-copy");
+
+    const nonOwnerRouter = createTestRouter(harness, { isBootstrapOwner: async () => false }, {}, undefined, undefined, {}, { backupService });
+    const nonOwner = createRouterClient(nonOwnerRouter, { context: createContext() as never }) as AppClient;
+    await expect(nonOwner.confirmWorkspaceLineage({ intent: "continue" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    const anonymous = createRouterClient(router, { context: createContext(null) as never }) as AppClient;
+    await expect(anonymous.confirmWorkspaceLineage({ intent: "continue" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   });
 
   it("rejects the backup status without a session", async () => {

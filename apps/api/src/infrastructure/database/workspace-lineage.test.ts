@@ -1,0 +1,93 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createDatabaseConnection } from "./factory";
+import {
+  createWorkspaceLineage,
+  claimNewWorkspaceDatabase,
+} from "./workspace-lineage";
+
+const roots: string[] = [];
+const open = (name: string) => {
+  const root = mkdtempSync(join(tmpdir(), "tuari-lineage-"));
+  roots.push(root);
+  return { path: join(root, name), root };
+};
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("workspace lineage", () => {
+  it("assigns a distinct durable ID only when the database is demonstrably new", () => {
+    const a = open("a.sqlite");
+    const b = open("b.sqlite");
+    expect(claimNewWorkspaceDatabase(a.path)).toBe(true);
+    expect(claimNewWorkspaceDatabase(a.path)).toBe(false);
+    const dbA = createDatabaseConnection(a.path, "");
+    const dbB = createDatabaseConnection(b.path, "");
+    try {
+      const lineageA = createWorkspaceLineage(dbA, true);
+      const lineageB = createWorkspaceLineage(dbB, true);
+      expect(lineageA.getState().status).toBe("ready");
+      expect(lineageA.getState().lineageId).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(lineageB.getState().lineageId).not.toBe(lineageA.getState().lineageId);
+      expect(claimNewWorkspaceDatabase(a.path)).toBe(false);
+    } finally {
+      dbA.close();
+      dbB.close();
+    }
+  });
+
+  it("does not trust copied durable metadata until the owner confirms intent", () => {
+    const first = open("workspace.sqlite");
+    const db = createDatabaseConnection(first.path, "");
+    let id = "";
+    try {
+      id = createWorkspaceLineage(db, true).getState().lineageId!;
+    } finally {
+      db.close();
+    }
+
+    const reopened = createDatabaseConnection(first.path, "");
+    try {
+      const lineage = createWorkspaceLineage(reopened, false);
+      expect(lineage.getState()).toMatchObject({ status: "confirmation_required", lineageId: id });
+      expect(lineage.confirm("continue")).toMatchObject({ success: true, state: { status: "ready", lineageId: id } });
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("starts a new lineage only after explicit independent-copy intent", () => {
+    const workspace = open("workspace.sqlite");
+    const db = createDatabaseConnection(workspace.path, "");
+    try {
+      const original = createWorkspaceLineage(db, true).getState().lineageId;
+      const lineage = createWorkspaceLineage(db, false);
+      const result = lineage.confirm("independent-copy");
+      expect(result.success).toBe(true);
+      expect(lineage.getState().lineageId).not.toBe(original);
+      expect(lineage.getState().status).toBe("ready");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("fails closed when existing lineage metadata is absent or malformed", () => {
+    const workspace = open("workspace.sqlite");
+    const db = createDatabaseConnection(workspace.path, "");
+    try {
+      db.exec("CREATE TABLE workspace_lineage (broken TEXT)");
+      const lineage = createWorkspaceLineage(db, false);
+      expect(lineage.getState().status).toBe("confirmation_required");
+      expect(lineage.confirm("continue").success).toBe(false);
+      expect(lineage.confirm("independent-copy").success).toBe(false);
+      expect(lineage.getState().status).toBe("confirmation_required");
+    } finally {
+      db.close();
+    }
+  });
+});

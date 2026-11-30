@@ -230,6 +230,7 @@ describe("createBackupService", () => {
       lastFailure: null,
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -334,6 +335,7 @@ describe("createBackupService", () => {
       lastFailure: { at: now().toISOString(), reason: "disk full" },
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -554,6 +556,7 @@ describe("createBackupService", () => {
       lastFailure: null,
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -726,6 +729,7 @@ describe("createBackupService", () => {
       lastFailure: null,
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -745,6 +749,7 @@ describe("createBackupService", () => {
       lastFailure: null,
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -762,6 +767,7 @@ describe("createBackupService", () => {
       lastFailure: null,
       backupsRootPath: join(tempRoot, "missing"),
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 
@@ -810,6 +816,7 @@ describe("createBackupService", () => {
       },
       backupsRootPath: backupsRoot,
       retention: { daily: 14, weekly: 8, monthly: 6 },
+      lineageStatus: "ready",
     });
   });
 

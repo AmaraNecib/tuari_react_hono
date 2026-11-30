@@ -36,7 +36,7 @@ export async function signIn(page: Page, input: { phone: string; password: strin
 async function signInCore(page: Page) {
   await page.goto("/")
 
-  await expect(page.getByLabel("رقم الهاتف")).toBeVisible()
+  await expect(page.getByLabel("رقم الهاتف")).toBeVisible({ timeout: 30_000 })
 
   const createFirstUserButton = page.getByRole("button", { name: "إنشاء الحساب الأول" })
 

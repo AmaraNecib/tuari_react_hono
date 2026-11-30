@@ -20,6 +20,7 @@ import { isDesktopRuntime } from "@/lib/desktop-auth-session"
 import {
   pickBackupFolder,
   useBackupStatusQuery,
+  useConfirmWorkspaceLineageMutation,
   useSetBackupsRootMutation,
 } from "./backup-hooks"
 
@@ -65,11 +66,13 @@ export function BackupSettings() {
   const { t } = useTranslation()
   const statusQuery = useBackupStatusQuery()
   const setRoot = useSetBackupsRootMutation()
+  const confirmLineage = useConfirmWorkspaceLineageMutation()
 
   const status = statusQuery.data
   const [path, setPath] = useState("")
   const [syncedRoot, setSyncedRoot] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<SaveMessage | null>(null)
+  const [lineageMessage, setLineageMessage] = useState<string | null>(null)
 
   // Adopt the server's root the first time it arrives, and again after a save
   // (the mutation invalidates the status, so the normalized path flows back).
@@ -137,6 +140,20 @@ export function BackupSettings() {
         kind: "error",
         text: supportFailureMessage(t("settings.backups.saveFailed")),
       })
+    }
+  }
+
+  const handleConfirmLineage = async (intent: "continue" | "independent-copy") => {
+    setLineageMessage(null)
+    try {
+      const result = await confirmLineage.mutateAsync(intent)
+      setLineageMessage(result.success
+        ? intent === "continue"
+          ? t("settings.backups.lineageContinued")
+          : t("settings.backups.lineageRestarted")
+        : result.error)
+    } catch {
+      setLineageMessage(supportFailureMessage(t("settings.backups.lineageFailed")))
     }
   }
 
@@ -251,6 +268,25 @@ export function BackupSettings() {
           </p>
         </div>
       </div>
+
+      {status.lineageStatus === "confirmation_required" && (
+        <section className="p-5 border border-destructive/40 rounded-xl bg-destructive/5 space-y-3" aria-labelledby="backup-lineage-title" aria-live="polite" dir="rtl">
+          <div className="text-start">
+            <h3 id="backup-lineage-title" className="text-lg font-semibold text-foreground">{t("settings.backups.lineageTitle")}</h3>
+            <p className="mt-2 text-sm leading-6 text-foreground">{t("settings.backups.lineageDescription")}</p>
+            <p className="mt-2 text-sm leading-6 text-destructive">{t("settings.backups.lineageWarning")}</p>
+          </div>
+          {lineageMessage && <p role="status" className="text-sm text-foreground">{lineageMessage}</p>}
+          <div className="flex flex-wrap gap-3">
+            <Button type="button" disabled={confirmLineage.isPending} onClick={() => void handleConfirmLineage("continue")}>
+              {confirmLineage.isPending ? t("settings.backups.lineageSaving") : t("settings.backups.lineageContinue")}
+            </Button>
+            <Button type="button" variant="outline" disabled={confirmLineage.isPending} onClick={() => void handleConfirmLineage("independent-copy")}>
+              {t("settings.backups.lineageIndependent")}
+            </Button>
+          </div>
+        </section>
+      )}
 
       <form className="p-5 border border-line rounded-xl space-y-4" onSubmit={(event) => void handleSave(event)}>
         <div className="text-start" dir="rtl">

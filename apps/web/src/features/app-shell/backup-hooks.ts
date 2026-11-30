@@ -22,6 +22,18 @@ export function useBackupStatusQuery() {
 }
 
 /** Save the chosen backup folder and refresh the status. */
+export function useConfirmWorkspaceLineageMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: ["backup", "confirm-lineage"],
+    mutationFn: (intent: "continue" | "independent-copy") =>
+      rpcClient.confirmWorkspaceLineage({ intent }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: backupStatusQueryKey });
+    },
+  });
+}
+
 export function useSetBackupsRootMutation() {
   const queryClient = useQueryClient();
 
