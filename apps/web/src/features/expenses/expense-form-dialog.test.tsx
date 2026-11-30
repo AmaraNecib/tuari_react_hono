@@ -163,14 +163,20 @@ describe("ExpenseFormDialog", () => {
   })
 
   it("reuses the draft id when retrying after a create rejection", async () => {
-    createMutateAsync.mockRejectedValueOnce(new Error("response lost after commit"))
+    let rejectCreate!: (error: Error) => void
+    createMutateAsync.mockReturnValueOnce(new Promise((_, reject) => { rejectCreate = reject }))
     renderDialog()
-    fireEvent.change(screen.getByPlaceholderText("0"), { target: { value: "100" } })
+    const amount = screen.getByPlaceholderText("0") as HTMLInputElement
+    fireEvent.change(amount, { target: { value: "100" } })
 
     fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
     const firstId = createMutateAsync.mock.calls[0]![0].id
+    expect(firstId).toMatch(/^[0-9a-f-]{36}$/i)
+    await waitFor(() => expect(amount.matches(":disabled")).toBe(true))
 
+    rejectCreate(new Error("response lost after commit"))
+    await waitFor(() => expect(amount.matches(":disabled")).toBe(false))
     fireEvent.click(screen.getByRole("button", { name: "مصروف جديد" }))
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(2))
     expect(createMutateAsync.mock.calls[1]![0].id).toBe(firstId)
