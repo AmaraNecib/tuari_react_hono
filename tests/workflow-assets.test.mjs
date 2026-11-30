@@ -148,8 +148,12 @@ test('release shell blocks never interpolate tag-derived strings as source code'
   const source = await readRepoFile('.github/workflows/release.yml');
   const blocks = [...source.matchAll(/^        run: (?:\|\n((?:          .*\n|\n)+)|([^\n]+))/gm)];
   assert.ok(blocks.length > 0);
+  const unsafeRefExpression = /\$\{\{[^}\n]*(?:github\.(?:event\.)?ref(?:_name)?\b|outputs\.version|outputs\.channel)[^}\n]*\}\}/;
+  for (const context of ['github.ref', 'github.ref_name', 'github.event.ref', 'steps.channel.outputs.version', 'steps.channel.outputs.channel']) {
+    assert.match('$version = "${{ ' + context + ' }}"', unsafeRefExpression);
+  }
   for (const block of blocks) {
-    assert.doesNotMatch(block[1] ?? block[2], /\$\{\{[^}\n]*(?:github\.ref_name|outputs\.version|outputs\.channel)[^}\n]*\}\}/);
+    assert.doesNotMatch(block[1] ?? block[2], unsafeRefExpression);
   }
   assert.match(source, /contains\(github\.ref_name, '-preview'\)/);
   assert.match(source, /node scripts\/is-preview-tag\.mjs/);
