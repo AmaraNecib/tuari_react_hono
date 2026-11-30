@@ -105,28 +105,11 @@ export async function prepareVite8ProductionSmoke() {
     previousEnv.set(name, process.env[name])
     delete process.env[name]
   }
-  setEnv("E2E_API_MANAGED", "1")
-  setEnv("API_HOST", "127.0.0.1")
-  setEnv("API_PORT", String(apiPort))
-  setEnv("WEB_PORT", String(webPort))
-  setEnv("VITE_API_URL", apiUrl)
-  setEnv("BETTER_AUTH_URL", apiUrl)
-  setEnv("BETTER_AUTH_SECRET", "vite8-production-smoke-secret-0123456789")
-  setEnv("BOOTSTRAP_SETUP_KEY", BOOTSTRAP_SETUP_KEY)
-  setEnv("TUARI_LICENSE_STATUS", "trial")
-  setEnv("ALLOWED_ORIGINS", webUrl)
-  const configPath = resolve(root, ".scratch/reviews/vite8/smoke-config.json")
-  setEnv("TUARI_CONFIG_FILE", configPath)
-  setEnv("E2E_TUARI_CONFIG_FILE", configPath)
-  unsetEnv("AUTH_DB_PATH")
-  unsetEnv("DATABASE_URL")
-
   let managedApi: ChildProcess | undefined
   let previewServer: Awaited<ReturnType<typeof preview>> | undefined
   const databasePath = resolve(root, "apps/api/data", `tuari.vite8-production-${randomUUID()}.sqlite`)
   if (existsSync(databasePath)) throw new Error(`Refusing to reuse synthetic database ${databasePath}`)
   mkdirSync(resolve(root, "apps/api/data"), { recursive: true })
-  setEnv("APP_DB_PATH", databasePath)
   const outDir = mkdtempSync(join(tmpdir(), "tuari-vite8-production-"))
   const close = async () => {
     try {
@@ -147,6 +130,22 @@ export async function prepareVite8ProductionSmoke() {
     }
   }
   try {
+    setEnv("E2E_API_MANAGED", "1")
+    setEnv("API_HOST", "127.0.0.1")
+    setEnv("API_PORT", String(apiPort))
+    setEnv("WEB_PORT", String(webPort))
+    setEnv("VITE_API_URL", apiUrl)
+    setEnv("BETTER_AUTH_URL", apiUrl)
+    setEnv("BETTER_AUTH_SECRET", "vite8-production-smoke-secret-0123456789")
+    setEnv("BOOTSTRAP_SETUP_KEY", BOOTSTRAP_SETUP_KEY)
+    setEnv("TUARI_LICENSE_STATUS", "trial")
+    setEnv("ALLOWED_ORIGINS", webUrl)
+    const configPath = resolve(root, ".scratch/reviews/vite8/smoke-config.json")
+    setEnv("TUARI_CONFIG_FILE", configPath)
+    setEnv("E2E_TUARI_CONFIG_FILE", configPath)
+    unsetEnv("AUTH_DB_PATH")
+    unsetEnv("DATABASE_URL")
+    setEnv("APP_DB_PATH", databasePath)
     managedApi = await startSyntheticApi(databasePath)
 
     const resolved = await resolveConfig({ root: webRoot, configFile }, "build")
