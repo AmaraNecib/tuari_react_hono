@@ -113,3 +113,9 @@ The full `tests/telemetry-viewer.test.mjs` file is not valid Windows proof here:
 - Applied `testing/cap-the-test-worker-pool-the-default-takes-the-whole-machine`: keep Vitest's configured two-worker cap when testing the migration.
 - Applied `desktop/tauri-s-resource-dir-carries-the-prefix-and-node-cannot-use-it-as-the-main-script`: leave desktop runtime and Tauri path behavior out of scope; validate frontend output at the existing packaging path rather than changing the Tauri app.
 - No repeated Vite-migration lesson candidate emerged from this assessment.
+
+## CI spec registration correction
+
+Head 77c22d73 passed the viewer check but failed the existing E2E-map anti-rot assertion: the new production-route spec had no registration. Register it under the existing cross-cutting always_specs collection, alongside other boot/build smoke tests. This adds coverage to affected E2E runs; it changes no selector algorithm, fail-closed fallback, area gate, required check, workflow or branch protection. Documentation-only skips remain skips. The selector test now explicitly asserts that this spec joins affected runs.
+
+Explicit Node 22.14.0 red proof: 27 passed, one anti-rot failure. Green proof: 28/28 passed in 2.09 seconds. Logs: C:/Users/sensei57/AppData/Local/Temp/vite8-selection-red.log and vite8-selection-green.log. Bounded delta review and new-head CI remain required.
