@@ -26,6 +26,8 @@ const AUDIT = {
   actorLabel: "أمين",
   transactionId: "11111111-1111-4111-8111-111111111111",
 };
+const ALICE = { actorUserId: "alice", actorLabel: "Alice", transactionId: "alice-create" };
+const BOB = { actorUserId: "bob", actorLabel: "Bob", transactionId: "bob-change" };
 
 function createTestEnv() {
   const rawDb = new Database(":memory:") as unknown as BetterSqliteDatabase;
@@ -112,6 +114,43 @@ describe("ExpensesModule (sqlite adapter)", () => {
       totals: { count: 1, total: input.amount, taggedToProject: input.amount },
       groupsByProject: [{ projectId: "project-1", total: input.amount, count: 1 }],
     })
+  })
+
+  it("refuses replay after another actor edits the row or the create payload changes", async () => {
+    const input = {
+      id: "e-edited-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+      projectId: "project-1",
+    }
+    const created = await expensesModule.create(input, ALICE)
+    await expect(expensesModule.create(input, ALICE)).resolves.toEqual(created)
+    await expect(expensesModule.create({ ...input, amount: 13000 }, ALICE))
+      .rejects.toThrow("conflicts with an existing expense")
+
+    const edited = await expensesModule.update({ id: input.id, amount: 13000 }, BOB)
+    expect(edited.actorUserId).toBe(BOB.actorUserId)
+
+    await expect(expensesModule.create({ ...input, amount: 13000 }, BOB))
+      .rejects.toThrow("conflicts with an existing expense")
+    await expect(expensesModule.create(input, ALICE))
+      .rejects.toThrow("conflicts with an existing expense")
+    expect((await expensesModule.get(input.id))?.revisions).toMatchObject([
+      { actorUserId: BOB.actorUserId, changedFields: ["amount"] },
+    ])
+  })
+
+  it("refuses create replay after an expense is voided", async () => {
+    const input = {
+      id: "e-voided-retry",
+      amount: 12500,
+      expenseDate: "2026-10-03T10:00:00.000Z",
+    }
+    await expensesModule.create(input, ALICE)
+    await expensesModule.void({ id: input.id, reason: "duplicate" }, BOB)
+
+    await expect(expensesModule.create(input, BOB))
+      .rejects.toThrow("conflicts with an existing expense")
   })
 
   it("deduplicates overlapping identical create requests in SQLite", async () => {
