@@ -57,6 +57,7 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   const release = await readRepoFile('.github/workflows/release.yml');
   const nightly = await readRepoFile('.github/workflows/nightly.yml');
   const beta = await readRepoFile('.github/workflows/beta.yml');
+  const metadata = await readRepoFile('.github/workflows/release-metadata.yml');
   const ci = await readRepoFile('.github/workflows/ci.yml');
   const e2eJob = ci.split(/^  test-e2e:\s*$/m)[1]?.split(/^  [\w-]+:\s*$/m)[0];
 
@@ -71,13 +72,19 @@ test('CI/CD workflow files exist and have correct triggers', async () => {
   assert.match(release, /on:/);
   assert.match(release, /tags:[\s\S]*?'v\*\.\*\.\*'/);
   assert.match(release, /windows-latest/);
-  assert.match(release, /environment: stable/);
+  assert.match(release, /environment:.*preview.*stable/);
+  assert.match(release, /prerelease:.*steps\.channel\.outputs\.prerelease/);
+  assert.match(release, /channel = \$channel/);
+  assert.match(release, /Set Tauri app version/);
+  assert.match(release, /RELEASE_VERSION: \$\{\{ steps\.channel\.outputs\.version \}\}/);
   assert.match(release, /softprops\/action-gh-release/);
   assert.match(release, /sign-update\.mjs/);
   assert.match(release, /verify-release-assets\.mjs/);
   assert.match(release, /Swatinem\/rust-cache/);
   assert.match(release, /cache: pnpm/);
   assert.match(release, /Rust Core boundaries/);
+  assert.match(metadata, /v\*-preview\*/);
+  assert.match(metadata, /channel=preview/);
 
   // Nightly: schedule + workflow_dispatch
   assert.match(nightly, /schedule:/);
@@ -175,9 +182,10 @@ test('publish workflows run the installer smoke test after packaging and before 
     // rebuild in the bundle directory. These arguments are asserted INSIDE the
     // smoke step: searching the whole file would pass if the smoke command lost
     // its arguments while the same filenames appeared elsewhere in the workflow.
+    const stagedChannel = channel === 'stable' ? '\\$channel' : channel;
     assert.match(
       smokeBlock,
-      new RegExp(`tuari-\\$version-${channel}-portable\\.zip`),
+      new RegExp(`tuari-\\$version-${stagedChannel}-portable\\.zip`),
       `${name} must point the installer smoke test at the staged portable zip`,
     );
     assert.match(

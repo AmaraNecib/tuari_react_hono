@@ -1,7 +1,8 @@
 # Windows installer release runbook
 
-How to build, publish, and verify the Tuari Windows installer. Two channels
-exist: `beta` (manual dispatch) and `stable` (tag push). The owner must
+How to build, publish, and verify the Tuari Windows installer. The workflows
+support `beta` (manual dispatch), `preview` (versioned prerelease tag), and
+`stable` (versioned tag). The owner must
 explicitly authorize publication and any promotion. This runbook does not grant
 a release captain or lane permission to publish or merge.
 
@@ -101,8 +102,12 @@ version from the dispatch input before building, then deletes and recreates the
 `beta` prerelease (with `--cleanup-tag`, so the `beta` tag always points at the
 dispatched commit).
 
-`release.yml` takes the version from the tag, requires the tag to be an ancestor
-of `main`, and creates a normal release with generated release notes.
+`release.yml` takes the version from the tag, patches the Tauri app version,
+and requires the tag to be an ancestor of `main`. A `-preview.` tag uses the
+`preview` environment and metadata channel, creates a prerelease, and cannot
+become GitHub's latest stable release. Other version tags retain the stable
+channel. Release metadata is attached to that GitHub release; this workflow
+does not deploy updater metadata to a server.
 
 ## The installer smoke gate
 
@@ -172,13 +177,11 @@ before any installation; release selection remains the owner's decision.
 
 ## Publishing the stable channel
 
-A stable release is a tag on `main` (or an ancestor of `main`).
+A stable release is a tag on `main` (or an ancestor of `main`). `release.yml`
+sets the Tauri version from the tag on the runner; it does not commit a version
+change.
 
-1. Set `apps/desktop/src-tauri/tauri.conf.json` `version` to the version you are
-   tagging. `release.yml` does **not** patch it for stable, so the app would
-   otherwise report the old version even though `updates.json` says the new one.
-2. Merge that bump to `main`.
-3. Tag and push:
+1. Tag and push:
 
    ```bash
    git tag -a v0.1.0 -m "Tuari v0.1.0"
@@ -211,11 +214,11 @@ being downloaded, but a customer may notice them.
   committed key pair is the development pair in `scripts/dev-update-keys/`;
   never ship it to customers. Provision the three secrets (repo-level or per
   environment) before relying on auto-update.
-- **No `beta` or `stable` environment.** `gh api .../environments` returns only
-  `copilot`. The jobs reference `environment: beta` and `environment: stable`,
-  but no protection rules exist, so nothing gates a release. Create both
-  environments with required reviewers and their own signing secrets to match
-  ADR-UPD-004.
+- **Release environments have no approval gate.** At the last check, GitHub
+  listed `beta`, `nightly`, and `copilot`; `stable` and `preview` did not exist.
+  The workflows create/use their named environments without required reviewers.
+  Configure owner-approved environment protections before relying on them to
+  gate publication.
 - **No changelog artifact.** Both workflows attach `generate_release_notes` to
   the release, but ADR-UPD-004 also expects a changelog file in the assets. That
   file is not produced yet.
