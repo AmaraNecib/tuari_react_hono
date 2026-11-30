@@ -40,7 +40,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import type { Dirent } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -307,50 +306,6 @@ const validateExistingLineageNamespace = (directory: string, lineageId: string):
   }
 };
 
-/**
- * Artifacts a crashed staging run can leave behind. A `.staging-*` folder is
- * only swept when every entry is one of these (or the folder is empty), so a
- * foreign directory that merely shares the prefix survives.
- */
-const STAGING_ARTIFACTS = new Set([
-  BACKUP_DB_FILE_NAME,
-  BACKUP_MARKER_FILE_NAME,
-  "attachments",
-  `${BACKUP_DB_FILE_NAME}-wal`,
-  `${BACKUP_DB_FILE_NAME}-shm`,
-  `${BACKUP_DB_FILE_NAME}-journal`,
-]);
-
-/**
- * True only for a `.staging-*` directory this feature (or a crashed run of it)
- * created: empty, or holding nothing but known snapshot artifacts. An
- * unreadable folder is left alone rather than guessed at.
- */
-const isOwnStagingDirectory = (
-  backupsRootPath: string,
-  entry: Dirent,
-): boolean => {
-  if (!entry.isDirectory()) return false;
-  try {
-    return readdirSync(join(backupsRootPath, entry.name)).every((child) =>
-      STAGING_ARTIFACTS.has(child),
-    );
-  } catch {
-    return false;
-  }
-};
-
-/** Remove `.staging-*` folders a crashed previous run left behind. */
-const removeStaleStagingEntries = (backupsRootPath: string): void => {
-  if (!isDirectory(backupsRootPath)) return;
-
-  for (const entry of readdirSync(backupsRootPath, { withFileTypes: true })) {
-    if (!entry.name.startsWith(BACKUP_STAGING_PREFIX)) continue;
-    if (!isOwnStagingDirectory(backupsRootPath, entry)) continue;
-    rmSync(join(backupsRootPath, entry.name), { recursive: true, force: true });
-  }
-};
-
 export type BackupPruneResult = {
   /** Folders that were actually removed, oldest-first. */
   pruned: string[];
@@ -509,11 +464,10 @@ export const createBackupService = (
         runRoot = ensureLineageNamespace(runBase, runLineageId);
       }
 
-      // Preflight (stale-staging cleanup, listing, the due check) lives INSIDE
-      // the guarded region: a throw here must record a failure, not escape the
-      // service while `lastFailure` stays null and the status reads healthy.
-      removeStaleStagingEntries(runRoot);
-
+      // Preflight (listing and the due check) lives INSIDE the guarded region:
+      // a throw here must record a failure, not escape the service while
+      // `lastFailure` stays null and the status reads healthy. Staging folders
+      // are deliberately not swept: another process may still own one.
       const existingDates = listBackupDates(runRoot, runAt, runLineageId);
       // The root proved readable, so a failure seeded at construction is
       // stale. Clear it before the due check — a not-due start must still be

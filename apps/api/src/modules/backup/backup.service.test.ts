@@ -882,9 +882,11 @@ describe("createBackupService", () => {
     });
   });
 
-  it("records a failure instead of hiding it when preflight cleanup throws", async () => {
+  it("does not sweep abandoned staging directories during preflight", async () => {
     createLiveDatabase();
-    mkdirSync(join(backupsRoot, ".staging-abandoned"), { recursive: true });
+    const abandoned = join(backupsRoot, ".staging-abandoned");
+    mkdirSync(abandoned, { recursive: true });
+    writeFileSync(join(abandoned, BACKUP_DB_FILE_NAME), "partial");
     const service = createBackupService({
       snapshot: stubSnapshotter(),
       backupsRootPath: backupsRoot,
@@ -892,37 +894,50 @@ describe("createBackupService", () => {
       logger: noopLogger,
     });
 
-    fsControl.failRemove = true;
-    const result = await service.runDueBackup();
-    fsControl.failRemove = false;
-
-    // Preflight lives inside the guarded region, so the throw is recorded —
-    // the status must not read healthy while no backup was taken.
-    expect(result.status).toBe("failed");
-    expect(service.getStatus().lastFailure).toEqual({
-      at: now().toISOString(),
-      reason: "EPERM: operation not permitted",
-    });
+    expect((await service.runDueBackup()).status).toBe("created");
+    expect(existsSync(join(abandoned, BACKUP_DB_FILE_NAME))).toBe(true);
   });
 
-  it("removes a stale staging directory from a crashed run", async () => {
-    createLiveDatabase();
-    const stale = join(backupsRoot, ".staging-abandoned");
-    mkdirSync(stale, { recursive: true });
-    // A crashed run leaves our partial copy behind, not just an empty folder.
-    writeFileSync(join(stale, BACKUP_DB_FILE_NAME), "partial");
-    mkdirSync(join(stale, "attachments", "group"), { recursive: true });
-    writeFileSync(join(stale, "attachments", "group", "partial.pdf"), "partial");
-    const service = createBackupService({
-      snapshot: stubSnapshotter(),
+  it("preserves a live staging directory while another service starts a run", async () => {
+    let releaseSnapshot: () => void = () => {};
+    const gate = new Promise<void>((resolveGate) => {
+      releaseSnapshot = resolveGate;
+    });
+    const firstSnapshot: BackupSnapshotter = async (outputPath) => {
+      writeFileSync(outputPath, "in-progress");
+      await gate;
+      writeFileSync(outputPath, "SQLite format 3\u0000");
+      return { schemaVersion: 0, encrypted: false };
+    };
+    const firstService = createBackupService({
+      snapshot: firstSnapshot,
       backupsRootPath: backupsRoot,
       now,
       logger: noopLogger,
     });
+    const nextDay = () => new Date(2026, 0, 16, 8, 0, 0);
+    const secondService = createBackupService({
+      snapshot: stubSnapshotter(),
+      backupsRootPath: backupsRoot,
+      now: nextDay,
+      logger: noopLogger,
+    });
 
-    await service.runDueBackup();
+    const firstRun = firstService.runDueBackup();
+    const firstStaging = readdirSync(backupsRoot).find((name) => name.startsWith(".staging-"));
+    expect(firstStaging).toBeDefined();
 
-    expect(existsSync(stale)).toBe(false);
+    const secondResult = await secondService.runDueBackup();
+    const firstSnapshotStillExists = existsSync(
+      join(backupsRoot, firstStaging!, BACKUP_DB_FILE_NAME),
+    );
+    releaseSnapshot();
+    const firstResult = await firstRun;
+
+    expect(secondResult.status).toBe("created");
+    expect(firstSnapshotStillExists).toBe(true);
+    expect(firstResult.status).toBe("created");
+    expect(listBackupDates(backupsRoot)).toEqual([DATE, "2026-01-15"]);
   });
 
   it("keeps a foreign .staging-* directory it did not create", async () => {
