@@ -35,7 +35,9 @@ test('runtime and tooling lock branches retain vetted security fixes', () => {
     jose: ['6.2.13'], '@noble/ciphers': ['1.3.0', '2.4.0'],
     '@noble/hashes': ['1.8.0', '2.4.0'],
   })) assert.deepEqual(versions(name).sort(), expected.sort(), name);
-  assert.match(lock, /'@hono\/node-server@1\.19\.14':[\s\S]*?peerDependencies:\r?\n      hono: 4\.13\.16\r?\n/);
+  const nodeServerBlock = lock.match(/^  '@hono\/node-server@1\.19\.14':\r?\n(?:(?!^  \S)[\s\S])*/m)?.[0];
+  assert.ok(nodeServerBlock, 'node-server package metadata must exist');
+  assert.match(nodeServerBlock, /    peerDependencies:\r?\n      hono: 4\.13\.16\r?\n/);
 });
 
 test('contracts and compatible upstream tooling use the vetted Zod 4 release', () => {
