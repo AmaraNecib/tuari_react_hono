@@ -270,6 +270,7 @@ pub mod license;
 pub mod recovery;
 pub mod update;
 pub mod trust;
+mod portable_workspace;
 
 #[path = "commands/api_runtime.rs"]
 mod api_runtime;
@@ -1937,12 +1938,56 @@ fn migrate_legacy_runtime_tree_if_needed(app: &AppHandle) -> Result<(), String> 
     copy_allowlisted_legacy_runtime_files_if_missing(&legacy_root, &current_root)
 }
 
+fn startup_exit_code(
+    result: &Result<portable_workspace::Preparation, String>,
+) -> Option<i32> {
+    match result {
+        Ok(portable_workspace::Preparation::Cancelled) => Some(0),
+        Err(_) => Some(1),
+        Ok(_) => None,
+    }
+}
+
+fn startup_failure_message(error: &str, log_path: &str) -> String {
+    format!(
+        "Tuari could not start. {error}\n\nDo not delete or replace the existing data folder. If the database schema is unsupported, an approved migration is required. Diagnostic logs are stored in {log_path}."
+    )
+}
+
+fn prepare_portable_workspace_for_app(
+    app: &AppHandle,
+) -> Result<portable_workspace::Preparation, String> {
+    let Some(current_root) = resolve_portable_data_dir()? else {
+        return Ok(portable_workspace::Preparation::Existing);
+    };
+    let legacy_root = resolve_legacy_tuari_dir(app)?.unwrap_or_default();
+
+    portable_workspace::prepare_portable_workspace(&current_root, &legacy_root, || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        app.dialog()
+            .message(
+                "Tuari found database files from an older installation. Start a new, empty portable workspace in this folder? This will leave the older data untouched. Choose Cancel to exit without creating a replacement database.",
+            )
+            .title("Create an empty portable workspace?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+    })
+}
+
 fn ensure_runtime_files(app: &AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    migrate_legacy_runtime_tree_if_needed(app)?;
+    let portable = resolve_portable_data_dir()?.is_some();
+    if !portable {
+        migrate_legacy_runtime_tree_if_needed(app)?;
+    }
 
     let project_dir = resolve_project_dir(app)?;
+    if portable {
+        portable_workspace::require_existing_database(&resolve_tuari_dir(app)?)?;
+    } else {
+        create_dir_all(&project_dir).map_err(|error| error.to_string())?;
+    }
     let logs_dir = resolve_logs_dir(app)?;
-    create_dir_all(&project_dir).map_err(|error| error.to_string())?;
     let _ = create_dir_all(&logs_dir);
 
     let auth_db_path = project_dir.join("tuari.sqlite");
@@ -1954,12 +1999,13 @@ fn ensure_runtime_files(app: &AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
     let local_legacy_auth_db_path = project_dir.join("auth.sqlite");
     let local_legacy_app_db_path = project_dir.join("app.sqlite");
 
-    migrate_legacy_db_if_needed(&auth_db_path, &local_legacy_auth_db_path)?;
-    migrate_legacy_db_if_needed(&auth_db_path, &legacy_auth_db_path)?;
-    migrate_legacy_db_if_needed(&app_db_path, &local_legacy_app_db_path)?;
-    migrate_legacy_db_if_needed(&app_db_path, &legacy_app_db_path)?;
-
-    ensure_file_exists(&auth_db_path)?;
+    if !portable {
+        migrate_legacy_db_if_needed(&auth_db_path, &local_legacy_auth_db_path)?;
+        migrate_legacy_db_if_needed(&auth_db_path, &legacy_auth_db_path)?;
+        migrate_legacy_db_if_needed(&app_db_path, &local_legacy_app_db_path)?;
+        migrate_legacy_db_if_needed(&app_db_path, &legacy_app_db_path)?;
+        ensure_file_exists(&auth_db_path)?;
+    }
     // Log storage failure must not prevent the application from starting.
 
     Ok((auth_db_path, app_db_path, server_log_path))
@@ -2017,6 +2063,52 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 
 
+fn initialize_application(
+    app: &mut tauri::App,
+) -> Result<portable_workspace::Preparation, String> {
+    let preparation = prepare_portable_workspace_for_app(app.handle())?;
+    if preparation == portable_workspace::Preparation::Cancelled {
+        return Ok(preparation);
+    }
+
+    match resolve_logs_dir(app.handle()) {
+        Ok(root) => crate::event_sink::initialize(root),
+        Err(_) => eprintln!("Local logging degraded: cannot resolve log directory"),
+    }
+    let rotation_store = resolve_secret_store(app.handle())?;
+    app.manage(DatabaseKeyRotationState {
+        store: rotation_store,
+        previous: Mutex::new(None),
+    });
+
+    app.state::<ApiRuntime>()
+        .start(app.handle())
+        .map_err(|error| error.to_string())?;
+
+    // Reveal on frontend readiness, manual splash close, or the 45-second
+    // fallback. Keep retrying if showing the main window fails.
+    let app_handle = app.handle().clone();
+    let app_started_at = Instant::now();
+    std::thread::spawn(move || loop {
+        let ready = app_handle
+            .state::<AppReadyState>()
+            .is_ready()
+            .unwrap_or(false);
+        let splashscreen_open = app_handle
+            .get_webview_window(SPLASHSCREEN_WINDOW_LABEL)
+            .is_some();
+        let reveal_now = ready
+            || !splashscreen_open
+            || should_force_reveal_main_window(ready, app_started_at.elapsed());
+        if reveal_now && reveal_main_window(&app_handle).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+
+    Ok(preparation)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2050,54 +2142,23 @@ pub fn run() {
             app_ready
         ])
         .setup(|app| {
-            match resolve_logs_dir(app.handle()) {
-                Ok(root) => crate::event_sink::initialize(root),
-                Err(_) => eprintln!("Local logging degraded: cannot resolve log directory"),
-            }
-            // The DB-key rotation commands operate on the same secret store the
-            // API sidecar's APP_DB_KEY comes from, so a rotation stays in sync
-            // with what the next spawned process will read.
-            let rotation_store = resolve_secret_store(app.handle())?;
-            app.manage(DatabaseKeyRotationState {
-                store: rotation_store,
-                previous: Mutex::new(None),
-            });
-
-            app.state::<ApiRuntime>().start(app.handle())?;
-
-            // Splashscreen fallback watcher: if the frontend never signals
-            // `app_ready` (webview JS crash, hung first load), force-reveal
-            // the main window after a grace period so the user is never
-            // stuck on the splashscreen.
-            let app_handle = app.handle().clone();
-            let app_started_at = Instant::now();
-            std::thread::spawn(move || loop {
-                let ready = app_handle
-                    .state::<AppReadyState>()
-                    .is_ready()
-                    .unwrap_or(false);
-                let splashscreen_open = app_handle
-                    .get_webview_window(SPLASHSCREEN_WINDOW_LABEL)
-                    .is_some();
-
-                // Reveal when the frontend signalled ready, when the
-                // splashscreen was closed manually while not ready, or when
-                // the fallback delay elapsed with no signal. The ready flag
-                // is only PROVISIONAL — `app_ready` rolls it back if its own
-                // reveal fails — so it is never treated as proof of success.
-                // Only a successful reveal terminates the watcher; a failed
-                // one (e.g. main_window.show() error) keeps the recovery
-                // responsibility and retries after the poll interval.
-                let reveal_now = ready
-                    || !splashscreen_open
-                    || should_force_reveal_main_window(ready, app_started_at.elapsed());
-                if reveal_now && reveal_main_window(&app_handle).is_ok() {
-                    return;
+            let result = initialize_application(app);
+            if let Some(exit_code) = startup_exit_code(&result) {
+                if let Err(error) = result {
+                    let log_path = resolve_logs_dir(app.handle())
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|_| "the Tuari data/logs directory".to_string());
+                    let message = startup_failure_message(&error, &log_path);
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                    app.dialog()
+                        .message(message)
+                        .title("Tuari startup failed")
+                        .kind(MessageDialogKind::Error)
+                        .buttons(MessageDialogButtons::Ok)
+                        .blocking_show();
                 }
-
-                std::thread::sleep(Duration::from_secs(1));
-            });
-
+                app.handle().exit(exit_code);
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -2116,6 +2177,39 @@ fn kill_api(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_setup_uses_explicit_exit_statuses() {
+        use crate::portable_workspace::Preparation;
+        assert_eq!(
+            super::startup_exit_code(&Ok(Preparation::Cancelled)),
+            Some(0)
+        );
+        assert_eq!(
+            super::startup_exit_code(&Err("startup failed".to_string())),
+            Some(1)
+        );
+        assert_eq!(
+            super::startup_exit_code(&Ok(Preparation::Existing)),
+            None
+        );
+        assert_eq!(
+            super::startup_exit_code(&Ok(Preparation::CreatedEmpty)),
+            None
+        );
+    }
+
+    #[test]
+    fn startup_failure_message_preserves_diagnostics_and_data_boundary() {
+        let message = super::startup_failure_message(
+            "The local API stopped before startup completed (exit code: 1).",
+            "C:/Tuari/data/logs",
+        );
+        assert!(message.contains("exit code: 1"));
+        assert!(message.contains("Do not delete or replace the existing data folder"));
+        assert!(message.contains("approved migration"));
+        assert!(message.contains("C:/Tuari/data/logs"));
+    }
+
     #[test]
     fn update_caller_records_success_and_failure() {
         struct Provider(bool);

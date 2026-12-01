@@ -33,3 +33,9 @@ Keep the workspace decision and filesystem effects behind one tested preparation
 ## Exclusions
 
 No source version bump unless runner versioning requires it, no stable-channel change, no semantic migration, no dataset upload, no license/crypto changes, no global runtime changes. Release/upload recovery reliability is a distinct concern unless it blocks corrected delivery.
+
+## Implemented behavior
+
+Portable startup now selects the existing `data` directory without importing legacy files. If that directory is absent and an allowlisted legacy database exists, a native OK/Cancel dialog offers only creation of a new empty portable workspace or exit. Cancel creates no portable files. Confirm creates only the new empty `projects/default/tuari.sqlite`; it does not read or copy legacy contents. A missing database inside an already existing portable directory fails without creating the database or importing neighboring legacy files.
+
+The setup callback handles preparation and API-start errors, shows a native error dialog with the diagnostic path and approved-migration boundary, then exits with status 1. Cancel exits with status 0. The API's unsupported-schema rejection remains unchanged. Automated tests cover workspace choice effects and startup failure copy.
