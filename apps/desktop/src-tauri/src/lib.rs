@@ -1955,7 +1955,7 @@ fn startup_exit_code(
 
 fn startup_failure_message(error: &str, log_path: &str) -> String {
     format!(
-        "Tuari could not start. {error}\n\nDo not delete or replace the existing data folder. If the database schema is unsupported, an approved migration is required. Diagnostic logs are stored in {log_path}."
+        "Tuari could not start. {error}\n\nDo not delete or replace the existing data folder. If the database schema is unsupported, an approved migration is required. Diagnostics: {log_path}."
     )
 }
 
@@ -2165,9 +2165,12 @@ pub fn run() {
                 let _ = app.state::<startup_gate::StartupGate>().complete(ready);
                 if let Some(exit_code) = startup_exit_code(&result) {
                     if let Err(error) = result {
-                        let log_path = resolve_logs_dir(&app)
+                        let fallback = resolve_private_runtime_dir(&app)
+                            .ok()
+                            .map(|root| root.join("startup-logs"));
+                        let log_path = crate::event_sink::record_startup_failure(&error, fallback)
                             .map(|path| path.display().to_string())
-                            .unwrap_or_else(|_| "the Tuari data/logs directory".to_string());
+                            .unwrap_or_else(|| "file logging unavailable; diagnostic sent to process stderr".to_string());
                         let message = startup_failure_message(&error, &log_path);
                         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
                         app.dialog()

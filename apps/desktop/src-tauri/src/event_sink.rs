@@ -444,6 +444,36 @@ pub fn emit(severity: &str, message: &str, error: Option<String>) {
 pub fn record_ui_failure(error_id: u32) {
     emit_record("error", "UI failure", None, Some(error_id));
 }
+
+/// Persists the reason before startup exits. The fallback is outside the
+/// portable workspace so an early failure cannot create replacement data.
+pub fn record_startup_failure(error: &str, fallback_root: Option<PathBuf>) -> Option<PathBuf> {
+    persist_startup_failure(SINK.get(), fallback_root, error)
+}
+
+fn persist_startup_failure(
+    existing: Option<&Mutex<EventSink>>,
+    fallback_root: Option<PathBuf>,
+    error: &str,
+) -> Option<PathBuf> {
+    let now = Local::now().fixed_offset();
+    if let Some(existing) = existing {
+        if let Ok(mut sink) = existing.lock() {
+            if sink.emit("error", "startup failed", Some(error.to_string()), now).is_ok() {
+                return Some(sink.root.clone());
+            }
+        }
+        DEGRADED.store(true, Ordering::Relaxed);
+    }
+    if let Some(root) = fallback_root {
+        let mut fallback = EventSink::new(root.clone());
+        if fallback.emit("error", "startup failed", Some(error.to_string()), now).is_ok() {
+            return Some(root);
+        }
+    }
+    let _ = writeln!(std::io::stderr(), "Startup failed; file logging unavailable: {error}");
+    None
+}
 fn emit_record(severity: &str, message: &str, error: Option<String>, error_id: Option<u32>) {
     #[cfg(test)]
     if TEST_SINK.with(|cell| {
@@ -563,6 +593,47 @@ pub fn recent_diagnostics() -> (Vec<DiagnosticEvent>, DiagnosticStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_failure_persists_to_the_initialized_sink_before_exit() {
+        let root = std::env::temp_dir().join(format!("tuari-startup-primary-{}", rand::random::<u64>()));
+        let sink = Mutex::new(EventSink::new(root.clone()));
+        let error = "Secret store is unavailable";
+        assert_eq!(persist_startup_failure(Some(&sink), None, error), Some(root.clone()));
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let text = fs::read_to_string(root.join(day).join("desktop.log")).unwrap();
+        let event: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(event["message"], "startup failed");
+        assert_eq!(event["attributes"]["error"], error);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_failure_before_sink_init_uses_private_fallback_not_portable_data() {
+        let root = std::env::temp_dir().join(format!("tuari-startup-early-{}", rand::random::<u64>()));
+        let portable = root.join("portable/data");
+        let fallback = root.join("private-runtime/startup-logs");
+        assert_eq!(persist_startup_failure(None, Some(fallback.clone()), "Workspace preparation failed"), Some(fallback.clone()));
+        assert!(!portable.exists());
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let text = fs::read_to_string(fallback.join(day).join("desktop.log")).unwrap();
+        assert!(text.contains("Workspace preparation failed"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_failure_write_error_uses_fallback_and_never_panics() {
+        let root = std::env::temp_dir().join(format!("tuari-startup-degraded-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+        let blocked = root.join("not-a-directory");
+        fs::write(&blocked, b"preserve this file").unwrap();
+        let sink = Mutex::new(EventSink::new(blocked.clone()));
+        let fallback = root.join("fallback");
+        assert_eq!(persist_startup_failure(Some(&sink), Some(fallback.clone()), "API startup failed"), Some(fallback));
+        assert_eq!(fs::read(blocked).unwrap(), b"preserve this file");
+        assert_eq!(persist_startup_failure(None, None, "diagnostics unavailable"), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn retained_scan_releases_writer_lock_and_keeps_snapshot() {
         let root = std::env::temp_dir().join(format!("tuari-read-lock-{}", rand::random::<u64>()));

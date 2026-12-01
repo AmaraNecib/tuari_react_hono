@@ -48,6 +48,12 @@ Measured candidate identity is the established unscoped cross-spawn package from
 
 Regression was observed red with actual locked7.0.6 versus expected7.1.0, then dependency-security tests passed6/6. Frozen lockfile-only validation succeeded. One local execution of the unchanged CI audit evaluator was justified to verify the specific new hosted blocker is removed: exit0, zero high/critical,12 low/moderate findings still visible. This does not waive them or change audit policy.
 
+## Persisted startup failure diagnostics
+
+Hosted review found the new dialog could discard the only copy of a startup failure reason. Persist that reason synchronously before showing the dialog. Reuse the initialized sink under its writer mutex. For errors before sink initialization or primary-write failure, try a separate private runtime/startup-logs sink, never a portable data directory. If neither file path works, emit a best-effort stderr diagnostic and state file logging is unavailable in the dialog. Cancellation is not an error and does not invoke persistence.
+
+Regression tests observed three runtime assertion failures against the omitted-persistence behavior, then passed after implementation: initialized-sink reason retention, early-failure fallback without portable files, and primary-write failure fallback with original file preservation. Native GUI reproduction remains a corrected-artifact delivery gate.
+
 ## Exclusions
 
 No source version bump unless runner versioning requires it, no stable-channel change, no semantic migration, no dataset upload, no license/crypto changes, no global runtime changes. Release/upload recovery reliability is a distinct concern unless it blocks corrected delivery.
