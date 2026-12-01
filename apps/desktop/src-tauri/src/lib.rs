@@ -271,6 +271,7 @@ pub mod recovery;
 pub mod update;
 pub mod trust;
 mod portable_workspace;
+mod startup_gate;
 
 #[path = "commands/api_runtime.rs"]
 mod api_runtime;
@@ -412,7 +413,11 @@ struct DesktopErrorResponse {
 }
 
 #[tauri::command]
-fn get_runtime_config(_app: AppHandle) -> Result<RuntimeConfig, String> {
+async fn get_runtime_config(app: AppHandle) -> Result<RuntimeConfig, String> {
+    let gate = app.state::<startup_gate::StartupGate>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || gate.wait())
+        .await
+        .map_err(|error| error.to_string())??;
     Ok(RuntimeConfig {
         api_base_url: format!("http://{API_HOST}:{API_PORT}"),
     })
@@ -2064,30 +2069,28 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 
 fn initialize_application(
-    app: &mut tauri::App,
+    app: &AppHandle,
 ) -> Result<portable_workspace::Preparation, String> {
-    let preparation = prepare_portable_workspace_for_app(app.handle())?;
+    let preparation = prepare_portable_workspace_for_app(app)?;
     if preparation == portable_workspace::Preparation::Cancelled {
         return Ok(preparation);
     }
 
-    match resolve_logs_dir(app.handle()) {
+    match resolve_logs_dir(app) {
         Ok(root) => crate::event_sink::initialize(root),
         Err(_) => eprintln!("Local logging degraded: cannot resolve log directory"),
     }
-    let rotation_store = resolve_secret_store(app.handle())?;
+    let rotation_store = resolve_secret_store(app)?;
     app.manage(DatabaseKeyRotationState {
         store: rotation_store,
         previous: Mutex::new(None),
     });
 
-    app.state::<ApiRuntime>()
-        .start(app.handle())
-        .map_err(|error| error.to_string())?;
+    app.state::<ApiRuntime>().start(app)?;
 
     // Reveal on frontend readiness, manual splash close, or the 45-second
     // fallback. Keep retrying if showing the main window fails.
-    let app_handle = app.handle().clone();
+    let app_handle = app.clone();
     let app_started_at = Instant::now();
     std::thread::spawn(move || loop {
         let ready = app_handle
@@ -2113,6 +2116,7 @@ fn initialize_application(
 pub fn run() {
     tauri::Builder::default()
         .manage(ApiRuntime::default())
+        .manage(startup_gate::StartupGate::default())
         .manage(DesktopAuthRuntimeState {
             session: Mutex::new(None),
         })
@@ -2142,23 +2146,34 @@ pub fn run() {
             app_ready
         ])
         .setup(|app| {
-            let result = initialize_application(app);
-            if let Some(exit_code) = startup_exit_code(&result) {
-                if let Err(error) = result {
-                    let log_path = resolve_logs_dir(app.handle())
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|_| "the Tuari data/logs directory".to_string());
-                    let message = startup_failure_message(&error, &log_path);
-                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-                    app.dialog()
-                        .message(message)
-                        .title("Tuari startup failed")
-                        .kind(MessageDialogKind::Error)
-                        .buttons(MessageDialogButtons::Ok)
-                        .blocking_show();
+            let app = app.handle().clone();
+            // Native blocking dialogs must run off the main thread. Frontend
+            // runtime configuration waits on StartupGate until the API is ready.
+            std::thread::spawn(move || {
+                let result = initialize_application(&app);
+                let ready = match &result {
+                    Ok(portable_workspace::Preparation::Cancelled) => Err("Startup cancelled".to_string()),
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error.clone()),
+                };
+                let _ = app.state::<startup_gate::StartupGate>().complete(ready);
+                if let Some(exit_code) = startup_exit_code(&result) {
+                    if let Err(error) = result {
+                        let log_path = resolve_logs_dir(&app)
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|_| "the Tuari data/logs directory".to_string());
+                        let message = startup_failure_message(&error, &log_path);
+                        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                        app.dialog()
+                            .message(message)
+                            .title("Tuari startup failed")
+                            .kind(MessageDialogKind::Error)
+                            .buttons(MessageDialogButtons::Ok)
+                            .blocking_show();
+                    }
+                    app.exit(exit_code);
                 }
-                app.handle().exit(exit_code);
-            }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())

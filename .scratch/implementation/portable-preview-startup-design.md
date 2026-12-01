@@ -30,6 +30,10 @@ Parent will verify native startup with disposable data using the actual download
 
 Keep the workspace decision and filesystem effects behind one tested preparation interface used by the shell. A separate startup-failure presenter may adapt existing native dialog support. No financial/domain schema interface changes. Avoid broad UI or app-shell changes.
 
+## Parent startup-thread correction
+
+The initial worker implementation called blocking native dialogs in Tauri's setup hook. Installed tauri-plugin-dialog2.7.1 documentation explicitly forbids that on the main thread. Initialization now runs on a worker thread while the main event loop serves native dialog callbacks. An asynchronous get_runtime_config waits on a startup gate before frontend bootstrap can proceed, preventing API requests racing workspace choice/readiness. Gate tests cover successful readiness and failure propagation. No backend schema or secret-store behavior changes.
+
 ## Exclusions
 
 No source version bump unless runner versioning requires it, no stable-channel change, no semantic migration, no dataset upload, no license/crypto changes, no global runtime changes. Release/upload recovery reliability is a distinct concern unless it blocks corrected delivery.
