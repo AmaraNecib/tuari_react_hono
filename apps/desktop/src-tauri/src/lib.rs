@@ -2118,9 +2118,15 @@ fn initialize_application(
     Ok(preparation)
 }
 
+fn effective_process_exit_code(requested: Option<i32>, runtime: i32) -> i32 {
+    requested.unwrap_or(runtime)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
+    let exit_status = std::rc::Rc::clone(&requested_exit_code);
+    let runtime_exit_code = tauri::Builder::default()
         .manage(ApiRuntime::default())
         .manage(startup_gate::StartupGate::default())
         .manage(DesktopAuthRuntimeState {
@@ -2187,12 +2193,19 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run_return(move |app, event| {
+            // The bundled Wry runtime exits its loop with zero even when an
+            // explicit request carries a failure code. Preserve that request
+            // while still allowing Tauri's normal exit cleanup to run.
+            if let RunEvent::ExitRequested { code: Some(code), .. } = &event {
+                exit_status.set(Some(*code));
+            }
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 crate::event_sink::emit("info", "shutdown", None);
                 kill_api(app);
             }
         });
+    std::process::exit(effective_process_exit_code(requested_exit_code.get(), runtime_exit_code));
 }
 
 fn kill_api(app: &AppHandle) {
@@ -2201,6 +2214,14 @@ fn kill_api(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_process_exit_preserves_explicit_failure_and_cancel_status() {
+        assert_eq!(super::effective_process_exit_code(Some(1), 0), 1);
+        assert_eq!(super::effective_process_exit_code(Some(0), 1), 0);
+        assert_eq!(super::effective_process_exit_code(None, 0), 0);
+        assert_eq!(super::effective_process_exit_code(None, 2), 2);
+    }
+
     #[test]
     fn startup_setup_uses_explicit_exit_statuses() {
         use crate::portable_workspace::Preparation;
