@@ -40,6 +40,14 @@ Resolve missing platform legacy roots from the existing Documents/Tuari/projects
 
 A disposable supported schema with one synthetic role reached health through the published bundled API in9.647s; role contents and full database hash were preserved. The startup gate regression also asserts its caller stays pending before readiness, not only its eventual result. Native shell/IPC and dialog proof remains a separate corrected-artifact acceptance gate; API-only proof is not represented as native proof.
 
+## Bounded dependency-audit correction
+
+Hosted CI found GHSA-ghv9-86vm-4v8m, published on2026-12-01, in existing cross-spawn7.0.6 tooling branches. Keep the audit gate unchanged. Pin only the vulnerable7.x branch to7.1.0, update its existing lock records and add a lock regression. No new dependency names, direct runtime dependencies or transitive requirements are added. Limit lock changes to that package; discard unrelated package-manager peer-context normalization.
+
+Measured candidate identity is the established unscoped cross-spawn package from moxystudio/node-cross-spawn. Registry records66 versions and345651038 weekly downloads; current metadata lists one maintainer. Version7.1.0 was published2026-11-28, is only three days old, and has no dist.attestations. Those are provenance/freshness risks, not a claim of safety. The critical advisory requires7.1.0 and OSV, deps.dev and GitHub report no advisory for that version. Dependencies and Node engine range are unchanged. Existing package upgrade is justified by the critical CI blocker; no lifecycle scripts are run during lock validation. Findings must be disclosed in the PR.
+
+Regression was observed red with actual locked7.0.6 versus expected7.1.0, then dependency-security tests passed6/6. Frozen lockfile-only validation succeeded. One local execution of the unchanged CI audit evaluator was justified to verify the specific new hosted blocker is removed: exit0, zero high/critical,12 low/moderate findings still visible. This does not waive them or change audit policy.
+
 ## Exclusions
 
 No source version bump unless runner versioning requires it, no stable-channel change, no semantic migration, no dataset upload, no license/crypto changes, no global runtime changes. Release/upload recovery reliability is a distinct concern unless it blocks corrected delivery.

@@ -21,6 +21,7 @@ test('runtime and tooling lock branches retain vetted security fixes', () => {
   assert.equal(manifest('apps/api/package.json').dependencies.hono, '4.13.16');
   for (const [name, expected] of Object.entries({
     hono: ['4.13.16'], seroval: ['1.6.11'], 'proxy-addr': [],
+    'cross-spawn': ['7.1.0'],
     undici: ['7.30.1'], lodash: [], 'fast-uri': [],
     'brace-expansion': ['1.1.21', '5.0.12'],
     // Keep each affected branch visible. Vitest uses 4.0.7; Vite 8 now uses
