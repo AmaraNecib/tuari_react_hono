@@ -34,6 +34,12 @@ Keep the workspace decision and filesystem effects behind one tested preparation
 
 The initial worker implementation called blocking native dialogs in Tauri's setup hook. Installed tauri-plugin-dialog2.7.1 documentation explicitly forbids that on the main thread. Initialization now runs on a worker thread while the main event loop serves native dialog callbacks. An asynchronous get_runtime_config waits on a startup gate before frontend bootstrap can proceed, preventing API requests racing workspace choice/readiness. Gate tests cover successful readiness and failure propagation. No backend schema or secret-store behavior changes.
 
+## Initial review corrections and reopen proof
+
+Resolve missing platform legacy roots from the existing Documents/Tuari/projects/default resolver, never an empty relative path. Test the real selection helper plus cancelled choice. Existing portable destinations are selected before consulting legacy directories, including when OS Documents resolution is unavailable.
+
+A disposable supported schema with one synthetic role reached health through the published bundled API in9.647s; role contents and full database hash were preserved. The startup gate regression also asserts its caller stays pending before readiness, not only its eventual result. Native shell/IPC and dialog proof remains a separate corrected-artifact acceptance gate; API-only proof is not represented as native proof.
+
 ## Exclusions
 
 No source version bump unless runner versioning requires it, no stable-channel change, no semantic migration, no dataset upload, no license/crypto changes, no global runtime changes. Release/upload recovery reliability is a distinct concern unless it blocks corrected delivery.

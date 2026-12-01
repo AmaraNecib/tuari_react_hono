@@ -41,13 +41,25 @@ mod tests {
         let gate = StartupGate::default();
         let waiter = gate.clone();
         let (started, received) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
         let thread = thread::spawn(move || {
             started.send(()).unwrap();
-            waiter.wait()
+            finished.send(waiter.wait()).unwrap();
         });
         received.recv().unwrap();
+        assert_eq!(
+            result.recv_timeout(std::time::Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "frontend configuration must remain pending until API readiness"
+        );
         gate.complete(Ok(())).unwrap();
-        assert_eq!(thread.join().unwrap(), Ok(()));
+        assert_eq!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            Ok(())
+        );
+        thread.join().unwrap();
     }
 
     #[test]

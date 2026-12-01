@@ -1965,7 +1965,13 @@ fn prepare_portable_workspace_for_app(
     let Some(current_root) = resolve_portable_data_dir()? else {
         return Ok(portable_workspace::Preparation::Existing);
     };
-    let legacy_root = resolve_legacy_tuari_dir(app)?.unwrap_or_default();
+    if current_root.exists() {
+        return Ok(portable_workspace::Preparation::Existing);
+    }
+    let legacy_root = portable_workspace::resolve_legacy_root(
+        resolve_legacy_tuari_dir(app)?,
+        &resolve_legacy_project_dir(app)?,
+    )?;
 
     portable_workspace::prepare_portable_workspace(&current_root, &legacy_root, || {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};

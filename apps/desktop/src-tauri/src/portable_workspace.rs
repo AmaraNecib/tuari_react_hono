@@ -1,11 +1,27 @@
 use std::fs::{create_dir_all, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Preparation {
     Existing,
     CreatedEmpty,
     Cancelled,
+}
+
+pub(crate) fn resolve_legacy_root(
+    known_root: Option<PathBuf>,
+    legacy_project_dir: &Path,
+) -> Result<PathBuf, String> {
+    if let Some(root) = known_root {
+        return Ok(root);
+    }
+    legacy_project_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            "Cannot resolve the legacy workspace root; no new workspace was created.".to_string()
+        })
 }
 
 pub(crate) fn require_existing_database(current_root: &Path) -> Result<(), String> {
@@ -60,7 +76,9 @@ pub(crate) fn prepare_portable_workspace(
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_portable_workspace, require_existing_database, Preparation};
+    use super::{
+        prepare_portable_workspace, require_existing_database, resolve_legacy_root, Preparation,
+    };
     use std::fs::{create_dir_all, read, write};
     use std::path::Path;
 
@@ -79,6 +97,28 @@ mod tests {
         create_dir_all(path.parent().unwrap()).unwrap();
         write(&path, b"legacy schema without exact_money_schema").unwrap();
         path
+    }
+
+    #[test]
+    fn documents_legacy_fallback_requires_choice_before_creating_portable_data() {
+        let (current, legacy) = roots("documents-fallback");
+        let legacy_db = legacy_db(&legacy);
+        let project_dir = legacy.join("projects/default");
+        let selected = resolve_legacy_root(None, &project_dir).unwrap();
+        assert_eq!(selected, legacy);
+        let mut prompted = false;
+        let result = prepare_portable_workspace(&current, &selected, || {
+            prompted = true;
+            false
+        });
+        assert_eq!(result.unwrap(), Preparation::Cancelled);
+        assert!(prompted);
+        assert!(!current.exists());
+        assert_eq!(
+            read(legacy_db).unwrap(),
+            b"legacy schema without exact_money_schema"
+        );
+        std::fs::remove_dir_all(legacy.parent().unwrap()).unwrap();
     }
 
     #[test]
