@@ -60,12 +60,19 @@ test.describe("projects — critical path", () => {
     await page.getByRole("link", { name: /^تعديل$/ }).first().click()
     await expect(page.getByRole("heading", { name: /تعديل مشروع/ })).toBeVisible()
 
-    // Close the project by moving its status to COMPLETED (مكتمل).
-    await page.getByLabel(/الحالة/).selectOption({ label: "مكتمل" })
+    const status = page.getByRole("combobox", { name: "الحالة", exact: true })
+    await status.click()
+    await status.fill("مكتمل")
+    const results = page.getByRole("listbox")
+    await expect(results.getByRole("option")).toHaveCount(1)
+    await expect(results.getByRole("option", { name: "مكتمل", exact: true })).toBeVisible()
+    await expect(status).toHaveAttribute("aria-activedescendant", /.+/)
+    await status.press("Enter")
+    await expect(results).toBeHidden()
+    await expect(status).toHaveValue("مكتمل")
     await page.getByRole("button", { name: "حفظ التغييرات" }).click()
 
-    // The details page now shows the closed status (exact match so the hidden
-    // status-select option on the edit page can't match during the transition).
+    // Verify the saved enum through the status label on the details page.
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText("مكتمل", { exact: true })).toBeVisible()
   })
@@ -95,11 +102,9 @@ test.describe("projects — critical path", () => {
     await page.getByLabel("اسم المشروع").first().fill(projectName)
     await page.getByLabel(/الموقع/).fill(location)
 
-    // The manager is now a createable select — the status field is also a
-    // combobox, so scope by the manager field's label.
-    const managerSelect = page.getByRole("combobox", { name: /المدير المسؤول/ })
+    const managerSelect = page.getByRole("combobox", { name: "المدير المسؤول", exact: true })
     await managerSelect.click()
-    await page.getByRole("option", { name: /إضافة مدير مشروع/ }).click()
+    await page.getByRole("button", { name: "إضافة مدير مشروع", exact: true }).click()
 
     const dialog = page.getByRole("dialog")
     await expect(dialog.getByRole("heading", { name: "إضافة مدير مشروع" })).toBeVisible()
@@ -111,7 +116,7 @@ test.describe("projects — critical path", () => {
     // No reload: the dialog closes, the created manager is selected, and every
     // other field kept its value.
     await expect(dialog).toBeHidden()
-    await expect(managerSelect).toContainText(managerName, { timeout: 10_000 })
+    await expect(managerSelect).toHaveValue(new RegExp(`^${managerName}(?: - .+)?$`), { timeout: 10_000 })
     await expect(page.getByLabel("اسم المشروع").first()).toHaveValue(projectName)
     await expect(page.getByLabel(/الموقع/)).toHaveValue(location)
 

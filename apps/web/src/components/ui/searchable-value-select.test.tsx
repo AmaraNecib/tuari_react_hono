@@ -195,7 +195,8 @@ describe("SearchableValueSelect", () => {
 
     const listbox = await screen.findByRole("listbox")
     expect(within(listbox).getByRole("option", { name: "Choose an item" })).toBeTruthy()
-    expect(screen.getByRole("status").textContent).toBe("No matching items")
+    const emptyMessage = screen.getByText("No matching items", { exact: true })
+    expect(emptyMessage.getAttribute("role")).toBe("status")
   })
 
   it("reports remote query changes and offers page loading and retry actions", async () => {
