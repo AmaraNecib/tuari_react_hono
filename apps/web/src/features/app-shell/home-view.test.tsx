@@ -555,9 +555,8 @@ describe("HomeView workspace shell", () => {
     fireEvent.change(screen.getByLabelText("الموقع"), {
       target: { value: "وهران" },
     })
-    // The manager field is searchable, not a native select. The status field
-    // is also a combobox, so scope by the manager field's label.
-    fireEvent.click(screen.getByRole("combobox", { name: /المدير المسؤول/ }))
+    const managerInput = screen.getByRole("combobox", { name: "المدير المسؤول", exact: true })
+    fireEvent.mouseDown(managerInput)
     const managerListbox = await screen.findByRole("listbox")
     const managerOption = await within(managerListbox).findByRole("option", { name: /أحمد بلخير/ })
     fireEvent.pointerDown(managerOption, { button: 0, pointerId: 1, pointerType: "mouse" })
