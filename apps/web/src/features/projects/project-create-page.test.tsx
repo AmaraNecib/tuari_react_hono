@@ -242,6 +242,16 @@ describe("ProjectCreatePage — inline manager creation", () => {
     )
   })
 
+  it("names the missing required manager field before saving", async () => {
+    renderCreatePage()
+    const dialog = await openCreateManagerDialog()
+    submitManagerCreate(dialog)
+
+    expect(await within(dialog).findByText("اسم الموظف مطلوب.", { exact: true })).toBeTruthy()
+    expect(mocks.createEmployeesMutate).not.toHaveBeenCalled()
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+  })
+
   it("preserves project draft when manager creation is cancelled", async () => {
     renderCreatePage()
     setProjectField("اسم المشروع", "مسودة محفوظة")

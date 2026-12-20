@@ -320,8 +320,8 @@ describe("WarehouseCreatePage — inline manager creation", () => {
     renderCreatePage("")
 
     fireEvent.mouseDown(getManagerSelect())
-    const listbox = await screen.findByRole("listbox")
+    await screen.findByRole("listbox")
 
-    expect(within(listbox).queryByRole("button", { name: /إضافة موظف/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /إضافة موظف/ })).toBeNull()
   })
 })

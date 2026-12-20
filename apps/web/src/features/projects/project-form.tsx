@@ -100,7 +100,7 @@ export function ProjectFormFields({
             cancelLabel={t("common.cancel")}
             submitLabel={t("common.create")}
             pendingLabel={t("common.loading")}
-            requiredFieldMessage={() => t("detailPages.project.validation.managerCreateError")}
+            requiredFieldMessage={(field) => t("common.fieldRequired", { field })}
             creationErrorLabel={t("detailPages.project.validation.managerCreateError")}
           />
         </Field>
