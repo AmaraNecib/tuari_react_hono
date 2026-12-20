@@ -126,7 +126,7 @@ describe("SearchableValueSelect", () => {
     )
     const input = openSelect()
     fireEvent.input(input, { target: { value: "missing" }, inputType: "insertText" })
-    await screen.findByRole("status")
+    await screen.findByText("No matching items", { exact: true })
 
     fireEvent.keyDown(input, { key: "Enter" })
     expect(onChange).not.toHaveBeenCalled()
