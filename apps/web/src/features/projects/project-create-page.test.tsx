@@ -247,7 +247,7 @@ describe("ProjectCreatePage — inline manager creation", () => {
     const dialog = await openCreateManagerDialog()
     submitManagerCreate(dialog)
 
-    expect(await within(dialog).findByText("اسم الموظف مطلوب.", { exact: true })).toBeTruthy()
+    expect(await within(dialog).findByText("الاسم مطلوب.", { exact: true })).toBeTruthy()
     expect(mocks.createEmployeesMutate).not.toHaveBeenCalled()
     expect(mocks.createProjectMutate).not.toHaveBeenCalled()
   })
