@@ -555,7 +555,7 @@ describe("HomeView workspace shell", () => {
     fireEvent.change(screen.getByLabelText("الموقع"), {
       target: { value: "وهران" },
     })
-    const managerInput = screen.getByRole("combobox", { name: "المدير المسؤول", exact: true })
+    const managerInput = screen.getByRole("combobox", { name: "المدير المسؤول" })
     fireEvent.mouseDown(managerInput)
     const managerListbox = await screen.findByRole("listbox")
     const managerOption = await within(managerListbox).findByRole("option", { name: /أحمد بلخير/ })
