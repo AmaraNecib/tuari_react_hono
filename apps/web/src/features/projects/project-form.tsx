@@ -2,9 +2,11 @@
  * Project form component for creating and editing projects.
  */
 import type { ReactNode } from "react"
+import { useTranslation } from "react-i18next"
 
-import { CreateableSelect } from "@/components/ui/createable-select"
-import { FieldSection, NativeSelect, Textarea } from "@/components/ui/form-controls"
+import { SearchableCreateableSelect } from "@/components/ui/searchable-createable-select"
+import { FieldSection, Textarea } from "@/components/ui/form-controls"
+import { SearchableValueSelect } from "@/components/ui/searchable-value-select"
 import { Input } from "@/components/ui/input"
 import type { EmployeeInlineCreateConfig } from "@/features/employees/use-employee-inline-create"
 
@@ -69,6 +71,8 @@ export function ProjectFormFields({
   description: string
   onChange: (nextState: ProjectFormState) => void
 }) {
+  const { t } = useTranslation()
+
   return (
     <FieldSection description={description} title={title}>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -78,30 +82,38 @@ export function ProjectFormFields({
         <Field error={errors.location} label={labels.location}>
           <Input value={state.location} onChange={(event) => onChange({ ...state, location: event.target.value })} />
         </Field>
-        <Field error={errors.managerId} label={labels.manager}>
-          <CreateableSelect
+        <Field error={errors.managerId} errorId="project-manager-error" label={labels.manager}>
+          <SearchableCreateableSelect
+            label={labels.manager}
+            inputId="project-manager"
+            describedBy={errors.managerId ? "project-manager-error" : undefined}
+            options={managerOptions}
             value={state.managerId}
-            onChange={(value) => onChange({ ...state, managerId: value })}
-            options={managerOptions.map((manager) => ({ id: manager.id, name: manager.label }))}
-            emptyLabel={labels.noManager}
-            clearable
-            displayValue={managerDisplayValue}
-            createLabel={managerCreate?.createLabel}
-            createFields={managerCreate?.fields}
+            selectedOption={managerDisplayValue ? { id: state.managerId, label: managerDisplayValue } : null}
+            onValueChange={(value) => onChange({ ...state, managerId: value })}
+            placeholder={t("search.placeholder")}
+            emptyOptionLabel={labels.noManager}
+            noResultsLabel={t("search.noResults")}
+            createLabel={managerCreate?.createLabel ?? t("detailPages.project.createManager")}
+            createFields={managerCreate?.fields ?? []}
             onCreate={managerCreate?.onCreate}
+            cancelLabel={t("common.cancel")}
+            submitLabel={t("common.create")}
+            pendingLabel={t("common.loading")}
+            requiredFieldMessage={(field) => t("common.fieldRequired", { field })}
+            creationErrorLabel={t("detailPages.project.validation.managerCreateError")}
           />
         </Field>
         <Field error={errors.status} label={labels.status}>
-          <NativeSelect
+          <SearchableValueSelect
+            label={labels.status}
+            inputId="project-status"
+            options={statusOptions}
             value={state.status}
-            onChange={(event) => onChange({ ...state, status: event.target.value as ProjectFormState["status"] })}
-          >
-            {statusOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </NativeSelect>
+            onValueChange={(value) => onChange({ ...state, status: value as ProjectFormState["status"] })}
+            placeholder={t("search.placeholder")}
+            noResultsLabel={t("search.noResults")}
+          />
         </Field>
         <label className="flex flex-col gap-2 md:col-span-2 xl:col-span-3">
           <span className="text-sm font-medium text-foreground">{labels.notes}</span>
@@ -113,12 +125,12 @@ export function ProjectFormFields({
   )
 }
 
-function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {
+function Field({ label, error, errorId, children }: { label: string; error?: string; errorId?: string; children: ReactNode }) {
   return (
     <label className="flex flex-col gap-2">
       <span className="text-sm font-medium text-foreground">{label}</span>
       {children}
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p id={errorId} className="text-sm text-destructive">{error}</p> : null}
     </label>
   )
 }

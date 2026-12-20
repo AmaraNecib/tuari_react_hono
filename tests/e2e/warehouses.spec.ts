@@ -74,9 +74,9 @@ test("admin creates a warehouse manager inline from the warehouse form without l
 
   await page.getByLabel(/اسم/).first().fill(warehouseName)
 
-  const managerSelect = page.getByRole("combobox", { name: /المدير المسؤول/ })
+  const managerSelect = page.getByRole("combobox", { name: "المدير المسؤول", exact: true })
   await managerSelect.click()
-  await page.getByRole("option", { name: /إضافة موظف/ }).click()
+  await page.getByRole("button", { name: "+ إضافة موظف", exact: true }).click()
 
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("heading", { name: "إضافة موظف" })).toBeVisible()
@@ -86,7 +86,7 @@ test("admin creates a warehouse manager inline from the warehouse form without l
   await dialog.getByRole("button", { name: "إنشاء" }).click()
 
   await expect(dialog).toBeHidden()
-  await expect(managerSelect).toContainText(managerName, { timeout: 10_000 })
+  await expect(managerSelect).toHaveValue(new RegExp(`^${managerName}(?: - .+)?$`), { timeout: 10_000 })
   await expect(page.getByLabel(/اسم/).first()).toHaveValue(warehouseName)
 
   await page.getByRole("button", { name: "حفظ المستودع" }).click()

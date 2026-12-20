@@ -63,10 +63,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 function managerTrigger(page: Page) {
-  return page
-    .locator("label")
-    .filter({ hasText: "المدير المسؤول" })
-    .getByRole("combobox")
+  return page.getByRole("combobox", { name: "المدير المسؤول", exact: true })
 }
 
 async function gotoWorkspacePage(page: Page, path: string) {
@@ -94,7 +91,8 @@ async function openManager(page: Page) {
 async function visiblePopup(page: Page) {
   const listbox = page.getByRole("listbox").last()
   await expect(listbox).toBeVisible()
-  const popup = page.locator('[data-slot="select-content"]:visible').last()
+  // The popup wraps the listbox and its separate create button.
+  const popup = listbox.locator("..")
   await expect(popup).toBeVisible()
   return { listbox, popup }
 }
@@ -119,21 +117,21 @@ async function expectFullyInViewport(page: Page, locator: Locator) {
 test("warehouse manager opens below its trigger with the selected option fully in-viewport", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 })
   const trigger = await openManager(page)
-  await trigger.press("Enter")
+  await trigger.click()
   const { listbox } = await visiblePopup(page)
   const firstOption = listbox.getByRole("option", {
     name: new RegExp(`^${fixtures.managers[0]} - `),
-    exact: true,
   })
   await firstOption.click()
   await expect(listbox).toBeHidden()
-  await expect(trigger).toContainText(fixtures.managers[0])
+  await expect(trigger).toHaveValue(new RegExp(`^${fixtures.managers[0]} - `))
 
   // Reopen with a selected value. Standard bottom-side placement keeps the
   // popup below the trigger; unlike the old trigger-aligned mode, the selected
   // option is not moved onto the trigger's vertical position.
-  await trigger.press("Enter")
+  await trigger.click()
   const reopened = await visiblePopup(page)
   await expectFullyInViewport(page, reopened.popup)
   await expectFullyInViewport(page, reopened.listbox.getByRole("option", {
@@ -198,7 +196,7 @@ test("a 900x700 viewport flips the warehouse manager popup without clipping its 
   const triggerBox = await boxOrThrow(trigger)
   expect(triggerBox.y + triggerBox.height).toBeGreaterThan(600)
 
-  await trigger.press("Enter")
+  await trigger.click()
   const { listbox, popup } = await visiblePopup(page)
   const target = listbox.getByRole("option", {
     name: new RegExp(`^${fixtures.managers[0]} - `),
@@ -219,18 +217,15 @@ test("warehouse manager and native invoice supplier preserve human-readable sele
   await gotoWorkspacePage(page, "/warehouses/create")
   await expect(page.getByRole("heading", { name: "إضافة مستودع" })).toBeVisible()
 
-  const managerTrigger = page
-    .locator("label")
-    .filter({ hasText: "المدير المسؤول" })
-    .getByRole("combobox")
-  await managerTrigger.press("Enter")
+  const managerInput = managerTrigger(page)
+  await managerInput.click()
   const { listbox } = await visiblePopup(page)
   const target = listbox.getByRole("option", {
     name: new RegExp(`^${fixtures.managers[0]} - `),
   })
   await target.click()
   await expect(listbox).toBeHidden()
-  await expect(managerTrigger).toContainText(fixtures.managers[0])
+  await expect(managerInput).toHaveValue(new RegExp(`^${fixtures.managers[0]} - `))
 
   // The migrated invoice uses a native select, not a Base UI popup.
   await gotoWorkspacePage(page, "/invoices/create")
@@ -252,28 +247,24 @@ test("warehouse manager and native invoice supplier preserve human-readable sele
   await expect(supplier).toHaveValue(fixtures.counterparties[0])
 })
 
-test("ArrowDown three times and Enter selects the intended manager label", async ({
-  page,
-}) => {
+test("keyboard search and Enter select the intended manager label", async ({ page }) => {
   const trigger = await openManager(page)
-  await trigger.press("Enter")
-  const { listbox } = await visiblePopup(page)
-  await expect(listbox.getByRole("option")).toHaveCount(
-    fixtures.managers.length + 2,
-  )
+  await trigger.press("ArrowDown")
+  const { listbox, popup } = await visiblePopup(page)
+  await expect(listbox.getByRole("option")).toHaveCount(fixtures.managers.length + 1)
+  await expect(popup.getByRole("button", { name: "+ إضافة موظف", exact: true })).toBeVisible()
 
-  await page.keyboard.press("Home")
-  // Home starts at the clear row; three ArrowDown presses reach Charlie.
-  // Base UI transfers focus into its popup while it is open; page-level key
-  // events exercise that active select without refocusing the trigger.
-  await page.keyboard.press("ArrowDown")
-  await page.keyboard.press("ArrowDown")
-  await page.keyboard.press("ArrowDown")
-  await page.keyboard.press("Enter")
+  // This control keeps keyboard focus on its input and highlights the result.
+  await page.keyboard.insertText("Charlie")
+  const managerLabel = new RegExp(`^${fixtures.managers[2]} - `)
+  await expect(listbox.getByRole("option")).toHaveCount(1)
+  await expect(listbox.getByRole("option", { name: managerLabel })).toBeVisible()
+  await expect(trigger).toHaveAttribute("aria-activedescendant", /.+/)
+  await trigger.press("Enter")
 
   await expect(listbox).toBeHidden()
-  await expect(trigger).toContainText(fixtures.managers[2])
-  await expect(trigger).not.toContainText(fixtures.managerIds[2])
+  await expect(trigger).toHaveValue(managerLabel)
+  await expect(trigger).not.toHaveValue(fixtures.managerIds[2])
 })
 
 test("repeated click selection closes the popup and preserves the option label", async ({
@@ -283,12 +274,13 @@ test("repeated click selection closes the popup and preserves the option label",
 
   for (let index = 0; index < 12; index += 1) {
     const expectedName = fixtures.managers[index % 2]
-    await trigger.press("Enter")
+    await trigger.click()
     const { listbox } = await visiblePopup(page)
-    await listbox.getByRole("option", { name: new RegExp(`^${expectedName} - `) }).click()
+    const managerLabel = new RegExp(`^${expectedName} - `)
+    await listbox.getByRole("option", { name: managerLabel }).click()
 
     await expect(listbox).toBeHidden()
-    await expect(trigger).toContainText(expectedName)
-    await expect(trigger).not.toContainText(fixtures.managerIds[index % 2])
+    await expect(trigger).toHaveValue(managerLabel)
+    await expect(trigger).not.toHaveValue(fixtures.managerIds[index % 2])
   }
 })

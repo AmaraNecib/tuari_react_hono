@@ -1,7 +1,10 @@
-import { FieldSection, NativeSelect, Textarea } from "@/components/ui/form-controls"
+import { useTranslation } from "react-i18next"
+
+import { FieldSection, Textarea } from "@/components/ui/form-controls"
+import { SearchableValueSelect } from "@/components/ui/searchable-value-select"
 import { Field } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { CreateableSelect } from "@/components/ui/createable-select"
+import { SearchableCreateableSelect } from "@/components/ui/searchable-createable-select"
 import type { EmployeeInlineCreateConfig } from "@/features/employees/use-employee-inline-create"
 
 import type { WarehousePageRecord } from "./warehouse-details-page"
@@ -63,6 +66,10 @@ export function WarehouseFormFields({
   description: string
   onChange: (nextState: WarehouseFormState) => void
 }) {
+  const { t } = useTranslation()
+  const managerErrorId = "warehouse-manager-error"
+  const selectedManager = managerOptions.find((manager) => manager.id === state.managerId)
+
   return (
     <FieldSection description={description} title={title}>
       <div className="grid gap-4 md:grid-cols-2">
@@ -72,30 +79,47 @@ export function WarehouseFormFields({
         <Field label={labels.address} error={errors.address}>
           <Input value={state.address} onChange={(event) => onChange({ ...state, address: event.target.value })} />
         </Field>
-        <Field label={labels.manager} error={errors.managerId}>
-          <CreateableSelect
-            value={state.managerId}
-            onChange={(value) => onChange({ ...state, managerId: value })}
-            options={managerOptions.map((m) => ({ id: m.id, name: m.label }))}
-            emptyLabel={labels.noManager}
-            clearable
-            displayValue={managerDisplayValue}
-            createLabel={managerCreate?.createLabel}
-            createFields={managerCreate?.fields}
-            onCreate={managerCreate?.onCreate}
-          />
-        </Field>
+        <div>
+          <Field label={labels.manager}>
+            <SearchableCreateableSelect
+              label={labels.manager}
+              inputId="warehouse-manager-select"
+              describedBy={errors.managerId ? managerErrorId : undefined}
+              options={managerOptions}
+              value={state.managerId}
+              selectedOption={selectedManager
+                ? { id: selectedManager.id, label: selectedManager.label }
+                : managerDisplayValue && state.managerId
+                  ? { id: state.managerId, label: managerDisplayValue }
+                  : null}
+              onValueChange={(value) => onChange({ ...state, managerId: value })}
+              placeholder={t("search.placeholder")}
+              emptyOptionLabel={labels.noManager}
+              noResultsLabel={t("search.noResults")}
+              createLabel={managerCreate?.createLabel ?? ""}
+              createFields={managerCreate?.fields ?? []}
+              onCreate={managerCreate?.onCreate}
+              cancelLabel={t("common.cancel")}
+              submitLabel={t("common.create")}
+              pendingLabel={t("common.creating")}
+              requiredFieldMessage={(field) => t("common.fieldRequired", { field })}
+              creationErrorLabel={t("common.creationError")}
+            />
+          </Field>
+          {errors.managerId ? (
+            <p id={managerErrorId} className="text-xs text-destructive">{errors.managerId}</p>
+          ) : null}
+        </div>
         <Field label={labels.status} error={errors.status}>
-          <NativeSelect
+          <SearchableValueSelect
+            label={labels.status}
+            inputId="warehouse-status"
+            options={statusOptions}
             value={state.status}
-            onChange={(event) => onChange({ ...state, status: event.target.value as WarehouseFormState["status"] })}
-          >
-            {statusOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </NativeSelect>
+            onValueChange={(value) => onChange({ ...state, status: value as WarehouseFormState["status"] })}
+            placeholder={t("search.placeholder")}
+            noResultsLabel={t("search.noResults")}
+          />
         </Field>
         <Field label={labels.notes} error={errors.notes} className="md:col-span-2">
           <Textarea value={state.notes} onChange={(event) => onChange({ ...state, notes: event.target.value })} />

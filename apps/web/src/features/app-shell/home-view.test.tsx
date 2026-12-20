@@ -555,10 +555,8 @@ describe("HomeView workspace shell", () => {
     fireEvent.change(screen.getByLabelText("الموقع"), {
       target: { value: "وهران" },
     })
-    // The manager field is a CreateableSelect (Base UI), not a native select:
-    // open the popup and pick the seeded project_manager option. The status
-    // field is also a combobox, so scope by the manager field's label.
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: /المدير المسؤول/ }))
+    const managerInput = screen.getByRole("combobox", { name: "المدير المسؤول" })
+    fireEvent.mouseDown(managerInput)
     const managerListbox = await screen.findByRole("listbox")
     const managerOption = await within(managerListbox).findByRole("option", { name: /أحمد بلخير/ })
     fireEvent.pointerDown(managerOption, { button: 0, pointerId: 1, pointerType: "mouse" })
@@ -599,10 +597,9 @@ describe("HomeView workspace shell", () => {
     expect(await screen.findByRole("heading", { name: "إضافة مشروع" })).toBeTruthy()
 
     fireEvent.mouseDown(screen.getByRole("combobox", { name: /المدير المسؤول/ }))
-    const listbox = await screen.findByRole("listbox")
-    const createOption = await within(listbox).findByRole("option", { name: /إضافة مدير مشروع/ })
-    fireEvent.pointerDown(createOption, { button: 0, pointerId: 1, pointerType: "mouse" })
-    fireEvent.click(createOption)
+    await screen.findByRole("listbox")
+    const createButton = await screen.findByRole("button", { name: /إضافة مدير مشروع/ })
+    fireEvent.click(createButton)
 
     const dialog = await screen.findByRole("dialog")
     fireEvent.change(within(dialog).getByPlaceholderText("اسم الموظف..."), { target: { value: "سعيد" } })
