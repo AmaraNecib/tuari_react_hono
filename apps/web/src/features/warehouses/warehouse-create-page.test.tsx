@@ -65,12 +65,15 @@ function getManagerSelect() {
   return screen.getByRole("combobox", { name: /المدير المسؤول/ })
 }
 
+function getStatusSelect() {
+  return screen.getByRole("combobox", { name: "الحالة" })
+}
+
 async function openCreateManagerDialog() {
   fireEvent.mouseDown(getManagerSelect())
   const listbox = await screen.findByRole("listbox")
-  const option = await within(listbox).findByRole("option", { name: /إضافة موظف/ })
-  fireEvent.pointerDown(option, { button: 0, pointerId: 1, pointerType: "mouse" })
-  fireEvent.click(option)
+  expect(within(listbox).queryByRole("option", { name: /إضافة موظف/ })).toBeNull()
+  fireEvent.click(within(listbox.parentElement as HTMLElement).getByRole("button", { name: /إضافة موظف/ }))
   return screen.findByRole("dialog")
 }
 
@@ -91,6 +94,82 @@ afterEach(() => {
 })
 
 describe("WarehouseCreatePage — inline manager creation", () => {
+  it("keeps the default status while searching without submitting", async () => {
+    mocks.createWarehouseMutate.mockResolvedValue({ item: { id: "warehouse-status-query" } })
+    renderCreatePage()
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مستودع البحث" } })
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "حالة غير موجودة" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    expect(within(statusList).queryByRole("option")).toBeNull()
+    expect(mocks.createWarehouseMutate).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(statusSelect, { key: "Escape" })
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المستودع" }))
+    await waitFor(() => expect(mocks.createWarehouseMutate).toHaveBeenCalledTimes(1))
+    expect(mocks.createWarehouseMutate).toHaveBeenCalledWith({
+      name: "مستودع البحث",
+      address: null,
+      managerId: null,
+      status: "ACTIVE",
+      notes: null,
+    })
+  })
+
+  it("selects a searched warehouse status with Enter without submitting the form", async () => {
+    renderCreatePage()
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مستودع الإدخال" } })
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "غير نشط" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    expect(within(statusList).getByRole("option", { name: "غير نشط" })).toBeTruthy()
+
+    fireEvent.keyDown(statusSelect, { key: "Enter" })
+    expect((statusSelect as HTMLInputElement).value).toBe("غير نشط")
+    expect(mocks.createWarehouseMutate).not.toHaveBeenCalled()
+  })
+
+  it("submits an explicit warehouse status with the manager and full draft", async () => {
+    mocks.createWarehouseMutate.mockResolvedValue({ item: { id: "warehouse-status-search" } })
+    renderCreatePage()
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مستودع الحالة" } })
+    fireEvent.change(screen.getByLabelText("العنوان"), { target: { value: "الأغواط" } })
+    fireEvent.change(screen.getByLabelText("ملاحظات"), { target: { value: "ملاحظة الحالة" } })
+
+    fireEvent.mouseDown(getManagerSelect())
+    const managerList = await screen.findByRole("listbox")
+    const managerOption = within(managerList).getByRole("option", { name: "مسؤول حالي - 0550000000" })
+    fireEvent.mouseEnter(managerOption)
+    fireEvent.click(managerOption)
+    expect((getManagerSelect() as HTMLInputElement).value).toBe("مسؤول حالي - 0550000000")
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "غير نشط" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    const inactiveOption = within(statusList).getByRole("option", { name: "غير نشط" })
+    fireEvent.mouseEnter(inactiveOption)
+    fireEvent.click(inactiveOption)
+
+    expect(mocks.createWarehouseMutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المستودع" }))
+    await waitFor(() => expect(mocks.createWarehouseMutate).toHaveBeenCalledTimes(1))
+    expect(mocks.createWarehouseMutate).toHaveBeenCalledWith({
+      name: "مستودع الحالة",
+      address: "الأغواط",
+      managerId: "whm-1",
+      status: "INACTIVE",
+      notes: "ملاحظة الحالة",
+    })
+  })
+
   it("selects the real created employee with the warehouse_manager role and keeps the form", async () => {
     mocks.createEmployeesMutate.mockResolvedValue({
       createdCount: 1,
@@ -122,7 +201,7 @@ describe("WarehouseCreatePage — inline manager creation", () => {
     })
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    expect(getManagerSelect().textContent).toContain("نبيل مرابط")
+    expect((getManagerSelect() as HTMLInputElement).value).toBe("نبيل مرابط")
     expect((screen.getByLabelText("اسم المستودع") as HTMLInputElement).value).toBe("مستودع الجنوب")
     expect((screen.getByLabelText("العنوان") as HTMLInputElement).value).toBe("الأغواط")
     expect((screen.getByLabelText("ملاحظات") as HTMLTextAreaElement).value).toBe("قيد التجهيز")
@@ -136,10 +215,27 @@ describe("WarehouseCreatePage — inline manager creation", () => {
     )
   })
 
+  it("keeps the warehouse draft when manager creation is cancelled", async () => {
+    renderCreatePage()
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مخزن الشرق" } })
+    fireEvent.change(screen.getByLabelText("العنوان"), { target: { value: "بسكرة" } })
+
+    const dialog = await openCreateManagerDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "إلغاء" }))
+
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(getManagerSelect()))
+    expect(mocks.createWarehouseMutate).not.toHaveBeenCalled()
+    expect((screen.getByLabelText("اسم المستودع") as HTMLInputElement).value).toBe("مخزن الشرق")
+    expect((screen.getByLabelText("العنوان") as HTMLInputElement).value).toBe("بسكرة")
+  })
+
   it("shows a localized error and keeps the dialog open when the create is rejected", async () => {
     mocks.createEmployeesMutate.mockRejectedValue(new Error("Input validation failed"))
 
     renderCreatePage()
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مخزن الشرق" } })
+    fireEvent.change(screen.getByLabelText("العنوان"), { target: { value: "بسكرة" } })
 
     const dialog = await openCreateManagerDialog()
     fillManagerFields(dialog, { phone: "0669998877" })
@@ -150,6 +246,8 @@ describe("WarehouseCreatePage — inline manager creation", () => {
         within(screen.getByRole("dialog")).getByText("تعذر إنشاء المدير الآن. تحقق من البيانات وحاول مرة أخرى."),
       ).toBeTruthy()
     })
+    expect((screen.getByLabelText("اسم المستودع") as HTMLInputElement).value).toBe("مخزن الشرق")
+    expect((screen.getByLabelText("العنوان") as HTMLInputElement).value).toBe("بسكرة")
   })
 
   it("fails localized when the create resolves without a row", async () => {
@@ -182,12 +280,48 @@ describe("WarehouseCreatePage — inline manager creation", () => {
     })
   })
 
-  it("hides the create option when the warehouse_manager role is unavailable", async () => {
+  it("submits no manager as null when the explicit empty option is selected", async () => {
+    mocks.createWarehouseMutate.mockResolvedValue({ item: { id: "wh-none" } })
+    renderCreatePage()
+
+    const input = getManagerSelect()
+    fireEvent.mouseDown(input)
+    const listbox = await screen.findByRole("listbox")
+    const noneOption = within(listbox).getByRole("option", { name: "غير محدد" })
+    fireEvent.mouseEnter(noneOption)
+    fireEvent.click(noneOption)
+
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe("غير محدد"))
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مخزن بلا مدير" } })
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المستودع" }))
+
+    await waitFor(() => expect(mocks.createWarehouseMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ managerId: null, name: "مخزن بلا مدير" }),
+    ))
+  })
+
+  it("associates a warehouse manager error with the rendered combobox", async () => {
+    const mutationError = new AppMutationError({ message: "Manager is invalid." })
+    mutationError.fieldErrors = [{ field: "managerId", message: "اختر مديراً صالحاً." }]
+    mocks.createWarehouseMutate.mockRejectedValue(mutationError)
+    renderCreatePage()
+
+    fireEvent.change(screen.getByLabelText("اسم المستودع"), { target: { value: "مستودع الاختبار" } })
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المستودع" }))
+
+    const managerInput = getManagerSelect()
+    await waitFor(() => expect(managerInput.getAttribute("aria-describedby")).toBe("warehouse-manager-error"))
+    const errorElement = document.getElementById("warehouse-manager-error")
+    expect(errorElement).not.toBeNull()
+    expect(errorElement?.textContent).toBe("اختر مديراً صالحاً.")
+  })
+
+  it("hides the create footer action when the warehouse_manager role is unavailable", async () => {
     renderCreatePage("")
 
     fireEvent.mouseDown(getManagerSelect())
     const listbox = await screen.findByRole("listbox")
 
-    expect(within(listbox).queryByRole("option", { name: /إضافة موظف/ })).toBeNull()
+    expect(within(listbox).queryByRole("button", { name: /إضافة موظف/ })).toBeNull()
   })
 })

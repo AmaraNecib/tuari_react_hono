@@ -67,20 +67,20 @@ function renderCreatePage(projectManagerRoleId = "role-project-manager") {
 }
 
 function getManagerSelect() {
-  // The status field is also a native <select> (role combobox); scope to the
-  // manager field by its wrapping label.
+  // Both status and manager controls use the combobox role.
   return screen.getByRole("combobox", { name: /المدير المسؤول/ })
+}
+
+function getStatusSelect() {
+  return screen.getByRole("combobox", { name: "الحالة" })
 }
 
 /** Opens the select popup and picks the "create manager" item. */
 async function openCreateManagerDialog() {
   fireEvent.mouseDown(getManagerSelect())
-  const listbox = await screen.findByRole("listbox")
-  const option = await within(listbox).findByRole("option", { name: /إضافة مدير مشروع/ })
-  // Base UI only commits an item when the press started on the item itself;
-  // Playwright fires the real sequence, jsdom needs it simulated.
-  fireEvent.pointerDown(option, { button: 0, pointerId: 1, pointerType: "mouse" })
-  fireEvent.click(option)
+  await screen.findByRole("listbox")
+  const createButton = await screen.findByRole("button", { name: /إضافة مدير مشروع/ })
+  fireEvent.click(createButton)
   return screen.findByRole("dialog")
 }
 
@@ -109,6 +109,83 @@ afterEach(() => {
 })
 
 describe("ProjectCreatePage — inline manager creation", () => {
+  it("keeps the default status and does not submit a search query", async () => {
+    mocks.createProjectMutate.mockResolvedValue({ item: { id: "project-status-query" } })
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مشروع البحث")
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "حالة غير موجودة" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    expect(within(statusList).queryByRole("option")).toBeNull()
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(statusSelect, { key: "Escape" })
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المشروع" }))
+    await waitFor(() => expect(mocks.createProjectMutate).toHaveBeenCalledTimes(1))
+    expect(mocks.createProjectMutate).toHaveBeenCalledWith({
+      name: "مشروع البحث",
+      location: null,
+      managerId: null,
+      status: "ACTIVE",
+      notes: null,
+    })
+  })
+
+  it("selects a searched project status with Enter without submitting the form", async () => {
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مشروع الإدخال")
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "متوقف" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    expect(within(statusList).getByRole("option", { name: "متوقف" })).toBeTruthy()
+
+    fireEvent.keyDown(statusSelect, { key: "Enter" })
+    expect((statusSelect as HTMLInputElement).value).toBe("متوقف")
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+  })
+
+  it("submits an explicit project status with the manager and full draft", async () => {
+    mocks.createProjectMutate.mockResolvedValue({ item: { id: "project-status-search" } })
+    renderCreatePage()
+
+    setProjectField("اسم المشروع", "مشروع الحالة")
+    setProjectField("الموقع", "وهران")
+    setProjectField("ملاحظات", "ملاحظة الحالة")
+
+    fireEvent.mouseDown(getManagerSelect())
+    const managerList = await screen.findByRole("listbox")
+    const managerOption = within(managerList).getByRole("option", { name: managerOptions[0]!.label })
+    fireEvent.mouseEnter(managerOption)
+    fireEvent.click(managerOption)
+    expect((getManagerSelect() as HTMLInputElement).value).toBe(managerOptions[0]!.label)
+
+    const statusSelect = getStatusSelect()
+    fireEvent.mouseDown(statusSelect)
+    statusSelect.focus()
+    fireEvent.input(statusSelect, { target: { value: "متوقف" }, inputType: "insertText" })
+    const statusList = await screen.findByRole("listbox")
+    const stoppedOption = within(statusList).getByRole("option", { name: "متوقف" })
+    fireEvent.mouseEnter(stoppedOption)
+    fireEvent.click(stoppedOption)
+
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المشروع" }))
+    await waitFor(() => expect(mocks.createProjectMutate).toHaveBeenCalledTimes(1))
+    expect(mocks.createProjectMutate).toHaveBeenCalledWith({
+      name: "مشروع الحالة",
+      location: "وهران",
+      managerId: "mgr-1",
+      status: "STOPPED",
+      notes: "ملاحظة الحالة",
+    })
+  })
+
   it("ends with the new manager selected and keeps the rest of the form state", async () => {
     mocks.createEmployeesMutate.mockResolvedValue({
       createdCount: 1,
@@ -149,7 +226,7 @@ describe("ProjectCreatePage — inline manager creation", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull()
     })
-    expect(getManagerSelect().textContent).toContain("سعيد بلقاسم")
+    expect((getManagerSelect() as HTMLInputElement).value).toContain("سعيد بلقاسم")
 
     // The rest of the form survived the inline create (no reload, same page).
     expect((screen.getByLabelText("اسم المشروع") as HTMLInputElement).value).toBe("مشروع تجريبي")
@@ -163,6 +240,40 @@ describe("ProjectCreatePage — inline manager creation", () => {
     expect(mocks.createProjectMutate).toHaveBeenCalledWith(
       expect.objectContaining({ managerId: "emp-new-1", name: "مشروع تجريبي" }),
     )
+  })
+
+  it("preserves project draft when manager creation is cancelled", async () => {
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مسودة محفوظة")
+    setProjectField("الموقع", "وهران")
+
+    const dialog = await openCreateManagerDialog()
+    fillManagerFields(dialog)
+    fireEvent.click(within(dialog).getByRole("button", { name: "إلغاء" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect((screen.getByLabelText("اسم المشروع") as HTMLInputElement).value).toBe("مسودة محفوظة")
+    expect((screen.getByLabelText("الموقع") as HTMLInputElement).value).toBe("وهران")
+    expect(mocks.createEmployeesMutate).not.toHaveBeenCalled()
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+  })
+
+  it("keeps the project draft after manager creation is rejected", async () => {
+    mocks.createEmployeesMutate.mockRejectedValue(new Error("Input validation failed"))
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مسودة مع خطأ")
+    setProjectField("الموقع", "قسنطينة")
+    setProjectField("ملاحظات", "تبقى بعد الرفض")
+
+    const dialog = await openCreateManagerDialog()
+    fillManagerFields(dialog, { phone: "0669998877" })
+    submitManagerCreate(dialog)
+
+    await waitFor(() => expect(within(screen.getByRole("dialog")).getByText("تعذر إنشاء المدير الآن. تحقق من البيانات وحاول مرة أخرى.")).toBeTruthy())
+    expect((screen.getByLabelText("اسم المشروع") as HTMLInputElement).value).toBe("مسودة مع خطأ")
+    expect((screen.getByLabelText("الموقع") as HTMLInputElement).value).toBe("قسنطينة")
+    expect((screen.getByLabelText("ملاحظات") as HTMLTextAreaElement).value).toBe("تبقى بعد الرفض")
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
   })
 
   it("shows a localized error and keeps the dialog open when the create is rejected", async () => {
@@ -237,12 +348,62 @@ describe("ProjectCreatePage — inline manager creation", () => {
     })
   })
 
-  it("hides the create option when the project_manager role is unavailable", async () => {
-    renderCreatePage("")
+  it("submits null when no project manager is selected", async () => {
+    mocks.createProjectMutate.mockResolvedValue({ item: { id: "project-no-manager" } })
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مشروع بلا مدير")
+    setProjectField("الموقع", "وهران")
+    setProjectField("ملاحظات", "مسودة المدير الاختيارية")
 
     fireEvent.mouseDown(getManagerSelect())
-    const listbox = await screen.findByRole("listbox")
+    const initialListbox = await screen.findByRole("listbox")
+    const existingManager = await within(initialListbox).findByRole("option", { name: managerOptions[0]!.label })
+    fireEvent.pointerDown(existingManager, { button: 0, pointerId: 1, pointerType: "mouse" })
+    fireEvent.click(existingManager)
+    expect((getManagerSelect() as HTMLInputElement).value).toBe(managerOptions[0]!.label)
 
-    expect(within(listbox).queryByRole("option", { name: /إضافة مدير مشروع/ })).toBeNull()
+    fireEvent.mouseDown(getManagerSelect())
+    const reopenedListbox = await screen.findByRole("listbox")
+    const noManager = await within(reopenedListbox).findByRole("option", { name: "غير محدد" })
+    fireEvent.pointerDown(noManager, { button: 0, pointerId: 1, pointerType: "mouse" })
+    fireEvent.click(noManager)
+    expect((getManagerSelect() as HTMLInputElement).value).toBe("غير محدد")
+    expect(mocks.createProjectMutate).not.toHaveBeenCalled()
+    expect((screen.getByLabelText("اسم المشروع") as HTMLInputElement).value).toBe("مشروع بلا مدير")
+    expect((screen.getByLabelText("الموقع") as HTMLInputElement).value).toBe("وهران")
+    expect((screen.getByLabelText("ملاحظات") as HTMLTextAreaElement).value).toBe("مسودة المدير الاختيارية")
+
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المشروع" }))
+    await waitFor(() => expect(mocks.createProjectMutate).toHaveBeenCalledTimes(1))
+    expect(mocks.createProjectMutate).toHaveBeenCalledWith({
+      name: "مشروع بلا مدير",
+      location: "وهران",
+      managerId: null,
+      status: "ACTIVE",
+      notes: "مسودة المدير الاختيارية",
+    })
+  })
+
+  it("associates a manager server error with the manager input", async () => {
+    const rejection = new AppMutationError({ message: "تعذر حفظ المشروع." })
+    rejection.fieldErrors = [{ field: "managerId", message: "المدير المحدد غير متاح." }]
+    mocks.createProjectMutate.mockRejectedValue(rejection)
+    renderCreatePage()
+    setProjectField("اسم المشروع", "مشروع تحقق الخطأ")
+    fireEvent.click(screen.getByRole("button", { name: "حفظ المشروع" }))
+
+    await waitFor(() => expect(mocks.createProjectMutate).toHaveBeenCalledTimes(1))
+    const managerInput = getManagerSelect()
+    const describedBy = managerInput.getAttribute("aria-describedby")
+    expect(describedBy).toBe("project-manager-error")
+    const managerError = document.getElementById(describedBy!)
+    expect(managerError?.textContent).toBe("المدير المحدد غير متاح.")
+  })
+
+  it("hides the create action when the project_manager role is unavailable", async () => {
+    renderCreatePage("")
+    fireEvent.mouseDown(getManagerSelect())
+    await screen.findByRole("listbox")
+    expect(screen.queryByRole("button", { name: /إضافة مدير مشروع/ })).toBeNull()
   })
 })
