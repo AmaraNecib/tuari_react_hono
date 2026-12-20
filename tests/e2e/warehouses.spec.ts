@@ -76,7 +76,7 @@ test("admin creates a warehouse manager inline from the warehouse form without l
 
   const managerSelect = page.getByRole("combobox", { name: "المدير المسؤول", exact: true })
   await managerSelect.click()
-  await page.getByRole("button", { name: "إضافة موظف", exact: true }).click()
+  await page.getByRole("button", { name: "+ إضافة موظف", exact: true }).click()
 
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("heading", { name: "إضافة موظف" })).toBeVisible()

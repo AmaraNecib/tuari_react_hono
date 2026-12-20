@@ -104,7 +104,7 @@ test.describe("projects — critical path", () => {
 
     const managerSelect = page.getByRole("combobox", { name: "المدير المسؤول", exact: true })
     await managerSelect.click()
-    await page.getByRole("button", { name: "إضافة مدير مشروع", exact: true }).click()
+    await page.getByRole("button", { name: "+ إضافة مدير مشروع", exact: true }).click()
 
     const dialog = page.getByRole("dialog")
     await expect(dialog.getByRole("heading", { name: "إضافة مدير مشروع" })).toBeVisible()

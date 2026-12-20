@@ -117,6 +117,7 @@ async function expectFullyInViewport(page: Page, locator: Locator) {
 test("warehouse manager opens below its trigger with the selected option fully in-viewport", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 })
   const trigger = await openManager(page)
   await trigger.click()
   const { listbox } = await visiblePopup(page)
@@ -251,7 +252,7 @@ test("keyboard search and Enter select the intended manager label", async ({ pag
   await trigger.press("ArrowDown")
   const { listbox, popup } = await visiblePopup(page)
   await expect(listbox.getByRole("option")).toHaveCount(fixtures.managers.length + 1)
-  await expect(popup.getByRole("button", { name: "إضافة موظف", exact: true })).toBeVisible()
+  await expect(popup.getByRole("button", { name: "+ إضافة موظف", exact: true })).toBeVisible()
 
   // This control keeps keyboard focus on its input and highlights the result.
   await page.keyboard.insertText("Charlie")
