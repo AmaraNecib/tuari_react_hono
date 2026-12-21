@@ -126,15 +126,20 @@ describe("InventoryItemDefinitionsPage item type", () => {
     expect(typeInput.value).toBe("مواد استهلاكية")
   })
 
-  it("shows the English empty state for an unmatched type query", async () => {
+  it("shows English no results without changing the selected item type", async () => {
     const originalLanguage = i18n.language
     try {
       await i18n.changeLanguage("en")
       render(<InventoryItemDefinitionsPage />)
-      const typeInput = screen.getByRole("combobox", { name: i18n.t("inventoryPage.itemDefinitions.typeLabel") })
+      const typeInput = screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("inventoryPage.itemDefinitions.typeLabel") })
+      const consumableLabel = i18n.t("inventoryPage.itemDefinitions.typeConsumable")
+      expect(typeInput.value).toBe(consumableLabel)
       fireEvent.mouseDown(typeInput)
       fireEvent.change(typeInput, { target: { value: "zz-no-match" } })
       expect(await screen.findByText("No results")).toBeTruthy()
+
+      fireEvent.keyDown(typeInput, { key: "Escape" })
+      expect(typeInput.value).toBe(consumableLabel)
     } finally {
       cleanup()
       await i18n.changeLanguage(originalLanguage)
