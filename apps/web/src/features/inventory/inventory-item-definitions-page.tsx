@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Field } from "@/components/ui/field"
-import { NativeSelect } from "@/components/ui/form-controls"
+import { SearchableValueSelect, type SearchableValueOption } from "@/components/ui/searchable-value-select"
 import {
   Table,
   TableBody,
@@ -32,6 +32,11 @@ export function InventoryItemDefinitionsPage() {
   const [unit, setUnit] = useState("")
   const [description, setDescription] = useState("")
   const [pendingCreatedId, setPendingCreatedId] = useState<string | null>(null)
+  const itemTypeOptions: SearchableValueOption[] = [
+    { value: "CONSUMABLE", label: t("inventoryPage.itemDefinitions.typeConsumable") },
+    { value: "ASSET", label: t("inventoryPage.itemDefinitions.typeAsset") },
+  ]
+  const selectedItemType = itemTypeOptions.find((option) => option.value === itemType) ?? null
 
   async function handleCreate() {
     const { item } = await createMutation.mutateAsync({
@@ -74,10 +79,18 @@ export function InventoryItemDefinitionsPage() {
               <Input value={name} onChange={(event) => setName(event.target.value)} />
             </Field>
             <Field label={t("inventoryPage.itemDefinitions.typeLabel")} required>
-              <NativeSelect value={itemType} onChange={(e) => setItemType(e.target.value as "CONSUMABLE" | "ASSET")}>
-                <option value="CONSUMABLE">{t("inventoryPage.itemDefinitions.typeConsumable")}</option>
-                <option value="ASSET">{t("inventoryPage.itemDefinitions.typeAsset")}</option>
-              </NativeSelect>
+              <SearchableValueSelect
+                label={t("inventoryPage.itemDefinitions.typeLabel")}
+                options={itemTypeOptions}
+                value={itemType}
+                selectedOption={selectedItemType}
+                onValueChange={(value) => {
+                  if (value === "CONSUMABLE" || value === "ASSET") setItemType(value)
+                }}
+                placeholder={t("inventoryPage.itemDefinitions.typeLabel")}
+                noResultsLabel={t("search.noResults")}
+                disabled={createMutation.isPending}
+              />
             </Field>
             {itemType === "CONSUMABLE" ? (
               <Field label={t("inventoryPage.itemDefinitions.unitLabel")} required>
