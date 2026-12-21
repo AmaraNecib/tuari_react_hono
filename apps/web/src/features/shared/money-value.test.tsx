@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import "@/i18n"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MoneyFormatSetting } from "@/features/preferences/money-format-setting"
 import { setMoneyGrouping } from "@/features/preferences/money-format-preference"
@@ -13,6 +13,16 @@ afterEach(() => {
   vi.restoreAllMocks()
   setMoneyGrouping(true)
 })
+
+async function chooseGrouping(label: string) {
+  const input = screen.getByRole("combobox", { name: "فواصل الآلاف في المبالغ" })
+  fireEvent.mouseDown(input)
+  input.focus()
+  const listbox = await screen.findByRole("listbox")
+  const option = within(listbox).getByRole("option", { name: label })
+  fireEvent.mouseEnter(option)
+  fireEvent.click(option)
+}
 
 describe("exact opt-in MoneyValue", () => {
   it("keeps adjacent large minor amounts distinct with grouping and optional decimals", () => {
@@ -87,39 +97,39 @@ describe("MoneyValue", () => {
     expect(view.container.textContent).toBe("DZD 0.01")
   })
 
-  it("updates both presentations from Settings and preserves the choice after remount", () => {
+  it("updates both presentations from Settings and preserves the choice after remount", async () => {
     const view = render(<><MoneyFormatSetting /><MoneyValue value={1234.56} currencyLabel="DZD" /><MoneyValue value={1234.56} currencyLabel="دج" variant="detail" /></>)
-    fireEvent.change(screen.getByRole("combobox", { name: /^فواصل الآلاف في المبالغ/ }), { target: { value: "plain" } })
+    await chooseGrouping("بدون فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1234.56")).toBeTruthy()
     expect(screen.getAllByText("1234.56", { exact: true })).toHaveLength(2)
     expect(screen.getByText("1234.56 / 1234")).toBeTruthy()
     view.unmount()
     render(<><MoneyFormatSetting /><MoneyValue value={1234} currencyLabel="DZD" /></>)
-    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("plain")
+    expect((screen.getByRole("combobox", { name: "فواصل الآلاف في المبالغ" }) as HTMLInputElement).value).toBe("بدون فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1234")).toBeTruthy()
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "grouped" } })
+    await chooseGrouping("مع فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1,234")).toBeTruthy()
   })
 
-  it("keeps the selected format for this session when storage is full", () => {
+  it("keeps the selected format for this session when storage is full", async () => {
     const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Full", "QuotaExceededError")
     })
     const view = render(<><MoneyFormatSetting /><MoneyValue value={1234.56} currencyLabel="DZD" /></>)
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "plain" } })
+    await chooseGrouping("بدون فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1234.56")).toBeTruthy()
     expect(screen.getByText("1234.56 / 1234")).toBeTruthy()
     view.unmount()
     render(<><MoneyFormatSetting /><MoneyValue value={1234.56} currencyLabel="DZD" /></>)
-    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("plain")
+    expect((screen.getByRole("combobox", { name: "فواصل الآلاف في المبالغ" }) as HTMLInputElement).value).toBe("بدون فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1234.56")).toBeTruthy()
     write.mockRestore()
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "grouped" } })
+    await chooseGrouping("مع فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1,234.56")).toBeTruthy()
     expect(window.localStorage.getItem("tuari.moneyGrouping")).toBe("grouped")
   })
 
-  it("renders safely and changes format when storage access is denied", () => {
+  it("renders safely and changes format when storage access is denied", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Denied", "SecurityError")
     })
@@ -128,7 +138,7 @@ describe("MoneyValue", () => {
     })
     render(<><MoneyFormatSetting /><MoneyValue value={1234.56} currencyLabel="DZD" /></>)
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1,234.56")).toBeTruthy()
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "plain" } })
+    await chooseGrouping("بدون فواصل الآلاف")
     expect(screen.getByText((_, element) => element?.matches('span[dir="ltr"]') === true && element.textContent === "DZD 1234.56")).toBeTruthy()
   })
 
