@@ -178,6 +178,22 @@ describe("DashboardSection (issue #23)", () => {
     expect(screen.queryByText("0 د.ج")).toBeNull()
   })
 
+  it.each(["invoices", "items"] as const)("shows an error placeholder when %s fail without cached data", failedQuery => {
+    mocks.debtsSummary.mockReturnValue({ data: { accounts: [] }, isPending: false, isError: false })
+    mocks.invoiceGroups.mockReturnValue(failedQuery === "invoices"
+      ? { data: undefined, isPending: false, isError: true }
+      : { data: [{ id: "inv-1", remainingDebtDzd: "800.00" }], isPending: false, isError: false })
+    mocks.itemDefinitions.mockReturnValue(failedQuery === "items"
+      ? { data: undefined, isPending: false, isError: true }
+      : { data: [{ id: "item-1" }, { id: "item-2" }, { id: "item-3" }], isPending: false, isError: false })
+
+    renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
+
+    expect(screen.getByText("—")).toBeTruthy()
+    expect(screen.getAllByText("0", { selector: 'bdi[dir="ltr"]' })).toHaveLength(2)
+    expect(screen.getByText(failedQuery === "invoices" ? "3" : "1")).toBeTruthy()
+  })
+
   it("keeps retained counters visible when a BACKGROUND refetch fails (isError with data)", () => {
     // A background refetch that fails AFTER data has loaded keeps the cached
     // data; isError alone must NOT replace the valid totals with "—".
