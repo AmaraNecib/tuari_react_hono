@@ -9,8 +9,7 @@ The money preference remains a display-only choice. Decimal entry, parsing and p
 ## Pin
 
 - Worktree: `D:/worktrees/tuari_react_hono/t3-e83b6d63-78267478adeb3782`
-- Staging base: `ccead084331c7303485ba59637f240368deb9e8f` (catalog PR #681 head; local staging only)
-- Initial provisioning commit: `581cefacd2645fd8cd4059992d0489e9a6e6ff7b`
+- Publication base: `develop` at `7d7b92c711f36e97d9e620eb1109c0942b2b6886`. Its tree is identical to the earlier catalog staging base `ccead084331c7303485ba59637f240368deb9e8f`.
 - Verification mode: focused-local / CI-final-enforced. This local head has no hosted `CI acceptance` result.
 - Review tier: three distinct initial lenses. This adaptation changes reachable settings interactions and money display behavior.
 
@@ -22,6 +21,6 @@ The selector's `inputId` and `ariaDescribedBy` connect the visible label and exi
 
 ## Proof and boundaries
 
-On the catalog staging base, run only `apps/web/src/features/preferences/format-setting-selectors.test.tsx` with the existing toolchain and default test timeout. Verify its exact discovered case names and count before execution. Do not replay the independent `app-date.test.tsx` or `money-value.test.tsx` checks; their earlier passing results are historical, not proof on this head. Do not run a full suite, build, browser process, or generator. Keep raw logs and a verification report under a fresh ignored `.scratch/reviews/` directory.
+Verify the mounted selectors and their `AppDate` and `MoneyValue` callers with the default test timeout. Preserve the distinction between focused contracts source-alias proof and hosted checks. Before-and-after browser evidence uses the real settings controls and synthetic examples. Keep raw logs in ignored `.scratch/reviews/`.
 
 Writable source is limited to the two preference setting modules and the three named test files. This design note is the only other writable file. Shared selector code, consumers outside these tests, storage contracts, and preference policy remain frozen. Parent owns the three initial review lenses and publication gates.
