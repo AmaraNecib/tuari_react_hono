@@ -195,7 +195,7 @@ describe("selected exact application startup (not default activation)", { timeou
     expect((await client.financial.debts.detail({ id: debt.id })).account.currentBalance).toBe("1.25");
     await expect(client.debtAccountsList()).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(client.salaryPaymentsList()).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    const regularUser = await (await root.auth.$context).internalAdapter.createUser({ name: "Not owner", phoneNumber: "0612345679", email: "nonowner@example.test", emailVerified: false }, { method: "email" });
+    const regularUser = await (await root.auth.$context).internalAdapter.createUser({ name: "Not owner", phoneNumber: "0612345679", phoneNumberVerified: true, email: "nonowner@example.test", emailVerified: false }, { method: "test" });
     const regularSession = await adapter.createSession(regularUser.id);
     const regular = createRouterClient(createRouter(root), { context: createRpcContext(new Headers({ authorization: `Bearer ${regularSession.token}` }), root.sessionService) }) as AppClient;
     await expect(regular.employeePayrollCashRecord({ requestId: "nonowner", employeeId, amount: "1.00", paymentDate: "2026-11-18T09:00:00.000Z", wages: [], advanceAmount: "1.00" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });

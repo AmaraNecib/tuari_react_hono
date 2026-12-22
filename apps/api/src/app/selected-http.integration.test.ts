@@ -104,7 +104,7 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     await expect(client.request("debtAccountsCreate", { partyType: "INTERNAL_WORKER", workerId: employeeId, direction: "PAYABLE", openingBalanceDzd: 123 })).rejects.toMatchObject({ status: 400, code: "BAD_REQUEST" });
     await expect(client.request("employeePayrollCashRecord", { ...wageInput, requestId: "forged", actorUserId: "attacker", actorLabel: "Forged", transactionId: "forged" })).rejects.toMatchObject({ status: 400, code: "BAD_REQUEST" });
     expect(db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
-    const nonowner = await adapter.createUser({ name: "Nonowner", phoneNumber: "0612345679", email: "other@example.test", emailVerified: false }, { method: "email" });
+    const nonowner = await adapter.createUser({ name: "Nonowner", phoneNumber: "0612345679", phoneNumberVerified: true, email: "other@example.test", emailVerified: false }, { method: "test" });
     const otherSession = await adapter.createSession(nonowner.id);
     for (const token of ["", otherSession.token]) {
       const denied = httpClient(app, token);
