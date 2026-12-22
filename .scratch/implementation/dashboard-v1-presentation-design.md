@@ -2,7 +2,7 @@
 
 ## Scope and risk
 
-Base: `c882ce535e28d798bd73632fd2bda3d5c3c377e0`. Worktree: `D:/worktrees/tuari_react_hono/t3-a619c95b-e4d0cf5c10c2cf86`, branch `ui/v1-dashboard-develop-local`. Verification mode: `focused-local / CI-final-enforced`. Review tier: high-assurance because a direction or amount displayed incorrectly changes the financial meaning. Three distinct initial review lenses remain required. This branch has no hosted CI acceptance; the parent owns reviews and hosted gates.
+Publication base: `develop` at `7d7b92c711f36e97d9e620eb1109c0942b2b6886`. Worktree: `D:/worktrees/tuari_react_hono/t3-a619c95b-e4d0cf5c10c2cf86`, branch `ui/v1-dashboard-debt-totals`. Verification mode: `focused-local / CI-final-enforced`. Review tier: high-assurance because a direction or amount displayed incorrectly changes the financial meaning. Three distinct initial review lenses remain required. This branch has no hosted CI acceptance; the parent owns reviews and hosted gates.
 
 The dashboard shows positive open payable and receivable balances separately. A positive balance contributes to its declared direction; a negative balance contributes by absolute value to the opposite direction. Closed accounts and zero balances do not contribute. Purchase invoice groups count only when their exact remaining balance is positive. Existing `Money` and `sumMoneyHistory` retain exact arithmetic. Locale decimals use the separator returned by `Intl.NumberFormat("ar-DZ")`.
 
@@ -20,4 +20,4 @@ The source and test blobs match the approved history base at `4a925b32`; locale 
 
 Historical commit `72c0991d` recorded 5/8 passing tests, including a decimal-separator failure and two fixtures missing `direction`. A later dirty-tree 3/3 diagnostic did not establish committed `020d2092`. Neither historical result is current proof, and those hashes must not be rerun as evidence.
 
-Focused runtime proof is blocked in this checkout: root and web `node_modules` are absent, and the available Node is `v26.13.1`, not the pinned `22.14.0`. No setup, install, or build is authorized. Before commit, run `git diff --check` and inspect the exact five-path diff. Do not claim the focused dashboard, money, query, lint, or typecheck checks passed. Record the committed SHA and these blocked checks in the handoff. CI acceptance and all three initial reviews remain open gates.
+Verify the dashboard test file, affected lint, focused TypeScript, and the i18n key check on the publication head. Earlier money and query checks cover unchanged modules. The local setup uses a contracts source alias, not generated-package proof. Preserve the existing English `search.noResults` entry while adding the three dashboard entries. The visual comparison uses the real dashboard component with synthetic query data.
