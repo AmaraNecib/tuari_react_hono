@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 
 import { DashboardSection } from "./dashboard-section"
 import "@/i18n"
@@ -88,12 +88,12 @@ describe("DashboardSection (issue #23)", () => {
 
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
 
-    expect(screen.getByText("فواتير الشراء غير المسددة")).toBeTruthy()
-    expect(screen.getByText("1")).toBeTruthy()
-    expect(screen.getByText("مبالغ مستحقة علينا")).toBeTruthy()
-    expect(screen.getByText("1.500,75", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
-    expect(screen.getByText("مبالغ مستحقة لنا")).toBeTruthy()
-    expect(screen.getByText("1.400", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    const invoices = screen.getByText("فواتير الشراء غير المسددة").parentElement!
+    const payable = screen.getByText("مبالغ مستحقة علينا").parentElement!
+    const receivable = screen.getByText("مبالغ مستحقة لنا").parentElement!
+    expect(within(invoices).getByText("1")).toBeTruthy()
+    expect(within(payable).getByText("1.500,75", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(within(receivable).getByText("1.400", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
   })
 
   it("renders open invoices, outstanding debts, items and counterparties from the feature queries", () => {
