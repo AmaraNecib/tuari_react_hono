@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import "@/i18n"
+import { i18n } from "@/i18n"
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { FormEvent } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { InventoryItemDefinitionsPage } from "./inventory-item-definitions-page"
@@ -32,11 +33,8 @@ function makeItems(count: number) {
 
 const FIXTURE = makeItems(34)
 
-/** The page-size select is the control with the 10/25/50/100 presets. */
-function getPageSizeSelect(): HTMLSelectElement | undefined {
-  return (screen.getAllByRole("combobox") as HTMLSelectElement[]).find(
-    (select) => Array.from(select.options).map((option) => option.value).join(",") === "10,25,50,100",
-  )
+function getPageSizeSelect(): HTMLSelectElement | null {
+  return screen.queryByRole<HTMLSelectElement>("combobox", { name: i18n.t("tables.rowsPerPage") })
 }
 
 function goToLastPage() {
@@ -90,6 +88,71 @@ describe("InventoryItemDefinitionsPage query states", () => {
     expect(screen.getByRole("status").textContent).toContain("جارٍ تحميل")
     expect(screen.queryByText("لا توجد تعريفات عناصر حتى الآن.")).toBeNull()
     expect(screen.queryByRole("table")).toBeNull()
+  })
+})
+
+describe("InventoryItemDefinitionsPage item type", () => {
+  it("keeps enum values and create behavior when selecting a searchable type", async () => {
+    const created = { ...makeItems(1)[0], id: "asset-new", name: "أصل جديد", itemType: "ASSET" as const, unit: null }
+    mocks.createMutation.mutateAsync.mockResolvedValue({ item: created, message: "تم" })
+    const onSubmit = vi.fn((event: FormEvent<HTMLFormElement>) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit}>
+        <InventoryItemDefinitionsPage />
+      </form>,
+    )
+
+    const typeInput = screen.getByRole("combobox", { name: "نوع العنصر" }) as HTMLInputElement
+    expect(typeInput.value).toBe("مواد استهلاكية")
+    fireEvent.mouseDown(typeInput)
+    fireEvent.change(typeInput, { target: { value: "أصل" } })
+    expect(await screen.findByRole("option", { name: "أصل" })).toBeTruthy()
+    expect(screen.queryByRole("option", { name: "مواد استهلاكية" })).toBeNull()
+    fireEvent.click(screen.getByRole("option", { name: "أصل" }))
+    expect(typeInput.value).toBe("أصل")
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText(/اسم العنصر/), { target: { value: created.name } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "إنشاء التعريف" }))
+    })
+
+    expect(mocks.createMutation.mutateAsync).toHaveBeenCalledWith({
+      name: created.name,
+      itemType: "ASSET",
+      unit: null,
+      description: null,
+    })
+    expect(typeInput.value).toBe("مواد استهلاكية")
+  })
+
+  it("shows English no results without changing the selected item type", async () => {
+    const originalLanguage = i18n.language
+    try {
+      await i18n.changeLanguage("en")
+      render(<InventoryItemDefinitionsPage />)
+      const typeInput = screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("inventoryPage.itemDefinitions.typeLabel") })
+      const consumableLabel = i18n.t("inventoryPage.itemDefinitions.typeConsumable")
+      expect(typeInput.value).toBe(consumableLabel)
+      fireEvent.mouseDown(typeInput)
+      fireEvent.change(typeInput, { target: { value: "zz-no-match" } })
+      expect(await screen.findByText("No results")).toBeTruthy()
+
+      fireEvent.keyDown(typeInput, { key: "Escape" })
+      expect(typeInput.value).toBe(consumableLabel)
+    } finally {
+      cleanup()
+      await i18n.changeLanguage(originalLanguage)
+    }
+  })
+
+  it("disables type selection while create is pending", () => {
+    mocks.createMutation.isPending = true
+    render(<InventoryItemDefinitionsPage />)
+    const typeInput = screen.getByRole("combobox", { name: "نوع العنصر" }) as HTMLInputElement
+    mocks.createMutation.isPending = false
+
+    expect(typeInput.disabled).toBe(true)
   })
 })
 
@@ -233,6 +296,6 @@ describe("InventoryItemDefinitionsPage pagination", () => {
     expect(screen.getByText("لا توجد تعريفات عناصر حتى الآن.")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "التالي" })).toBeNull()
     expect(screen.queryByRole("button", { name: "السابق" })).toBeNull()
-    expect(getPageSizeSelect()).toBeUndefined()
+    expect(getPageSizeSelect()).toBeNull()
   })
 })

@@ -106,8 +106,17 @@ test.describe("inventory asset charge — purchase onto a project", () => {
 
     itemName = `مثقاب احتساب ${uniqueSuffix()}`
     await page.getByLabel("اسم العنصر").fill(itemName)
+    const itemType = page.getByRole("combobox", { name: "نوع العنصر", exact: true })
+    await itemType.click()
+    await itemType.fill("أصل")
+    const itemTypes = page.getByRole("listbox")
+    const assetOption = itemTypes.getByRole("option", { name: "أصل", exact: true })
+    await expect(assetOption).toBeVisible()
+    await expect(itemTypes.getByRole("option", { name: "مواد استهلاكية", exact: true })).toHaveCount(0)
+    await assetOption.click()
+    await expect(itemType).toHaveValue("أصل")
     // ASSET definitions do not require a unit of measure.
-    await page.getByLabel("نوع العنصر").selectOption({ label: "أصل" })
+    await expect(page.getByLabel("وحدة القياس")).toBeHidden()
     await page.getByRole("button", { name: "إنشاء التعريف" }).first().click()
     await expect(page.getByText(itemName)).toBeVisible({ timeout: 10_000 })
 

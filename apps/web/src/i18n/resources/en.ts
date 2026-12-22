@@ -11,6 +11,7 @@ export const en = {
       showMore: "Show more",
       retry: "Retry",
     },
+    search: { noResults: "No results" },
     exactCommerce: {
       experimentalPageLabel: "Ordinary invoices",
       experimentalTitle: "Ordinary invoices",
