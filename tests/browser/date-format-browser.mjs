@@ -97,6 +97,20 @@ try {
     }
     return { logical: element.textContent, tokens, physical: [...tokens].sort((a, b) => a.x - b.x).map((token) => token.value) }
   })
+  const formatLabels = {
+    "DD/MM/YYYY": "يوم / شهر / سنة",
+    "MM/DD/YYYY": "شهر / يوم / سنة",
+    "YYYY/MM/DD": "سنة / شهر / يوم",
+    "YYYY/DD/MM": "سنة / يوم / شهر",
+  }
+  const formatInput = (tab) => tab.getByRole("combobox", { name: "تنسيق التاريخ", exact: true })
+  async function chooseFormat(tab, order) {
+    const input = formatInput(tab)
+    await input.click()
+    await input.fill(order)
+    await tab.getByRole("listbox").getByRole("option", { name: formatLabels[order], exact: true }).click()
+    await expect(input).toHaveValue(formatLabels[order])
+  }
   if (baseline) {
     const probe = await geometry(dateCell)
     records.push({ surface: "expense-before", ...probe })
@@ -113,7 +127,7 @@ try {
       for (const direction of ["rtl", "ltr"]) {
         await page.getByRole("combobox", { name: "اتجاه الاختبار" }).selectOption(direction)
         for (const order of ["YYYY/MM/DD", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY/DD/MM"]) {
-          await select.selectOption(order)
+          await chooseFormat(page, order)
           await expect(picker).toHaveText(order.toLowerCase())
           await expect(picker.locator('bdi[dir="ltr"]')).toHaveText(order.toLowerCase())
           await expect(page.locator('input[name="syntheticDay"]')).toHaveValue("")
@@ -123,7 +137,7 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.getByRole("combobox", { name: "اتجاه الاختبار" }).selectOption("rtl")
-    await select.selectOption("DD/MM/YYYY")
+    await chooseFormat(page, "DD/MM/YYYY")
     await page.getByTestId("setting").screenshot({ path: path.join(output, "settings-after.png") })
     await dateCell.screenshot({ path: path.join(output, "expense-after.png") })
     await page.getByTestId("audit").getByRole("row").last().screenshot({ path: path.join(output, "audit-after.png") })
@@ -137,12 +151,13 @@ try {
     console.log(`Passed ${records.length} empty-picker order/direction/viewport cases; unchanged core geometry conclusions carry from prior exact-head run`)
   } else {
     const select = page.getByRole("combobox", { name: "تنسيق التاريخ", exact: true })
-    await expect(select).toHaveValue("DD/MM/YYYY")
+    await expect(select).toHaveValue(formatLabels["DD/MM/YYYY"])
     await select.focus()
     await expect(select).toBeFocused()
-    await select.press("ArrowDown")
+    await select.fill("MM/DD/YYYY")
+    await expect(page.getByRole("listbox").getByRole("option", { name: formatLabels["MM/DD/YYYY"], exact: true })).toBeVisible()
     await select.press("Enter")
-    await expect(select).toHaveValue("MM/DD/YYYY")
+    await expect(select).toHaveValue(formatLabels["MM/DD/YYYY"])
     const formats = [
       ["DD/MM/YYYY", "23/04/2026", "10/11/2026"], ["MM/DD/YYYY", "04/23/2026", "11/10/2026"],
       ["YYYY/MM/DD", "2026/04/23", "2026/11/10"], ["YYYY/DD/MM", "2026/23/04", "2026/10/11"],
@@ -152,7 +167,7 @@ try {
       for (const direction of ["rtl", "ltr"]) {
         await page.getByRole("combobox", { name: "اتجاه الاختبار" }).selectOption(direction)
         for (const [order, expectedProse, expectedExpense] of formats) {
-          await select.selectOption(order)
+          await chooseFormat(page, order)
           const prose = page.getByTestId("prose").locator("bdi")
           await expect(prose).toHaveText(expectedProse)
           const probe = await geometry(prose)
@@ -172,24 +187,24 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.getByRole("combobox", { name: "اتجاه الاختبار" }).selectOption("rtl")
-    await select.selectOption("DD/MM/YYYY")
+    await chooseFormat(page, "DD/MM/YYYY")
     await page.getByTestId("setting").screenshot({ path: path.join(output, "settings-after.png") })
     await dateCell.screenshot({ path: path.join(output, "expense-after.png") })
     await page.getByTestId("audit").getByRole("row").last().screenshot({ path: path.join(output, "audit-after.png") })
     await expense.getByRole("button", { name: /تجميع حسب المشروع/ }).click()
     await expect(expense.getByText("مصروف تجريبي")).toBeVisible()
     await expect(expense.locator("bdi").filter({ hasText: "10/11/2026" })).toHaveCount(1)
-    await select.selectOption("YYYY/DD/MM")
+    await chooseFormat(page, "YYYY/DD/MM")
     await expect(expense.locator("bdi").filter({ hasText: "2026/10/11" })).toHaveCount(1)
     const second = await context.newPage()
     await second.goto(url)
-    await expect(second.getByRole("combobox", { name: "تنسيق التاريخ", exact: true })).toHaveValue("YYYY/DD/MM")
-    await second.getByRole("combobox", { name: "تنسيق التاريخ", exact: true }).selectOption("MM/DD/YYYY")
-    await expect(select).toHaveValue("MM/DD/YYYY")
+    await expect(formatInput(second)).toHaveValue(formatLabels["YYYY/DD/MM"])
+    await chooseFormat(second, "MM/DD/YYYY")
+    await expect(select).toHaveValue(formatLabels["MM/DD/YYYY"])
     await expect(expense.locator("bdi").filter({ hasText: "11/10/2026" })).toHaveCount(1)
     await second.close()
     await page.reload()
-    await expect(select).toHaveValue("MM/DD/YYYY")
+    await expect(select).toHaveValue(formatLabels["MM/DD/YYYY"])
     await page.setViewportSize({ width: 390, height: 844 })
     const settingBox = await page.getByTestId("setting").boundingBox()
     const selectBox = await select.boundingBox()
