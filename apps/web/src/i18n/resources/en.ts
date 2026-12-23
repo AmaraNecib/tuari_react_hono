@@ -12,6 +12,11 @@ export const en = {
       retry: "Retry",
     },
     search: { noResults: "No results" },
+    dashboard: {
+      openPurchaseInvoices: "Unpaid purchase invoices",
+      outstandingPayable: "Payable",
+      outstandingReceivable: "Receivable",
+    },
     exactCommerce: {
       experimentalPageLabel: "Ordinary invoices",
       experimentalTitle: "Ordinary invoices",

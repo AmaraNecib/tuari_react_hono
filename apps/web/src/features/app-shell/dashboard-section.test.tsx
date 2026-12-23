@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 
 import { DashboardSection } from "./dashboard-section"
 import "@/i18n"
@@ -63,6 +63,39 @@ describe("DashboardSection (issue #23)", () => {
     expect(screen.getByText("3")).toBeDefined()
   })
 
+  it("renders separate payable, receivable, and open purchase invoice totals", () => {
+    mocks.debtsSummary.mockReturnValue({
+      data: { accounts: [
+        { id: "payable", status: "OPEN", direction: "PAYABLE", currentBalance: "1250.50" },
+        { id: "payable-negative", status: "OPEN", direction: "PAYABLE", currentBalance: "-900.00" },
+        { id: "receivable", status: "OPEN", direction: "RECEIVABLE", currentBalance: "500.00" },
+        { id: "receivable-credit", status: "OPEN", direction: "RECEIVABLE", currentBalance: "-250.25" },
+        { id: "settled", status: "SETTLED", direction: "PAYABLE", currentBalance: "9999.00" },
+      ] },
+      isPending: false,
+      isError: false,
+    })
+    mocks.invoiceGroups.mockReturnValue({
+      data: [
+        { id: "open", remainingDebtDzd: "0.01" },
+        { id: "paid", remainingDebtDzd: "0.00" },
+        { id: "negative", remainingDebtDzd: "-1.00" },
+      ],
+      isPending: false,
+      isError: false,
+    })
+    mocks.itemDefinitions.mockReturnValue({ data: [], isPending: false, isError: false })
+
+    renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
+
+    const invoices = screen.getByText("فواتير الشراء غير المسددة").parentElement!
+    const payable = screen.getByText("مبالغ مستحقة علينا").parentElement!
+    const receivable = screen.getByText("مبالغ مستحقة لنا").parentElement!
+    expect(within(invoices).getByText("1")).toBeTruthy()
+    expect(within(payable).getByText("1.500,75", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(within(receivable).getByText("1.400", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+  })
+
   it("renders open invoices, outstanding debts, items and counterparties from the feature queries", () => {
     mocks.debtsSummary.mockReturnValue({
       data: { accounts: [
@@ -91,10 +124,9 @@ describe("DashboardSection (issue #23)", () => {
 
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 5 })
 
-    // openInvoices = 1 (only remainingDebtDzd > 0)
-    expect(screen.getByText("الفواتير")).toBeDefined()
-    // outstandingDebts = 1,500 (SETTLED 5,000 excluded) → ar-DZ formatted
-    expect(screen.getByText("الديون المتبقية")).toBeDefined()
+    // Only the positive remaining purchase invoice counts.
+    expect(screen.getByText("فواتير الشراء غير المسددة")).toBeDefined()
+    expect(screen.getByText("مبالغ مستحقة علينا")).toBeDefined()
     const amount = screen.getByText("1.500", { selector: 'bdi[dir="ltr"]' })
     expect(amount.parentElement?.getAttribute("dir")).toBe("ltr")
     expect(amount.previousElementSibling?.textContent).toBe("د.ج")
@@ -109,8 +141,8 @@ describe("DashboardSection (issue #23)", () => {
   it.each(["00", "01"])("keeps wide debt totals exact with cents %s when aggregating dashboard balances", cents => {
     mocks.debtsSummary.mockReturnValue({
       data: { accounts: [
-        { id: "large", status: "OPEN", currentBalance: "60000000000000000.00" },
-        { id: "cents", status: "OPEN", currentBalance: `60000000000000000.${cents}` },
+        { id: "large", status: "OPEN", direction: "PAYABLE", currentBalance: "60000000000000000.00" },
+        { id: "cents", status: "OPEN", direction: "PAYABLE", currentBalance: `60000000000000000.${cents}` },
       ] },
       isPending: false,
       isError: false,
@@ -120,7 +152,7 @@ describe("DashboardSection (issue #23)", () => {
 
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
 
-    expect(screen.getByText(`120.000.000.000.000.000${cents === "00" ? "" : ".01"}`, { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(screen.getByText(`120.000.000.000.000.000${cents === "00" ? "" : ",01"}`, { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
   })
 
   it("shows a placeholder instead of zero while the feature queries are pending", () => {
@@ -131,7 +163,7 @@ describe("DashboardSection (issue #23)", () => {
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
 
     // Density-first: a busy account must never flash "0 د.ج" while loading.
-    expect(screen.getAllByText("…")).toHaveLength(3)
+    expect(screen.getAllByText("…")).toHaveLength(4)
     expect(screen.queryByText("0 د.ج")).toBeNull()
   })
 
@@ -142,8 +174,24 @@ describe("DashboardSection (issue #23)", () => {
 
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
 
-    expect(screen.getByText("—")).toBeDefined()
+    expect(screen.getAllByText("—")).toHaveLength(2)
     expect(screen.queryByText("0 د.ج")).toBeNull()
+  })
+
+  it.each(["invoices", "items"] as const)("shows an error placeholder when %s fail without cached data", failedQuery => {
+    mocks.debtsSummary.mockReturnValue({ data: { accounts: [] }, isPending: false, isError: false })
+    mocks.invoiceGroups.mockReturnValue(failedQuery === "invoices"
+      ? { data: undefined, isPending: false, isError: true }
+      : { data: [{ id: "inv-1", remainingDebtDzd: "800.00" }], isPending: false, isError: false })
+    mocks.itemDefinitions.mockReturnValue(failedQuery === "items"
+      ? { data: undefined, isPending: false, isError: true }
+      : { data: [{ id: "item-1" }, { id: "item-2" }, { id: "item-3" }], isPending: false, isError: false })
+
+    renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
+
+    expect(screen.getByText("—")).toBeTruthy()
+    expect(screen.getAllByText("0", { selector: 'bdi[dir="ltr"]' })).toHaveLength(2)
+    expect(screen.getByText(failedQuery === "invoices" ? "3" : "1")).toBeTruthy()
   })
 
   it("keeps retained counters visible when a BACKGROUND refetch fails (isError with data)", () => {
@@ -170,7 +218,7 @@ describe("DashboardSection (issue #23)", () => {
     renderDashboard({ workers: 0, projects: 0, warehouses: 0, roles: 0, counterparties: 0 })
     expect(screen.getByText("1")).toBeDefined()
     expect(screen.getByText("3")).toBeDefined()
-    expect(screen.getByText("0", { selector: 'bdi[dir="ltr"]' })).toBeDefined()
+    expect(screen.getAllByText("0", { selector: 'bdi[dir="ltr"]' })).toHaveLength(2)
     expect(screen.queryByText("—")).toBeNull()
   })
 })

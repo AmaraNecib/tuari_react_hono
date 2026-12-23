@@ -2236,6 +2236,9 @@ export const ar = {
       restart: "إعادة الجولة",
     },
     dashboard: {
+      openPurchaseInvoices: "فواتير الشراء غير المسددة",
+      outstandingPayable: "مبالغ مستحقة علينا",
+      outstandingReceivable: "مبالغ مستحقة لنا",
       quickActions: {
         addProject: "إضافة مشروع",
         addWarehouse: "إضافة مستودع",
