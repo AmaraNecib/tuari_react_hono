@@ -46,6 +46,7 @@ function httpClient(app: ReturnType<typeof createApp>, token = "") {
     employeePayrollAdvanceOffset: procedure<AppClient["employeePayrollAdvanceOffset"]>("employeePayrollAdvanceOffset"),
     employeePayrollAdvanceRepay: procedure<AppClient["employeePayrollAdvanceRepay"]>("employeePayrollAdvanceRepay"),
     employeePayrollGet: procedure<AppClient["employeePayrollGet"]>("employeePayrollGet"),
+    projectCostGet: procedure<AppClient["projectCostGet"]>("projectCostGet"),
     metadata: procedure<AppClient["financial"]["metadata"]>("financial/metadata"),
     report: procedure<AppClient["financial"]["reports"]["generate"]>("financial/reports/generate"),
     systemLog: procedure<AppClient["systemLogList"]>("systemLogList"),
@@ -55,6 +56,36 @@ function httpClient(app: ReturnType<typeof createApp>, token = "") {
 }
 
 describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 }, () => {
+  it("keeps reference salary separate from explicit earnings and wage cash at the selected HTTP root", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
+    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-reference-");
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const root = await createFreshExactAppDependencies({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
+    roots.push(root);
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "HTTP payroll owner", phone: "0612345680", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Reference", lastName: "Salary", phone: "0555123991", roleId: role.id, salaryReference: { period: "MONTHLY", amount: "30000.00" } });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Reference separation", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+    const earning = await client.employeeEarningsApprove({ requestId: "http-reference-earning", employeeId: employee.item.id, currencyCode: "DZD", periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z", totalAmount: "35000.00", unallocatedAmount: "0.00", segments: [{ id: "http-reference-segment", projectId: project.item.id, days: 30, amount: "35000.00" }] });
+    if (!earning.success) throw new Error("Earning failed");
+    const paid = await client.employeePayrollCashRecord({ requestId: "http-reference-cash", employeeId: employee.item.id, amount: "25000.00", paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }] });
+    expect(paid.amount).toBe("25000.00");
+    expect((await client.metadata()).employees).toEqual(expect.arrayContaining([expect.objectContaining({ id: employee.item.id, salaryReference: { period: "MONTHLY", amount: "30000.00" } })]));
+    expect((await client.employeePayrollGet({ employeeId: employee.item.id })).summary).toMatchObject({ approvedEarnings: "35000.00", wageCashPaid: "25000.00", wagesOffset: "0.00", wagesOwed: "10000.00" });
+    const cost = await client.projectCostGet({ projectId: project.item.id });
+    expect(cost).toMatchObject({ success: true, item: { projectId: project.item.id, currencyCode: "DZD", totalAmount: "35000.00", parts: { salariesAmount: "35000.00" }, salaries: [{ earningId: earning.item.id, segmentId: expect.any(String), employeeId: employee.item.id, amount: "35000.00" }] } });
+  });
+
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
     mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
