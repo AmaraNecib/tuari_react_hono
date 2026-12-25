@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { exactInventoryDetailSchema, exactReportSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
+import { employeePayrollOutputSchema, exactInventoryDetailSchema, exactReportSchema, payrollCashRecordSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppConfig } from "../config";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
@@ -84,6 +84,75 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     expect((await client.employeePayrollGet({ employeeId: employee.item.id })).summary).toMatchObject({ approvedEarnings: "35000.00", wageCashPaid: "25000.00", wagesOffset: "0.00", wagesOwed: "10000.00" });
     const cost = await client.projectCostGet({ projectId: project.item.id });
     expect(cost).toMatchObject({ success: true, item: { projectId: project.item.id, currencyCode: "DZD", totalAmount: "35000.00", parts: { salariesAmount: "35000.00" }, salaries: [{ earningId: earning.item.id, segmentId: expect.any(String), employeeId: employee.item.id, amount: "35000.00" }] } });
+  });
+
+  it("pays a cross-period earning after its inclusive period end through authenticated supported-root HTTP", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
+    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-cross-period-payroll-");
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "K8vX2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const root = await createSupportedInvoiceSettlementAppDependencies({ databasePath, now: () => new Date("2026-12-20T09:00:00.000Z") }, config);
+    roots.push(root);
+    expect(root.mode).toBe("fresh-supported-invoice-settlement");
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "Cross-period payroll owner", phone: "0612345690", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Cross", lastName: "Period", phone: "0555123999", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Cross-period labor", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+
+    // The UI's inclusive Algeria dates map to a UTC timestamp interval.
+    const periodStart = "2026-11-19T23:00:00.000Z";
+    const periodEnd = "2026-12-15T22:59:59.999Z";
+    const paymentDate = "2026-12-19T23:00:00.000Z";
+    const earning = await client.employeeEarningsApprove({
+      requestId: "a48e4c8d-61c8-4c15-a677-b03a2dbab449",
+      employeeId: employee.item.id,
+      currencyCode: "DZD",
+      periodStart,
+      periodEnd,
+      totalAmount: "50000.00",
+      unallocatedAmount: "0.00",
+      segments: [{ id: "cross-period-labor-segment", projectId: project.item.id, days: 26, amount: "50000.00" }],
+    });
+    if (!earning.success) throw new Error("Earning approval failed");
+    const beforeCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!beforeCost.success) throw new Error("Project cost read before payment failed");
+    expect(projectCostSchema.parse(beforeCost.item)).toMatchObject({ totalAmount: "50000.00", parts: { salariesAmount: "50000.00" } });
+
+    const paid = payrollCashRecordSchema.parse(await client.employeePayrollCashRecord({
+      requestId: "cross-period-cash-2026-12-20",
+      employeeId: employee.item.id,
+      amount: "30000.00",
+      paymentDate,
+      wages: [{ earningId: earning.item.id, amount: "30000.00" }],
+    }));
+    expect(paid).toMatchObject({
+      employeeId: employee.item.id,
+      amount: "30000.00",
+      paymentDate,
+      wageAllocations: [expect.objectContaining({ source: { kind: "EARNING", id: earning.item.id }, amount: "30000.00" })],
+    });
+
+    const payroll = employeePayrollOutputSchema.parse(await client.employeePayrollGet({ employeeId: employee.item.id }));
+    const storedEarning = payroll.earnings.find(row => row.earning.id === earning.item.id);
+    expect(storedEarning).toMatchObject({
+      earning: { employeeId: employee.item.id, periodStart, periodEnd, totalAmount: "50000.00" },
+      remaining: "20000.00",
+    });
+    expect(payroll.summary).toMatchObject({ approvedEarnings: "50000.00", wageCashPaid: "30000.00", wagesOwed: "20000.00" });
+    expect(payroll.cash).toContainEqual(paid);
+
+    const afterCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!afterCost.success) throw new Error("Project cost read after payment failed");
+    expect(projectCostSchema.parse(afterCost.item)).toEqual(projectCostSchema.parse(beforeCost.item));
   });
 
   it.each(["fresh-exact", "supported-ordinary"] as const)("returns combined exact project costs through selected HTTP and excludes wage cash (%s)", async rootVariant => {
