@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -14,9 +14,22 @@ import { restoreStandaloneSnapshot } from "../modules/backup/restore-standalone-
 
 const roots: { close(): void }[] = [];
 const tempRoots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) root.close();
-  for (const path of tempRoots.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+const pendingRecoveryOperations = new Set<Promise<unknown>>();
+const trackRecoveryOperation = <T>(run: () => Promise<T>): Promise<T> => {
+  const operation = run();
+  pendingRecoveryOperations.add(operation);
+  return operation;
+};
+const cleanupAfterRecoveryOperations = async (pending: Set<Promise<unknown>>, cleanup: () => void) => {
+  await Promise.allSettled([...pending]);
+  cleanup();
+};
+afterEach(async () => {
+  await cleanupAfterRecoveryOperations(pendingRecoveryOperations, () => {
+    for (const root of roots.splice(0)) root.close();
+    for (const path of tempRoots.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  pendingRecoveryOperations.clear();
 });
 const appConfig = (attachmentsRootPath?: string) => createAppConfig({
   BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM",
@@ -117,7 +130,49 @@ it("serves typed invoice payments and noncash settlement from the supported root
   })).toEqual(settled);
 });
 
-it("preserves exact DZD invoice and payment links through keyed backup and standalone restore", async () => {
+it("waits for a tracked recovery operation before cleaning its resources", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "tuari-530-cleanup-regression-"));
+  let releaseOperation!: () => void;
+  const operation = new Promise<void>(resolve => { releaseOperation = resolve; });
+  const pending = new Set<Promise<unknown>>([operation]);
+  let cleaned = false;
+  const cleanup = cleanupAfterRecoveryOperations(pending, () => {
+    cleaned = true;
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  await Promise.resolve();
+  expect(cleaned).toBe(false);
+  expect(existsSync(tempRoot)).toBe(true);
+  releaseOperation();
+  await cleanup;
+  expect(cleaned).toBe(true);
+  expect(existsSync(tempRoot)).toBe(false);
+});
+
+it("cleans after a rejected recovery operation settles without hiding its error", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "tuari-530-cleanup-rejection-"));
+  let rejectOperation!: (error: Error) => void;
+  const operation = new Promise<void>((_resolve, reject) => { rejectOperation = reject; });
+  const pending = new Set<Promise<unknown>>([operation]);
+  const failure = new Error("controlled recovery failure");
+  let cleaned = false;
+  const cleanup = cleanupAfterRecoveryOperations(pending, () => {
+    cleaned = true;
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  await Promise.resolve();
+  expect(cleaned).toBe(false);
+  expect(existsSync(tempRoot)).toBe(true);
+  rejectOperation(failure);
+  await expect(operation).rejects.toBe(failure);
+  await cleanup;
+  expect(cleaned).toBe(true);
+  expect(existsSync(tempRoot)).toBe(false);
+});
+
+it("preserves exact DZD invoice and payment links through keyed backup and standalone restore", () => trackRecoveryOperation(async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "tuari-530-recovery-"));
   tempRoots.push(tempRoot);
   const databaseKey = "tuari-530-disposable-key-only";
@@ -233,4 +288,4 @@ it("preserves exact DZD invoice and payment links through keyed backup and stand
   }, appConfig(restored.attachmentsRootPath));
   roots.push(restoredRoot);
   await assertPersistedState(clientFor(restoredRoot, session.token));
-}, 30_000);
+}), 30_000);

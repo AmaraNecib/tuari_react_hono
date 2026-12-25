@@ -22,6 +22,10 @@ Extend `apps/api/src/app/supported-invoice-settlement.integration.test.ts`. The 
 
 This joins the already-tested keyed snapshot writer with the existing restore function and the production supported root. It does not launch the API process or use a plain SQLite adapter for the keyed case.
 
+## Teardown boundary
+
+The keyed recovery test registers its whole async operation, including source reopen and restore. `afterEach` waits for all registered operations to settle before it closes roots or removes temporary directories. A deterministic controlled-promise test checks both resolve and reject settlement; the rejected operation remains visible to its caller, while cleanup still runs after settlement. No sleep or larger timeout is used.
+
 ## Proof boundaries
 
 - Only fresh temporary paths and a disposable key are allowed.
