@@ -76,7 +76,7 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     if (!employee.success) throw new Error("Employee failed");
     const project = await client.projectsCreate({ name: "Reference separation", status: "ACTIVE" });
     if (!project.success) throw new Error("Project failed");
-    const earning = await client.employeeEarningsApprove({ requestId: "http-reference-earning", employeeId: employee.item.id, currencyCode: "DZD", periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z", totalAmount: "35000.00", unallocatedAmount: "0.00", segments: [{ id: "http-reference-segment", projectId: project.item.id, days: 30, amount: "35000.00" }] });
+    const earning = await client.employeeEarningsApprove({ requestId: "c4be8f21-6e33-4d59-9a72-d60387e04b65", employeeId: employee.item.id, currencyCode: "DZD", periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z", totalAmount: "35000.00", unallocatedAmount: "0.00", segments: [{ id: "http-reference-segment", projectId: project.item.id, days: 30, amount: "35000.00" }] });
     if (!earning.success) throw new Error("Earning failed");
     const paid = await client.employeePayrollCashRecord({ requestId: "http-reference-cash", employeeId: employee.item.id, amount: "25000.00", paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }] });
     expect(paid.amount).toBe("25000.00");
