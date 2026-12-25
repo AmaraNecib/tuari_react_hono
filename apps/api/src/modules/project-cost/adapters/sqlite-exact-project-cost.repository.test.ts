@@ -49,6 +49,7 @@ describe("exact project cost on the selected application schema", () => {
     graph.inventory.createInvoiceGroup({ requestId: "equipment-purchase", projectId: "project", entries: [{ kind: "ASSET", itemDefinitionId: "asset", assets: [{ assetName: "Equipment", purchasePriceDzd: "20.00" }] }], ...audit });
     const before = cost.getProjectCost({ projectId: "project" }).item;
     const inventory = graph.inventory.getProjectContribution("project");
+    expect(before.projectId).toBe("project");
     expect(before.parts).toEqual({ expensesAmount: "100.10", salariesAmount: "35000.00", stockAmount: "20.00", chargedMaterialsAmount: "6.67" });
     expect(before.totalAmount).toBe("35126.77");
     expect(before.parts.chargedMaterialsAmount).toBe(inventory.chargedMaterialsDzd);
