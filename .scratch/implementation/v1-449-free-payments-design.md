@@ -6,7 +6,7 @@ Mode: focused-local / CI-final-enforced, parent supplied. Tier: high assurance b
 
 ## Acceptance and boundary
 
-The current acceptance is that one worker can receive two separate payments in one month. Payment date, worker and amount remain recorded so a future monthly balance can be derived. Do not impose one payment per worker/month or a matching uniqueness constraint. Keep reference salary separate from approved earnings and recorded cash; no test or UI path may infer earned wages from the reference value.
+This test's acceptance is that one worker can receive two separate payments in one month. Payment date, worker, approved earning allocation and amount remain recorded for the owner-approved shared monthly view. Do not impose one payment per worker/month or a matching uniqueness constraint. Keep reference salary separate from approved earnings and recorded cash; no test or UI path may infer earned wages from the reference value.
 
 No valid same-month proof existed in the mounted panel tests. Existing panel cases sent one cash request, or retried the same frozen request ID after a lost response. Those retries do not prove two intentional payments.
 
@@ -18,6 +18,6 @@ This is mounted UI proof at a mocked API boundary. It proves the current panel s
 
 ## Product-direction note
 
-This change implements only the repeat-payment acceptance shared by #427 and #449. It adds no monthly view or preference. The live #449 issue also has an owner comment dated 2026-11-09 approving one shared monthly view, which conflicts with the parent-provided description that the future view remains undecided. This test does not settle that product-direction discrepancy; the parent/owner should reconcile it before using future-view status in release accounting.
+The owner's 2026-11-09 comment supersedes the older undecided/C-only issue description. #449 requires one shared monthly salary view for everyone, with no display-preference setting now. The view must use explicitly approved earnings, payments and remaining wages under #427, preserve advances and opening balances separately, and allow multiple payments. Cross-month attribution and late-payment assignment still require specification before implementing that view. This change proves only repeat-payment dispatch; it does not implement or complete the approved monthly feature.
 
-Architecture: no seam moved. Applied wisdom: a retry with the same request ID is not proof of two distinct intentional writes. Excluded: all future monthly presentation and reference-salary liability behavior.
+Architecture: no seam moved. Applied wisdom: a retry with the same request ID is not proof of two distinct intentional writes. Excluded from this test-only scope: the approved monthly presentation, its unresolved attribution rules, and any inference of liability from reference salary.
