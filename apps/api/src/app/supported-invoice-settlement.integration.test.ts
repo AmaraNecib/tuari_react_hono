@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,12 +9,19 @@ import { createAppConfig } from "../config";
 import { createRouter } from "../rpc/router";
 import { createRpcContext } from "../rpc/context";
 import { createSupportedInvoiceSettlementAppDependencies } from "./fresh-exact-dependencies";
+import { BACKUP_MARKER_FILE_NAME } from "../modules/backup/backup.service";
+import { restoreStandaloneSnapshot } from "../modules/backup/restore-standalone-snapshot";
 
 const roots: { close(): void }[] = [];
-afterEach(() => { for (const root of roots.splice(0)) root.close(); });
-const appConfig = () => createAppConfig({
+const tempRoots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) root.close();
+  for (const path of tempRoots.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+const appConfig = (attachmentsRootPath?: string) => createAppConfig({
   BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM",
   DB_ADAPTER: "sqlite",
+  ...(attachmentsRootPath ? { APP_ATTACHMENTS_ROOT: attachmentsRootPath } : {}),
 });
 const databasePath = () => join(mkdtempSync(join(tmpdir(), "tuari-615-supported-")), "app.sqlite");
 const clientFor = (root: Awaited<ReturnType<typeof createSupportedInvoiceSettlementAppDependencies>>, token: string) => createRouterClient(
@@ -109,3 +116,121 @@ it("serves typed invoice payments and noncash settlement from the supported root
     expectedReceivableRemainingDzd: "80.00",
   })).toEqual(settled);
 });
+
+it("preserves exact DZD invoice and payment links through keyed backup and standalone restore", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "tuari-530-recovery-"));
+  tempRoots.push(tempRoot);
+  const databaseKey = "tuari-530-disposable-key-only";
+  const databasePath = join(tempRoot, "source.sqlite");
+  const attachmentsRootPath = join(tempRoot, "source-attachments");
+  const backupsRootPath = join(tempRoot, "source-backups");
+  const now = () => new Date("2026-11-26T12:00:00.000Z");
+  const config = appConfig(attachmentsRootPath);
+  let root = await createSupportedInvoiceSettlementAppDependencies({ databasePath, databaseKey, backupsRootPath, now }, config);
+  roots.push(root);
+  const owner = await root.authBootstrapService.bootstrapFirstUser({ name: "Recovery owner", phone: "0612345680", password: "password123" });
+  if (!owner.success) throw new Error("Owner bootstrap failed");
+  const auth = await root.auth.$context as AuthContext;
+  const session = await auth.internalAdapter.createSession(owner.item.id);
+  let client = clientFor(root, session.token);
+  const party = await client.externalCounterpartiesCreate({ fullName: "Recovery supplier", phoneNumber: "0555123680" });
+  if (!party.success) throw new Error("Counterparty creation failed");
+
+  const totalAmount = "9007199254740993.27";
+  const remainingAmount = "9007199254740993.02";
+  const draft = await client.financial.experimentalInvoices.createInvoice({
+    requestId: "recovery-invoice-draft",
+    counterpartyType: "EXTERNAL_COUNTERPARTY",
+    counterpartyId: party.item.id,
+    supplierName: "Recovery supplier",
+    invoiceNumber: "RECOVERY-530-001",
+    direction: "PURCHASE",
+    lineItems: [{ description: "Recovery materials", source: { mode: "agreed-total", total: totalAmount, quantity: "1" } }],
+  });
+  const invoice = await client.financial.experimentalInvoices.receiveInvoice({ requestId: "recovery-invoice-receive", id: draft.id });
+  const payment = await client.financial.experimentalInvoices.createPayment({
+    requestId: "recovery-payment-create",
+    counterpartyType: "EXTERNAL_COUNTERPARTY",
+    counterpartyId: party.item.id,
+    direction: "PURCHASE",
+    paymentDate: "2026-11-25T00:00:00.000Z",
+    paymentMethod: "BANK_TRANSFER",
+    totalAmount: "0.25",
+    allocations: [{ invoiceId: invoice.id, amount: "0.25" }],
+  });
+  const paymentAllocation = payment.allocations[0];
+  if (!invoice.debtAccountId || !invoice.debtEntryId || !paymentAllocation) throw new Error("Invoice and payment links were not created");
+
+  const assertPersistedState = async (currentClient: AppClient) => {
+    expect(await currentClient.financial.experimentalInvoices.getInvoice({ id: invoice.id })).toMatchObject({
+      id: invoice.id,
+      counterpartyType: "EXTERNAL_COUNTERPARTY",
+      counterpartyId: party.item.id,
+      currency: "DZD",
+      direction: "PURCHASE",
+      status: "RECEIVED",
+      totalAmount,
+      paidAmount: "0.25",
+      remainingAmount,
+      debtAccountId: invoice.debtAccountId,
+      debtEntryId: invoice.debtEntryId,
+      lineItems: [{ invoiceId: invoice.id, source: { mode: "agreed-total", total: totalAmount, quantity: "1" } }],
+    });
+    expect(await currentClient.financial.experimentalInvoices.getPayment({ id: payment.id })).toMatchObject({
+      id: payment.id,
+      currency: "DZD",
+      totalAmount: "0.25",
+      allocations: [{ invoiceId: invoice.id, amount: "0.25", debtEntryId: paymentAllocation.debtEntryId }],
+    });
+    const debt = await currentClient.financial.debts.detail({ id: invoice.debtAccountId! });
+    expect(debt.account).toMatchObject({
+      id: invoice.debtAccountId,
+      externalCounterpartyId: party.item.id,
+      direction: "PAYABLE",
+      currency: "DZD",
+      currentBalance: remainingAmount,
+    });
+    expect(debt.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: invoice.debtEntryId,
+        producerType: "INVOICE",
+        producerId: invoice.id,
+        invoiceId: invoice.id,
+        currency: "DZD",
+        signedAmountDzd: totalAmount,
+      }),
+      expect.objectContaining({
+        id: paymentAllocation.debtEntryId,
+        producerType: "INVOICE",
+        producerId: invoice.id,
+        targetEntryId: invoice.debtEntryId,
+        currency: "DZD",
+        signedAmountDzd: "-0.25",
+      }),
+    ]));
+  };
+  await assertPersistedState(client);
+
+  const backup = await root.backupService.runDueBackup();
+  if (backup.status !== "created") throw new Error(`Expected an encrypted snapshot; received ${backup.status}`);
+  const marker = JSON.parse(readFileSync(join(backup.path, BACKUP_MARKER_FILE_NAME), "utf8")) as { encrypted: boolean; lineageId?: string };
+  expect(marker.encrypted).toBe(true);
+  expect(marker.lineageId).toBeTruthy();
+
+  root.close();
+  root = await createSupportedInvoiceSettlementAppDependencies({ databasePath, databaseKey, backupsRootPath, now }, config);
+  roots.push(root);
+  client = clientFor(root, session.token);
+  await assertPersistedState(client);
+
+  const restored = await restoreStandaloneSnapshot(backup.path, join(tempRoot, "independent-copy"), "independent-copy", databaseKey);
+  expect(restored.lineageId).not.toBe(marker.lineageId);
+  const restoredRoot = await createSupportedInvoiceSettlementAppDependencies({
+    databasePath: restored.databasePath,
+    databaseKey,
+    backupsRootPath: join(tempRoot, "restored-backups"),
+    now,
+  }, appConfig(restored.attachmentsRootPath));
+  roots.push(restoredRoot);
+  await assertPersistedState(clientFor(restoredRoot, session.token));
+}, 30_000);
