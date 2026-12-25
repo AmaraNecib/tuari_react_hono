@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppConfig } from "../config";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
 import { createApp } from "./create-app";
-import { createFreshExactAppDependencies } from "./fresh-exact-dependencies";
+import { createFreshExactAppDependencies, createSupportedInvoiceSettlementAppDependencies } from "./fresh-exact-dependencies";
 
 vi.mock("../infrastructure/database/factory", async importOriginal => {
   const actual = await importOriginal<typeof import("../infrastructure/database/factory")>();
@@ -86,15 +86,17 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     expect(cost).toMatchObject({ success: true, item: { projectId: project.item.id, currencyCode: "DZD", totalAmount: "35000.00", parts: { salariesAmount: "35000.00" }, salaries: [{ earningId: earning.item.id, segmentId: expect.any(String), employeeId: employee.item.id, amount: "35000.00" }] } });
   });
 
-  it("returns combined exact project costs through selected HTTP and excludes wage cash", async () => {
+  it.each(["fresh-exact", "supported-ordinary"] as const)("returns combined exact project costs through selected HTTP and excludes wage cash (%s)", async rootVariant => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
     mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
     const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-combined-cost-");
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
-    const root = await createFreshExactAppDependencies({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
+    const createRoot = rootVariant === "supported-ordinary" ? createSupportedInvoiceSettlementAppDependencies : createFreshExactAppDependencies;
+    const root = await createRoot({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
     roots.push(root);
+    expect(root.mode).toBe(rootVariant === "supported-ordinary" ? "fresh-supported-invoice-settlement" : "fresh-exact-selected");
     const app = createApp(root, { allowedOrigins: [origin] });
     const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "HTTP cost owner", phone: "0612345682", password: "password123" });
     if (!bootstrap.success) throw new Error("Bootstrap failed");
