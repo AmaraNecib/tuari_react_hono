@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { exactInventoryDetailSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
+import { exactInventoryDetailSchema, exactReportSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppConfig } from "../config";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
@@ -160,6 +160,55 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     const afterCost = await client.projectCostGet({ projectId: project.item.id });
     if (!afterCost.success) throw new Error("Project cost read after payment failed");
     expect(projectCostSchema.parse(afterCost.item)).toEqual(report);
+  });
+
+  it("returns exact signed debt report through authenticated supported-root HTTP", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
+    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-supported-report-");
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const reportInstant = new Date().toISOString();
+    const root = await createSupportedInvoiceSettlementAppDependencies({ databasePath }, config);
+    roots.push(root);
+    expect(root.mode).toBe("fresh-supported-invoice-settlement");
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "Supported report owner", phone: "0612345684", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Exact", lastName: "Report", phone: "0555123995", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const debt = await client.debtCreate({
+      requestId: crypto.randomUUID(), partyType: "INTERNAL_WORKER", workerId: employee.item.id,
+      direction: "RECEIVABLE", openingBalanceDzd: "0.00",
+    });
+    expect(debt.currentBalance).toBe("0.00");
+    root.financial.services.finance.postEntry({
+      requestId: crypto.randomUUID(), debtAccountId: debt.id, entryType: "ADJUSTMENT",
+      signedAmountDzd: "-0.01", entryDate: reportInstant,
+    });
+    // Equal inclusive bounds select the one-cent live posting at this instant; balances are current.
+    const wire = await client.report({ type: "DEBT", startDate: reportInstant, endDate: reportInstant });
+    const report = exactReportSchema.parse(wire);
+    expect(report.type).toBe("DEBT");
+    if (report.type !== "DEBT") throw new Error("Wrong report binding");
+    expect(report.summary).toEqual({ totalOutstandingDzd: "-0.01", totalSettledDzd: "0.00", overdueDzd: "0.00", partyCount: 1 });
+    expect(report.byParty).toEqual([{
+      partyId: employee.item.id, partyName: "Exact Report", partyType: "INTERNAL_WORKER",
+      outstandingDzd: "-0.01", settledDzd: "0.00", lastTransaction: expect.any(String),
+    }]);
+    expect(Date.parse(report.byParty[0]!.lastTransaction!)).toBe(Date.parse(reportInstant));
+    expect(report.agingBreakdown).toEqual([
+      { ageCategory: "0-30_DAYS", countOpen: 1, amountDzd: "-0.01" },
+      { ageCategory: "31-60_DAYS", countOpen: 0, amountDzd: "0.00" },
+      { ageCategory: "60+_DAYS", countOpen: 0, amountDzd: "0.00" },
+    ]);
+    expect(typeof report.summary.totalOutstandingDzd).toBe("string");
+    expect(typeof report.byParty[0]!.outstandingDzd).toBe("string");
   });
 
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
