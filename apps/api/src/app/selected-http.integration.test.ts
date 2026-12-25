@@ -86,6 +86,68 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
     expect(cost).toMatchObject({ success: true, item: { projectId: project.item.id, currencyCode: "DZD", totalAmount: "35000.00", parts: { salariesAmount: "35000.00" }, salaries: [{ earningId: earning.item.id, segmentId: expect.any(String), employeeId: employee.item.id, amount: "35000.00" }] } });
   });
 
+  it("returns combined exact project costs through selected HTTP and excludes wage cash", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
+    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-combined-cost-");
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const root = await createFreshExactAppDependencies({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
+    roots.push(root);
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "HTTP cost owner", phone: "0612345682", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Combined", lastName: "Cost", phone: "0555123993", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Combined exact cost", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+    const earning = await client.employeeEarningsApprove({
+      requestId: crypto.randomUUID(), employeeId: employee.item.id, currencyCode: "DZD",
+      periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z",
+      totalAmount: "35000.00", unallocatedAmount: "0.00",
+      segments: [{ id: "http-combined-cost-segment", projectId: project.item.id, days: 30, amount: "35000.00" }],
+    });
+    if (!earning.success) throw new Error("Earning failed");
+    // These two source writes use the selected root's real services. The read and
+    // payroll cash write below cross authenticated Hono HTTP as JSON.
+    const audit = { actorUserId: bootstrap.item.id, actorLabel: bootstrap.item.name, transactionId: crypto.randomUUID() };
+    await root.financial.services.expenses.create({ id: crypto.randomUUID(), amount: "0.10", expenseDate: "2026-11-18T09:00:00.000Z", projectId: project.item.id }, audit);
+    const material = await client.catalogCreate({ name: "HTTP combined material", itemType: "CONSUMABLE", unit: "unit" });
+    if (!material.success) throw new Error("Material catalog create failed");
+    root.financial.services.inventory.createInvoiceGroup({
+      requestId: "http-combined-material", projectId: project.item.id,
+      entries: [{ kind: "CONSUMABLE", itemDefinitionId: material.item.id, quantity: 1, priceSource: { mode: "agreed-total", total: "0.20", quantity: "1" } }],
+      ...audit,
+    });
+    const cost = await client.projectCostGet({ projectId: project.item.id });
+    if (!cost.success) throw new Error("Project cost read failed");
+    expect(cost).toEqual(expect.objectContaining({
+      success: true,
+      item: expect.objectContaining({
+        projectId: project.item.id,
+        currencyCode: "DZD",
+        totalAmount: "35000.30",
+        parts: { expensesAmount: "0.10", salariesAmount: "35000.00", stockAmount: "0.00", chargedMaterialsAmount: "0.20" },
+        expenses: expect.arrayContaining([expect.objectContaining({ amount: "0.10" })]),
+        salaries: expect.arrayContaining([expect.objectContaining({ earningId: earning.item.id, employeeId: employee.item.id, amount: "35000.00" })]),
+        materialMovements: expect.arrayContaining([expect.objectContaining({ direction: "IN", valueAmount: "0.20" })]),
+      }),
+    }));
+    expect(typeof cost.item.totalAmount).toBe("string");
+    expect(typeof cost.item.parts.expensesAmount).toBe("string");
+    const paid = await client.employeePayrollCashRecord({
+      requestId: "http-combined-cost-wages", employeeId: employee.item.id, amount: "25000.00",
+      paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }],
+    });
+    expect(paid.amount).toBe("25000.00");
+    expect(await client.projectCostGet({ projectId: project.item.id })).toEqual(cost);
+  });
+
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
     mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
