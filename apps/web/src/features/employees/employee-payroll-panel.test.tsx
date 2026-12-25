@@ -77,6 +77,45 @@ describe("employee payroll controls", () => {
     await waitFor(() => expect(localStorage.length).toBe(0))
   })
 
+  it("submits two separate same-worker November cash payments through the mocked API", async () => {
+    mocks.cash.mockResolvedValueOnce({ id: "cash-november-18" }).mockResolvedValueOnce({ id: "cash-november-19" })
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-11-18T12:00:00.000Z"))
+    try { renderPanel() } finally { vi.useRealTimers() }
+
+    fireEvent.change(screen.getByRole("textbox", { name: "المبلغ المدفوع من الأجر" }), { target: { value: "2000" } })
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل الدفع" }))
+    await waitFor(() => expect(mocks.cash).toHaveBeenCalledTimes(1))
+    const first = mocks.cash.mock.calls[0]![0]
+    expect(first).toMatchObject({
+      employeeId: "employee-1", amount: "2000.00",
+      paymentDate: toAlgeriaDayBoundaryIso("2026-11-18", "start"),
+      wages: [{ earningId: "earning-1", amount: "2000.00" }],
+    })
+    expect(await mocks.cash.mock.results[0]!.value).toEqual({ id: "cash-november-18" })
+    await waitFor(() => expect(localStorage.length).toBe(0))
+
+    const trigger = document.querySelector<HTMLElement>('[data-slot="popover-trigger"]')
+    expect(trigger).toBeTruthy()
+    fireEvent.click(trigger!)
+    const day = document.querySelector<HTMLElement>('[data-day="2026-11-19"]')
+    expect(day).toBeTruthy()
+    fireEvent.click(day!.querySelector("button") ?? day!)
+    fireEvent.change(screen.getByRole("textbox", { name: "المبلغ المدفوع من الأجر" }), { target: { value: "3000" } })
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل الدفع" }))
+    await waitFor(() => expect(mocks.cash).toHaveBeenCalledTimes(2))
+    const second = mocks.cash.mock.calls[1]![0]
+    expect(second).toMatchObject({
+      employeeId: "employee-1", amount: "3000.00",
+      paymentDate: toAlgeriaDayBoundaryIso("2026-11-19", "start"),
+      wages: [{ earningId: "earning-1", amount: "3000.00" }],
+    })
+    expect(second.requestId).not.toBe(first.requestId)
+    expect(await mocks.cash.mock.results[1]!.value).toEqual({ id: "cash-november-19" })
+    await waitFor(() => expect(localStorage.length).toBe(0))
+    expect(screen.queryByRole("button", { name: "إعادة العملية نفسها" })).toBeNull()
+  })
+
   it("keeps distinct settlement visible when exact totals round to the same percentage", () => {
     const original = structuredClone(mocks.payroll)
     try {
