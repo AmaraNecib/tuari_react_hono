@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { exactInventoryDetailSchema, type AppClient } from "@tuari/contracts";
+import { exactInventoryDetailSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppConfig } from "../config";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
@@ -113,8 +113,8 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
       segments: [{ id: "http-combined-cost-segment", projectId: project.item.id, days: 30, amount: "35000.00" }],
     });
     if (!earning.success) throw new Error("Earning failed");
-    // These two source writes use the selected root's real services. The read and
-    // payroll cash write below cross authenticated Hono HTTP as JSON.
+    // Expense, material and asset source writes use the selected root's real
+    // services. The report read and payroll cash write cross authenticated Hono HTTP.
     const audit = { actorUserId: bootstrap.item.id, actorLabel: bootstrap.item.name, transactionId: crypto.randomUUID() };
     await root.financial.services.expenses.create({ id: crypto.randomUUID(), amount: "0.10", expenseDate: "2026-11-18T09:00:00.000Z", projectId: project.item.id }, audit);
     const material = await client.catalogCreate({ name: "HTTP combined material", itemType: "CONSUMABLE", unit: "unit" });
@@ -124,28 +124,40 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
       entries: [{ kind: "CONSUMABLE", itemDefinitionId: material.item.id, quantity: 1, priceSource: { mode: "agreed-total", total: "0.20", quantity: "1" } }],
       ...audit,
     });
+    const asset = await client.catalogCreate({ name: "HTTP charged equipment", itemType: "ASSET" });
+    if (!asset.success) throw new Error("Asset catalog create failed");
+    root.financial.services.inventory.createInvoiceGroup({
+      requestId: "http-combined-asset-purchase", projectId: project.item.id,
+      entries: [{ kind: "ASSET", itemDefinitionId: asset.item.id, assets: [{ assetName: "Charged equipment", purchasePriceDzd: "20.00" }] }],
+      ...audit,
+    });
     const cost = await client.projectCostGet({ projectId: project.item.id });
     if (!cost.success) throw new Error("Project cost read failed");
-    expect(cost).toEqual(expect.objectContaining({
-      success: true,
-      item: expect.objectContaining({
-        projectId: project.item.id,
-        currencyCode: "DZD",
-        totalAmount: "35000.30",
-        parts: { expensesAmount: "0.10", salariesAmount: "35000.00", stockAmount: "0.00", chargedMaterialsAmount: "0.20" },
-        expenses: expect.arrayContaining([expect.objectContaining({ amount: "0.10" })]),
-        salaries: expect.arrayContaining([expect.objectContaining({ earningId: earning.item.id, employeeId: employee.item.id, amount: "35000.00" })]),
-        materialMovements: expect.arrayContaining([expect.objectContaining({ direction: "IN", valueAmount: "0.20" })]),
-      }),
+    const report = projectCostSchema.parse(cost.item);
+    expect(report).toEqual(expect.objectContaining({
+      projectId: project.item.id,
+      currencyCode: "DZD",
+      totalAmount: "35020.30",
+      parts: { expensesAmount: "0.10", salariesAmount: "35000.00", stockAmount: "20.00", chargedMaterialsAmount: "0.20" },
+      expenses: expect.arrayContaining([expect.objectContaining({ amount: "0.10" })]),
+      salaries: expect.arrayContaining([expect.objectContaining({ earningId: earning.item.id, employeeId: employee.item.id, amount: "35000.00" })]),
+      stock: [expect.objectContaining({ amount: "20.00" })],
+      materialMovements: expect.arrayContaining([expect.objectContaining({ direction: "IN", valueAmount: "0.20" })]),
+      parkedInventory: {
+        totalAmount: "20.00",
+        assets: [expect.objectContaining({ assetName: "Charged equipment", purchaseAmount: "20.00" })],
+      },
     }));
-    expect(typeof cost.item.totalAmount).toBe("string");
-    expect(typeof cost.item.parts.expensesAmount).toBe("string");
+    expect(typeof report.totalAmount).toBe("string");
+    expect(typeof report.parts.expensesAmount).toBe("string");
     const paid = await client.employeePayrollCashRecord({
       requestId: "http-combined-cost-wages", employeeId: employee.item.id, amount: "25000.00",
       paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }],
     });
     expect(paid.amount).toBe("25000.00");
-    expect(await client.projectCostGet({ projectId: project.item.id })).toEqual(cost);
+    const afterCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!afterCost.success) throw new Error("Project cost read after payment failed");
+    expect(projectCostSchema.parse(afterCost.item)).toEqual(report);
   });
 
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
