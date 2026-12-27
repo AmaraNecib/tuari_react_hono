@@ -100,6 +100,15 @@ describe("HomeView workspace shell", () => {
     }
   })
 
+  it("mounts the report builder from the reports workspace page", async () => {
+    renderWorkspace("reports", { sessionUser: demoUser })
+
+    expect(await screen.findByRole("heading", { name: "تقارير مالية" })).toBeTruthy()
+    const sidebar = screen.getByRole("navigation", { name: i18n.t("shell.mainNavigation") })
+    expect(within(sidebar).getByText("تقارير مالية")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "إنشاء التقرير" })).toBeTruthy()
+  })
+
   it.each([
     ["transfer-history", "transfer-history-page", "exact-purchases"],
     ["inventory", "exact-purchases", "transfer-history-page"],

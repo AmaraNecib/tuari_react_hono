@@ -17,6 +17,9 @@ export const en = {
       outstandingPayable: "Payable",
       outstandingReceivable: "Receivable",
     },
+    featureCopy: {
+      reportBuilder: { title: "Reports" },
+    },
     exactCommerce: {
       experimentalPageLabel: "Ordinary invoices",
       experimentalTitle: "Ordinary invoices",

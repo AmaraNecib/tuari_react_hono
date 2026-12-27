@@ -16,6 +16,10 @@ describe("workspace navigation helpers", () => {
     })
   })
 
+  it("exposes the reports workspace route", () => {
+    expect(getWorkspaceLinkProps(workspaceRoutes.reports())).toEqual({ to: "/reports" })
+  })
+
   it("builds link props from the same shared route wrapper", () => {
     expect(getWorkspaceLinkProps(workspaceRoutes.settings())).toEqual({
       to: "/settings",
