@@ -42,6 +42,8 @@ export function useReportQuery(input: GenerateReportInput, enabled = true) {
     },
     enabled,
     staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: 1,
   });
 }
