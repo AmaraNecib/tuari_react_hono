@@ -1153,10 +1153,8 @@ export const ar = {
       },
       database: {
         export: "تصدير قاعدة البيانات",
-        exportDescription: "تصدير جميع البيانات إلى ملف",
         exportButton: "تصدير",
         import: "استيراد قاعدة البيانات",
-        importDescription: "استيراد البيانات من ملف محفوظ",
         importButton: "استيراد",
         portabilityUnavailable: "تصدير قاعدة البيانات واستيرادها غير متاحين هنا.",
         backupGuidance: "استخدم إعدادات النسخ الاحتياطي اليومي أعلاه للنسخ المدعومة.",
