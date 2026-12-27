@@ -102,6 +102,7 @@ describe("exact equipment and outbound interactions", () => {
     const base = { currency: "DZD" as const, transferDate: date, fromType: "PROJECT" as const, fromId: "project", counterpartyId: "party", status: "COMPLETED" as const, associatedDebtAccountId: null, notes: null, createdAt: date, updatedAt: date, remainingDebtDzd: "0.00" }
     client.listOutbounds.mockResolvedValue([
       { ...base, id: "gift-derived", transferType: "GIFT", debtEntryId: null, initialPaymentEntryId: null, actorUserId: null, actorLabel: null, transactionId: null, items: [{ id: "derived", itemId: "material", optionId: null, quantity: 0.25, unitPriceDzd: null, priceSource: { mode: "derived-price", total: "1.00", originalQuantity: "3", quantity: "0.25" }, createdAt: date }] },
+      { ...base, id: "gift-agreed-total", transferType: "GIFT", debtEntryId: null, initialPaymentEntryId: null, actorUserId: null, actorLabel: null, transactionId: null, items: [{ id: "agreed", itemId: "material", optionId: null, quantity: 0.5, unitPriceDzd: null, priceSource: { mode: "agreed-total", total: "12.34", quantity: "2" }, createdAt: date }] },
       { ...base, id: "gift-unit-zero", transferType: "GIFT", debtEntryId: null, initialPaymentEntryId: null, actorUserId: null, actorLabel: null, transactionId: null, items: [{ id: "zero", itemId: "material", optionId: null, quantity: 1, unitPriceDzd: "0.0000", priceSource: { mode: "unit-price", price: "0.0000", quantity: "1" }, createdAt: date }] },
       { ...base, id: "gift-unpriced", transferType: "GIFT", debtEntryId: null, initialPaymentEntryId: null, actorUserId: null, actorLabel: null, transactionId: null, items: [{ id: "none", itemId: "material", optionId: null, quantity: 1, unitPriceDzd: null, priceSource: null, createdAt: date }] },
       { ...base, id: "sale-wide", transferType: "SALE", debtEntryId: "debt", initialPaymentEntryId: null, actorUserId: null, actorLabel: null, transactionId: null, remainingDebtDzd: "10.00", items: [{ id: "wide", itemId: "material", optionId: null, quantity: 2, unitPriceDzd: null, priceSource: { mode: "derived-price", total: "90071992547409.93", originalQuantity: "300", quantity: "2" }, createdAt: date }] },
@@ -118,6 +119,13 @@ describe("exact equipment and outbound interactions", () => {
     expect(derivedRow.textContent).toContain("دج 1")
     expect(derivedRow.textContent).toContain("الكمية المنقولة")
     expect(derivedRow.textContent).toContain("0.25")
+    const agreedRow = await screen.findByText((_content, element) => element?.tagName === "P" && element.textContent?.includes("الإجمالي المتفق عليه") === true)
+    expect(agreedRow.textContent).toContain("دج 12.34")
+    expect(agreedRow.textContent).toContain("لكمية")
+    expect(agreedRow.textContent).toContain("2")
+    expect(agreedRow.textContent).toContain("الكمية المنقولة")
+    expect(agreedRow.textContent).toContain("0.5")
+    expect(agreedRow.textContent).not.toContain("الكمية الأصلية")
     expect(screen.getByText((_content, element) => element?.tagName === "P" && element.textContent?.includes("سعر الوحدة") === true).textContent).toContain("دج 0")
     expect(screen.getByText("لا يوجد سعر مسجل", { exact: false })).toBeTruthy()
     expect(screen.getAllByText("90,071,992,547,409.93", { exact: false }).length).toBeGreaterThan(0)
