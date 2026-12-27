@@ -86,6 +86,7 @@ const employeesCreateRoute = createWorkspaceRoute("/employees/create", "employee
 const debtsRoute = createWorkspaceRoute("/debts", "debts")
 const debtCreateRoute = createWorkspaceRoute("/debts/create", "debt-create")
 const expensesRoute = createWorkspaceRoute("/expenses", "expenses")
+const reportsRoute = createWorkspaceRoute("/reports", "reports")
 const externalsRoute = createWorkspaceRoute("/externals", "externals")
 const externalCreateRoute = createWorkspaceRoute(
   "/externals/create",
@@ -279,6 +280,7 @@ const routeTree = rootRoute.addChildren([
   debtsRoute,
   debtCreateRoute,
   expensesRoute,
+  reportsRoute,
   externalsRoute,
   externalCreateRoute,
   employeeDetailsRoute,
