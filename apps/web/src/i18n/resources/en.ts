@@ -28,6 +28,7 @@ export const en = {
         dateFrom: "From date",
         dateTo: "To date",
         generateError: "Could not generate report: ",
+        invalidDateRange: "Start date must be on or before the end date. Change either date to generate the report.",
         downloadCsv: "Download CSV",
         assets: "Assets recorded from purchase entries",
         currency: "DZD",
