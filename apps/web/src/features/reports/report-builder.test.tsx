@@ -125,6 +125,68 @@ describe("exact report consumers", () => {
     expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
   })
 
+  it("refetches on explicit regeneration and hides the prior report until fresh data arrives", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      generatedAt: "2026-10-02T12:00:00.000Z",
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    let resolveRefresh!: (report: typeof fresh) => void
+    generate.mockResolvedValueOnce(inventory).mockImplementationOnce(
+      () => new Promise(resolve => { resolveRefresh = resolve }),
+    )
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledTimes(1)
+
+    generateReport()
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    await act(async () => {
+      resolveRefresh(fresh)
+      await Promise.resolve()
+    })
+    await screen.findByText("02/10/2026")
+    expect(generate).toHaveBeenNthCalledWith(1, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+    expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("refetches cached report data on the first Generate after remount", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    let resolveRefresh!: (report: typeof fresh) => void
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    client.setQueryData(["reports", "INVENTORY", undefined, undefined], inventory)
+    generate.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve }))
+    renderPage(client)
+
+    generateReport()
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    resolveRefresh(fresh)
+    await screen.findByText("18155.14", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("hides cached report data and export after a failed explicit refresh", async () => {
+    generate.mockResolvedValueOnce(inventory).mockRejectedValue(new Error("fresh report unavailable"))
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+
+    generateReport()
+    const alert = await screen.findByRole("alert")
+    await waitFor(() => expect(alert.textContent).toMatch(/TUARI-[0-9A-F]{8}/))
+    expect(generate).toHaveBeenCalledTimes(3)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+  })
+
   it("sends inclusive picker bounds as offset-bearing Algeria instants", async () => {
     generate.mockResolvedValue(inventory)
     const month = format(new Date(), "yyyy-MM")
