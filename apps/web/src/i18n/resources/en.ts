@@ -103,6 +103,10 @@ export const en = {
       dialogDescription: "Choose one payable and one receivable debt, then review both balances before confirming.",
       cancelGuard: "Reverse this settlement before cancelling its linked invoice.",
     },
+    exactDebts: {
+      settle: "Settle eligible manual entries",
+      settleHelp: "Only eligible manual debt entries are settled. Entries owned by inventory, invoices, and payroll remain unchanged, so the account balance may not reach zero.",
+    },
     settings: {
       tabs: { diagnostics: "Diagnostics" },
       database: {
