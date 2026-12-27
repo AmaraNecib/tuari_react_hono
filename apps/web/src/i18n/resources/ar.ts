@@ -591,6 +591,7 @@ export const ar = {
       saving: "جارٍ الحفظ...",
       history: "سجل الدفع والتسوية والسداد",
       historyCash: "دفع نقدي",
+      historyWageAllocation: "المبلغ المخصص:",
       historyOffset: "تسوية سلفة من الأجر",
       historyRepayment: "سداد نقدي لسلفة",
       historyEmpty: "لا توجد عمليات مسجلة.",

@@ -9,6 +9,7 @@ import { employeePayrollOutputSchema, payrollCashRecordSchema, payrollOffsetReco
 import type { z } from "zod"
 import { ORPCError } from "@orpc/client"
 import { formatAlgeriaDate } from "@/lib/algeria-time"
+import { readDateFormat } from "@/features/preferences/date-format-preference"
 
 const mocks = vi.hoisted(() => ({
   cash: vi.fn(), repay: vi.fn(), offset: vi.fn(), refetch: vi.fn(),
@@ -480,6 +481,34 @@ describe("employee payroll controls", () => {
     await waitFor(() => expect(mocks.cash).toHaveBeenCalledWith(expect.objectContaining({
       amount: "12000.00", wages: [{ earningId: "earning-1", amount: "10000.00" }], advanceAmount: "2000.00",
     })))
+  })
+
+  it("shows a cross-month earning period, outside-period payment, earning allocation and remaining amount", () => {
+    const original = structuredClone(mocks.payroll)
+    try {
+      const earning = mocks.payroll.earnings[0]!
+      earning.earning = { ...earning.earning, periodStart: "2026-11-19T23:00:00.000Z", periodEnd: "2026-12-15T22:59:59.999Z", totalAmount: "50000.00" }
+      earning.remaining = "20000.00"
+      mocks.payroll.cash = [payrollCashRecordSchema.parse({
+        actorUserId: null, actorLabel: null, transactionId: null, createdAt: "2026-12-19T23:00:00.000Z",
+        id: "cash-december-20", employeeId: "employee-1", currency: "DZD", amount: "30000.00",
+        paymentDate: "2026-12-19T23:00:00.000Z",
+        wageAllocations: [{ id: "allocation-1", source: { kind: "EARNING", id: earning.earning.id }, amount: "30000.00", debtAccountId: "debt-1", debtEntryId: "entry-1", paymentEntryId: "payment-1" }],
+        advance: null,
+      })]
+      renderPanel()
+
+      const start = formatAlgeriaDate("2026-11-19T23:00:00.000Z", "ar-DZ", readDateFormat())
+      const end = formatAlgeriaDate("2026-12-15T22:59:59.999Z", "ar-DZ", readDateFormat())
+      const earningOption = screen.getAllByRole("option").find(option => option.textContent?.includes(start) && option.textContent.includes(end))!
+      expect(earningOption.textContent).toContain("50000.00")
+      expect(screen.getByText(/المتاح من هذا الأجر/).textContent).toContain("20,000")
+      const cashHistory = screen.getByRole("list").querySelector("li")!
+      expect(cashHistory.textContent).toContain(formatAlgeriaDate("2026-12-19T23:00:00.000Z", "ar-DZ", readDateFormat()))
+      expect(cashHistory.textContent).toContain("30,000")
+      expect(cashHistory.textContent).toContain(start)
+      expect(cashHistory.textContent).toContain(end)
+    } finally { Object.assign(mocks.payroll, original) }
   })
 
   it("records an advance without an outstanding earning", async () => {
