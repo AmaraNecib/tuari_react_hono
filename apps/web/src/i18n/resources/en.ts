@@ -107,10 +107,8 @@ export const en = {
       tabs: { diagnostics: "Diagnostics" },
       database: {
         export: "Export database",
-        exportDescription: "Export all data to a file",
         exportButton: "Export",
         import: "Import database",
-        importDescription: "Import data from a saved file",
         importButton: "Import",
         portabilityUnavailable: "Database export and import are not available here.",
         backupGuidance: "Use the daily backup settings above for supported backups.",
