@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// Run with --disableConsoleIntercept so React retains console.timeStamp and UserTiming.
-
+import * as nativeNodeConsole from "node:console"
 import { createRequire } from "node:module"
 import { performance as nodePerformance } from "node:perf_hooks"
 import { afterEach, describe, expect, it } from "vitest"
@@ -12,6 +11,7 @@ import { createReactSafeFinancialClient } from "./orpc-client"
 const require = createRequire(import.meta.url)
 const hookKey = "__REACT_DEVTOOLS_GLOBAL_HOOK__"
 const previousHook = globalThis[hookKey as keyof typeof globalThis]
+const previousConsoleDescriptor = Object.getOwnPropertyDescriptor(globalThis, "console")
 const previousPerformanceDescriptor = Object.getOwnPropertyDescriptor(globalThis, "performance")
 
 function installProfilingHook() {
@@ -32,6 +32,8 @@ describe("React-safe financial client", () => {
   afterEach(() => {
     if (previousHook === undefined) delete (globalThis as Record<string, unknown>)[hookKey]
     else Object.defineProperty(globalThis, hookKey, { configurable: true, value: previousHook })
+    if (previousConsoleDescriptor) Object.defineProperty(globalThis, "console", previousConsoleDescriptor)
+    else delete (globalThis as Record<string, unknown>).console
     if (previousPerformanceDescriptor) Object.defineProperty(globalThis, "performance", previousPerformanceDescriptor)
     else delete (globalThis as Record<string, unknown>).performance
     document.body.innerHTML = ""
@@ -55,6 +57,7 @@ describe("React-safe financial client", () => {
         return "candidates"
       },
     })
+    Object.defineProperty(globalThis, "console", { configurable: true, writable: true, value: nativeNodeConsole })
     expect(typeof console.timeStamp).toBe("function")
     expect(typeof performance.measure).toBe("function")
     const React = require("react") as typeof import("react")
