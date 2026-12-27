@@ -2,7 +2,7 @@ import { showErrorToast } from "@/lib/toast"
 // @vitest-environment jsdom
 import { i18n } from "@/i18n"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { format } from "date-fns"
 import { exactReportSchema } from "@tuari/contracts"
@@ -71,6 +71,8 @@ afterEach(() => {
   clients.splice(0).forEach(client => client.clear())
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+  focusManager.setFocused(undefined)
+  onlineManager.setOnline(true)
 })
 
 describe("CSV text escaping", () => {
@@ -150,6 +152,34 @@ describe("exact report consumers", () => {
     })
     await screen.findByText("02/10/2026")
     expect(generate).toHaveBeenNthCalledWith(1, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+    expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("keeps a generated report visible on focus and reconnect", async () => {
+    generate.mockResolvedValue(inventory)
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await Promise.resolve()
+    })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+
+    await act(async () => {
+      onlineManager.setOnline(false)
+      onlineManager.setOnline(true)
+      await Promise.resolve()
+    })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+    expect(screen.getByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
+
+    generateReport()
+    expect(generate).toHaveBeenCalledTimes(2)
     expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
   })
 
