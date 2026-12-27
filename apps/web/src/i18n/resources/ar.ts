@@ -1158,6 +1158,8 @@ export const ar = {
         import: "استيراد قاعدة البيانات",
         importDescription: "استيراد البيانات من ملف محفوظ",
         importButton: "استيراد",
+        portabilityUnavailable: "تصدير قاعدة البيانات واستيرادها غير متاحين هنا.",
+        backupGuidance: "استخدم إعدادات النسخ الاحتياطي اليومي أعلاه للنسخ المدعومة.",
       },
       backups: {
         loading: "جارٍ تحميل حالة النسخ الاحتياطي...",

@@ -105,6 +105,16 @@ export const en = {
     },
     settings: {
       tabs: { diagnostics: "Diagnostics" },
+      database: {
+        export: "Export database",
+        exportDescription: "Export all data to a file",
+        exportButton: "Export",
+        import: "Import database",
+        importDescription: "Import data from a saved file",
+        importButton: "Import",
+        portabilityUnavailable: "Database export and import are not available here.",
+        backupGuidance: "Use the daily backup settings above for supported backups.",
+      },
       backups: {
         lineageTitle: "Confirm this workspace's backup identity",
         lineageDescription: "Tuari cannot automatically tell a moved workspace from an independent copy. Choose whether this workspace keeps its current history or starts a new lineage.",

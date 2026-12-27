@@ -56,7 +56,7 @@ vi.mock("./diagnostics-settings", () => ({ DiagnosticsSettings: () => {
   runtime.diagnosticsMounted()
   return <div>Native diagnostics panel</div>
 } }))
-vi.mock("./backup-settings", () => ({ BackupSettings: () => <div /> }))
+vi.mock("./backup-settings", () => ({ BackupSettings: () => <div>Backup settings panel</div> }))
 vi.mock("./recovery-key-settings", () => ({ RecoveryKeySettings: () => <div /> }))
 vi.mock("./update-commands", () => ({
   getCurrentVersion: vi.fn(async () => "0.0.0"),
@@ -149,6 +149,24 @@ describe("SettingsSection stored instant timezone (#473)", () => {
   afterEach(() => {
     cleanup()
     restoreTimeZone()
+  })
+
+  it("marks database portability as unavailable and keeps supported backup settings visible", () => {
+    renderSettings()
+
+    const exportButton = screen.getByText(ar.translation.settings.database.exportButton).closest("button")
+    const importButton = screen.getByText(ar.translation.settings.database.importButton).closest("button")
+
+    expect(exportButton).not.toBeNull()
+    expect(importButton).not.toBeNull()
+
+    expect(exportButton?.hasAttribute("disabled")).toBe(true)
+    expect(importButton?.hasAttribute("disabled")).toBe(true)
+    expect(exportButton?.getAttribute("aria-describedby")).toBe("database-portability-unavailable")
+    expect(importButton?.getAttribute("aria-describedby")).toBe("database-portability-unavailable")
+    expect(screen.getByText(ar.translation.settings.database.portabilityUnavailable)).toBeTruthy()
+    expect(screen.getByText(ar.translation.settings.database.backupGuidance)).toBeTruthy()
+    expect(screen.getByText("Backup settings panel")).toBeTruthy()
   })
 
   it("displays the update-check owner message including its support code", () => {
