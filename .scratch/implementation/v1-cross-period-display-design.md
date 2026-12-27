@@ -18,7 +18,7 @@ Keep the existing `EmployeePayrollPanel` interface and query data. Format both e
 
 ## Proof
 
-The mounted RTL regression uses UI-mocked API output for the Algeria-boundary instants `2026-11-19T23:00:00.000Z` through `2026-12-15T22:59:59.999Z`. It checks both grouped and plain money preferences and two date orders. Its cash records include distinct cash-total and wage-allocation amounts, a second known earning, and an unmatched earning ID. Assertions target each allocation row, matched period and missing-period behavior. This proves presentation only, not persistence. The display test failed against the old raw wire-amount label, then passed after using the shared formatter. Existing request identity and pending-intent code was not changed.
+The mounted RTL regression uses UI-mocked API output for the Algeria-boundary instants `2026-11-19T23:00:00.000Z` through `2026-12-15T22:59:59.999Z`. It checks both grouped and plain money preferences and two date orders. Its complete-summary fixture has two known earnings and cash records whose allocation, advance and summary totals reconcile with exact `Money` arithmetic. A separate partial-response test covers an allocation whose earning ID is absent: the aggregate reports 2,000.00 DZD approved, 1,500.00 DZD paid and 500.00 DZD owed, while the earning list intentionally omits that earning. Assertions target each allocation row, matched period and missing-period behavior. This proves presentation only, not persistence. The display test failed against the old raw wire-amount label, then passed after using the shared formatter. Existing request identity and pending-intent code was not changed.
 
 ## Design assessment
 

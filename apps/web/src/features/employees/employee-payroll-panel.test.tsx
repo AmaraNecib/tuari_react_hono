@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ReactNode } from "react"
-import { employeePayrollOutputSchema, payrollCashRecordSchema, payrollOffsetRecordSchema, payrollRepaymentRecordSchema } from "@tuari/contracts"
+import { employeePayrollOutputSchema, Money, payrollCashRecordSchema, payrollOffsetRecordSchema, payrollRepaymentRecordSchema } from "@tuari/contracts"
 import type { z } from "zod"
 import { ORPCError } from "@orpc/client"
 import { formatAlgeriaDate } from "@/lib/algeria-time"
@@ -69,6 +69,10 @@ function findAllocationRow(record: HTMLElement) {
   const row = Array.from(record.querySelectorAll("span")).find(element => element.textContent?.startsWith("المبلغ المخصص:"))
   if (!row) throw new Error("Expected a visible wage allocation row")
   return row
+}
+
+function sumExactMoney(amounts: string[]) {
+  return amounts.reduce((sum, amount) => sum.add(Money.parse(amount)), Money.parse("0.00")).toWire()
 }
 
 describe("employee payroll controls", () => {
@@ -491,8 +495,8 @@ describe("employee payroll controls", () => {
   })
 
   it.each([
-    { grouped: true, dateFormat: "DD/MM/YYYY" as const, start: "20/11/2026", end: "15/12/2026", secondStart: "10/10/2026", secondEnd: "15/10/2026", paid: "20/12/2026", approved: "50,000", remaining: "20,000", cashTotal: "35,000", allocation: "30,000", secondAllocation: "2,000", unmatched: "1,500" },
-    { grouped: false, dateFormat: "YYYY/MM/DD" as const, start: "2026/11/20", end: "2026/12/15", secondStart: "2026/10/10", secondEnd: "2026/10/15", paid: "2026/12/20", approved: "50000", remaining: "20000", cashTotal: "35000", allocation: "30000", secondAllocation: "2000", unmatched: "1500" },
+    { grouped: true, dateFormat: "DD/MM/YYYY" as const, start: "20/11/2026", end: "15/12/2026", secondStart: "10/10/2026", secondEnd: "15/10/2026", paid: "20/12/2026", approved: "50,000", remaining: "20,000", cashTotal: "35,000", allocation: "30,000", secondAllocation: "2,000" },
+    { grouped: false, dateFormat: "YYYY/MM/DD" as const, start: "2026/11/20", end: "2026/12/15", secondStart: "2026/10/10", secondEnd: "2026/10/15", paid: "2026/12/20", approved: "50000", remaining: "20000", cashTotal: "35000", allocation: "30000", secondAllocation: "2000" },
   ])("shows cross-month earning/payment linkage with grouped=$grouped and date order $dateFormat", prefs => {
     const original = structuredClone(mocks.payroll)
     try {
@@ -505,11 +509,20 @@ describe("employee payroll controls", () => {
       second.earning = { ...second.earning, id: "earning-2", periodStart: "2026-10-09T23:00:00.000Z", periodEnd: "2026-10-15T22:59:59.999Z", totalAmount: "9000.00" }
       second.remaining = "7000.00"
       mocks.payroll.earnings = [first, second]
-      mocks.payroll.summary.approvedEarnings = "61000.00"
-      mocks.payroll.summary.wageCashPaid = "33500.00"
-      mocks.payroll.summary.wagesOwed = "27500.00"
+      mocks.payroll.advances = [{
+        cashId: "cash-december-20",
+        advance: { id: "advance-part", amount: "5000.00", debtAccountId: "advance-debt", debtEntryId: "advance-entry" },
+        remaining: "5000.00",
+      }]
+      mocks.payroll.summary.approvedEarnings = "59000.00"
+      mocks.payroll.summary.wageCashPaid = "32000.00"
+      mocks.payroll.summary.wagesOffset = "0.00"
+      mocks.payroll.summary.wagesOwed = "27000.00"
       mocks.payroll.summary.advancesGiven = "5000.00"
+      mocks.payroll.summary.advancesCashRecovered = "0.00"
+      mocks.payroll.summary.advancesOffset = "0.00"
       mocks.payroll.summary.advancesOwed = "5000.00"
+      mocks.payroll.summary.unallocatedEarnings = "0.00"
       mocks.payroll.cash = [
         payrollCashRecordSchema.parse({
           actorUserId: null, actorLabel: null, transactionId: null, createdAt: "2026-12-19T23:00:00.000Z",
@@ -525,14 +538,25 @@ describe("employee payroll controls", () => {
           wageAllocations: [{ id: "allocation-second", source: { kind: "EARNING", id: "earning-2" }, amount: "2000.00", debtAccountId: "debt-2", debtEntryId: "entry-2", paymentEntryId: "payment-2" }],
           advance: null,
         }),
-        payrollCashRecordSchema.parse({
-          actorUserId: null, actorLabel: null, transactionId: null, createdAt: "2026-12-21T23:00:00.000Z",
-          id: "cash-december-22", employeeId: "employee-1", currency: "DZD", amount: "1500.00",
-          paymentDate: "2026-12-21T23:00:00.000Z",
-          wageAllocations: [{ id: "allocation-unmatched", source: { kind: "EARNING", id: "earning-not-in-response" }, amount: "1500.00", debtAccountId: "debt-3", debtEntryId: "entry-3", paymentEntryId: "payment-3" }],
-          advance: null,
-        }),
       ]
+      employeePayrollOutputSchema.parse(mocks.payroll)
+      const wageAllocations = mocks.payroll.cash.flatMap(record => record.wageAllocations)
+      expect(sumExactMoney(mocks.payroll.earnings.map(item => item.earning.totalAmount))).toBe(mocks.payroll.summary.approvedEarnings)
+      expect(sumExactMoney(wageAllocations.map(allocation => allocation.amount))).toBe(mocks.payroll.summary.wageCashPaid)
+      expect(sumExactMoney(mocks.payroll.earnings.map(item => item.remaining))).toBe(mocks.payroll.summary.wagesOwed)
+      expect(sumExactMoney(mocks.payroll.cash.map(record => record.advance?.amount ?? "0.00"))).toBe(mocks.payroll.summary.advancesGiven)
+      expect(sumExactMoney(mocks.payroll.advances.map(item => item.advance.amount))).toBe(mocks.payroll.summary.advancesGiven)
+      expect(sumExactMoney(mocks.payroll.advances.map(item => item.remaining))).toBe(mocks.payroll.summary.advancesOwed)
+      expect(sumExactMoney(mocks.payroll.repayments.map(record => record.amount))).toBe(mocks.payroll.summary.advancesCashRecovered)
+      expect(sumExactMoney(mocks.payroll.offsets.map(record => record.amount))).toBe(Money.parse(mocks.payroll.summary.wagesOffset).add(Money.parse(mocks.payroll.summary.advancesOffset)).toWire())
+      expect(sumExactMoney(mocks.payroll.earnings.map(item => item.earning.unallocatedAmount))).toBe(mocks.payroll.summary.unallocatedEarnings)
+      for (const item of mocks.payroll.earnings) {
+        const paid = wageAllocations.filter(allocation => allocation.source.kind === "EARNING" && allocation.source.id === item.earning.id).map(allocation => allocation.amount)
+        expect(Money.parse(item.earning.totalAmount).subtract(Money.parse(sumExactMoney(paid))).toWire()).toBe(item.remaining)
+      }
+      for (const record of mocks.payroll.cash) {
+        expect(sumExactMoney([...record.wageAllocations.map(allocation => allocation.amount), ...(record.advance ? [record.advance.amount] : [])])).toBe(record.amount)
+      }
       renderPanel("employee-1")
 
       const expectedOption = `${prefs.start} – ${prefs.end} · ${prefs.approved} د.ج · مسجل ماليًا · المتبقي ${prefs.remaining} د.ج`
@@ -556,12 +580,37 @@ describe("employee payroll controls", () => {
       expect(secondAllocationRow.textContent).not.toContain(prefs.start)
       expect(secondAllocationRow.textContent).not.toContain(prefs.end)
 
-      const unmatchedRow = findAllocationRow(cashHistory[2]!)
-      expect(unmatchedRow.textContent).toContain(prefs.unmatched)
-      expect(unmatchedRow.textContent).not.toContain(prefs.start)
-      expect(unmatchedRow.textContent).not.toContain(prefs.end)
-      expect(unmatchedRow.textContent).not.toContain(prefs.secondStart)
-      expect(unmatchedRow.textContent).not.toContain(prefs.secondEnd)
+    } finally { Object.assign(mocks.payroll, original) }
+  })
+
+  it("does not invent an earning period for an unmatched source in a partial response", () => {
+    const original = structuredClone(mocks.payroll)
+    try {
+      // The aggregate includes one approved earning omitted from this partial response.
+      mocks.payroll.earnings = []
+      mocks.payroll.advances = []
+      mocks.payroll.summary.approvedEarnings = "2000.00"
+      mocks.payroll.summary.wageCashPaid = "1500.00"
+      mocks.payroll.summary.wagesOffset = "0.00"
+      mocks.payroll.summary.wagesOwed = "500.00"
+      mocks.payroll.summary.advancesGiven = "0.00"
+      mocks.payroll.summary.advancesCashRecovered = "0.00"
+      mocks.payroll.summary.advancesOffset = "0.00"
+      mocks.payroll.summary.advancesOwed = "0.00"
+      mocks.payroll.summary.unallocatedEarnings = "0.00"
+      mocks.payroll.cash = [payrollCashRecordSchema.parse({
+        actorUserId: null, actorLabel: null, transactionId: null, createdAt: "2026-12-21T23:00:00.000Z",
+        id: "cash-partial-response", employeeId: "employee-1", currency: "DZD", amount: "1500.00",
+        paymentDate: "2026-12-21T23:00:00.000Z",
+        wageAllocations: [{ id: "allocation-unmatched", source: { kind: "EARNING", id: "earning-not-in-response" }, amount: "1500.00", debtAccountId: "debt-3", debtEntryId: "entry-3", paymentEntryId: "payment-3" }],
+        advance: null,
+      })]
+      employeePayrollOutputSchema.parse(mocks.payroll)
+      renderPanel("employee-1")
+
+      const allocationRow = findAllocationRow(screen.getAllByRole("listitem")[0]!)
+      expect(allocationRow.textContent).toContain("1,500")
+      expect(allocationRow.textContent).not.toMatch(/\d{2}\/\d{2}\/\d{4}|\d{4}\/\d{2}\/\d{2}/)
     } finally { Object.assign(mocks.payroll, original) }
   })
 
