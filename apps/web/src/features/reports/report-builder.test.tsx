@@ -8,7 +8,7 @@ import { format } from "date-fns"
 import { exactReportSchema } from "@tuari/contracts"
 import { ReportBuilder } from "./report-builder"
 import { setDateFormat } from "@/features/preferences/date-format-preference"
-import { formatReportAsCSV } from "@/hooks/use-report-queries"
+import { formatReportAsCSV, useReportQuery } from "@/hooks/use-report-queries"
 import { MIDNIGHT_CROSSING, pinUtcTimeZone } from "@/test-utils/algeria-day"
 
 vi.mock("@/lib/toast", () => ({ showErrorToast: vi.fn() }))
@@ -36,17 +36,27 @@ const movement = exactReportSchema.parse({
 })
 const clients: QueryClient[] = []
 const invalidRangeMessage = "يجب أن يكون تاريخ البداية في اليوم نفسه أو قبل تاريخ النهاية. غيّر أحد التاريخين لمتابعة إنشاء التقرير."
-function renderPage() {
-  // The hook explicitly retries once. Remove only the delay, not that behavior.
-  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
-  clients.push(client)
+function renderPage(client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })) {
+  if (!clients.includes(client)) clients.push(client)
   return render(<QueryClientProvider client={client}><ReportBuilder /></QueryClientProvider>)
 }
-function generateReport() {
+function CachedReportErrorSeed({ startDate, endDate }: { startDate: string; endDate: string }) {
+  const query = useReportQuery({ type: "INVENTORY", startDate, endDate })
+  return (
+    <>
+      {query.data && <span>Cached report data</span>}
+      {query.isError && <span>Cached report API error</span>}
+      <button type="button" onClick={() => void query.refetch()}>Fail cached report query</button>
+    </>
+  )
+}
+function reportGenerateButton(): HTMLButtonElement {
   const button = screen.queryByRole("button", { name: "إنشاء التقرير" })
     ?? screen.getByRole("button", { name: "Generate report" })
-  fireEvent.click(button)
+  if (!(button instanceof HTMLButtonElement)) throw new Error("Generate control is not a native button")
+  return button
 }
+function generateReport() { fireEvent.click(reportGenerateButton()) }
 function pickDay(index: number, day: string) {
   const trigger = document.querySelectorAll<HTMLElement>('[data-slot="popover-trigger"]')[index]
   expect(trigger).toBeTruthy()
@@ -135,7 +145,7 @@ describe("exact report consumers", () => {
       unmount = renderPage().unmount
       pickDay(0, `${month}-27`)
       pickDay(1, `${month}-26`)
-      generateReport()
+      expect(reportGenerateButton().disabled).toBe(true)
       expect((await screen.findByRole("alert")).textContent).toBe(
         "Start date must be on or before the end date. Change either date to generate the report.",
       )
@@ -169,7 +179,7 @@ describe("exact report consumers", () => {
       }
       pickDay(0, `${month}-27`)
       pickDay(1, `${month}-26`)
-      generateReport()
+      expect(reportGenerateButton().disabled).toBe(true)
 
       expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
       expect(generate).not.toHaveBeenCalled()
@@ -177,6 +187,40 @@ describe("exact report consumers", () => {
     },
     15000,
   )
+
+  it("shows range guidance instead of a cached API error for the same reversed filter", async () => {
+    const month = format(new Date(), "yyyy-MM")
+    const startDate = `${month}-27`
+    const endDate = `${month}-26`
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    clients.push(client)
+    generate.mockResolvedValueOnce(inventory).mockRejectedValue(new Error("server rejected inverted report range"))
+
+    const seed = render(
+      <QueryClientProvider client={client}>
+        <CachedReportErrorSeed startDate={startDate} endDate={endDate} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText("Cached report data")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Fail cached report query" }))
+    expect(await screen.findByText("Cached report API error")).toBeTruthy()
+    expect(screen.getByText("Cached report data")).toBeTruthy()
+    expect(generate).toHaveBeenCalledTimes(3)
+    seed.unmount()
+    const requestCountWithCachedError = generate.mock.calls.length
+
+    renderPage(client)
+    pickDay(0, startDate)
+    pickDay(1, endDate)
+    expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
+    expect(reportGenerateButton().disabled).toBe(true)
+    expect(generate).toHaveBeenCalledTimes(requestCountWithCachedError)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    expect(screen.queryByText(/خطأ في إنشاء التقرير/)).toBeNull()
+    expect(screen.queryByText(/server rejected inverted report range/)).toBeNull()
+    expect(screen.queryByText(/TUARI-/)).toBeNull()
+  }, 20000)
 
   it("hides prior report data for a reversed edit and resumes with inclusive bounds when corrected", async () => {
     generate.mockResolvedValue(inventory)
@@ -191,6 +235,7 @@ describe("exact report consumers", () => {
     })
 
     pickDay(0, `${month}-28`)
+    expect(reportGenerateButton().disabled).toBe(true)
     expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
     expect(generate).toHaveBeenCalledTimes(1)
     expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
@@ -204,6 +249,7 @@ describe("exact report consumers", () => {
     })
     expect(screen.queryByRole("alert")).toBeNull()
     expect(await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(reportGenerateButton().disabled).toBe(false)
     expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
   }, 20000)
 

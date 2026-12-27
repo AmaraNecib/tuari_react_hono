@@ -98,7 +98,7 @@ export function ReportBuilder() {
           />
 
           <div className="flex items-end">
-            <Button onClick={handleGenerateReport} disabled={isLoading}>
+            <Button onClick={handleGenerateReport} disabled={isLoading || isDateRangeInvalid}>
               {isLoading ? t("common.loading") : t("reports.generate")}
             </Button>
           </div>
