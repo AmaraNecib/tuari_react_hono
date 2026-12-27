@@ -46,12 +46,13 @@ export function ReportBuilder() {
   );
 
   const currentReport = reportType === "INVENTORY" ? inventoryReport : reportType === "DEBT" ? debtReport : movementReport;
-  const isLoading = currentReport.isLoading;
+  const isLoading = currentReport.isFetching;
   const data = currentReport.data;
   const error = currentReport.error;
 
   const handleGenerateReport = () => {
-    setShowReport(true);
+    if (showReport) void currentReport.refetch();
+    else setShowReport(true);
   };
 
   const handleDownloadCSV = () => {
@@ -116,7 +117,7 @@ export function ReportBuilder() {
         )}
 
         {/* Report Display */}
-        {data && !isDateRangeInvalid && !isLoading && (
+        {data && !error && !isDateRangeInvalid && !isLoading && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <div>
