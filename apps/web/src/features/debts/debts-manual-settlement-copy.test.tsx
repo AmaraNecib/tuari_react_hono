@@ -32,7 +32,7 @@ function renderPage() {
 beforeEach(() => {
   fixtures.summary = { accounts: [account], grossPayableDzd: "150.18", grossReceivableDzd: "0.00" }
   fixtures.detail = { account, entries: [manual, inventoryOwned] }
-  window.history.replaceState({}, "", `/?debtAccount=${account.id}&debtTab=settlement`)
+  window.history.replaceState({}, "", `/?debtAccount=${account.id}&debtTab=ledger`)
   renderPage()
 })
 
@@ -47,6 +47,12 @@ describe("generic manual debt settlement copy", () => {
   it("limits the promise to eligible manual entries in a mixed account", async () => {
     expect(screen.getByRole("button", { name: /المورد أحمد · مستحقات علينا دج 150\.18/ })).toBeTruthy()
     expect(fixtures.detail!.entries.map(entry => entry.id)).toEqual(["manual-entry", "inventory-entry"])
+    const ledger = screen.getByRole("region", { name: "جدول حركات الدين" })
+    const producerRow = ledger.querySelector('[data-entry-id="inventory-entry"]')
+    expect(producerRow?.textContent).toContain("150.15")
+    expect(producerRow?.textContent).toContain("تعديل")
+
+    fireEvent.click(screen.getByRole("tab", { name: "التسوية وسجلها" }))
     fireEvent.click(screen.getByRole("button", { name: "تسوية الحركات اليدوية" }))
     const dialog = screen.getByRole("dialog")
     expect(within(dialog).getByText("تُسجَّل تسوية للحركات اليدوية المؤهلة فقط. تبقى الحركات المرتبطة بالمخزون أو الفواتير أو الأجور دون تغيير، وقد لا يصل رصيد الحساب إلى صفر.")).toBeTruthy()
