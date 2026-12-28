@@ -578,8 +578,8 @@ it.each(["plain", "keyed"] as const)("%s: pages native candidates before display
       const entryId = randomUUID();
       const total = "92233720368547758.07";
       repo.saveGroup({ id: groupId, invoiceNumber: `IN-${index}`, supplierName: null, invoiceDate: date, warehouseId: "warehouse", projectId: null,
-        externalCounterpartyId: null, debtAccountId: null, debtEntryId: null, currency: "DZD", grossTotalDzd: total, paidAmountDzd: "0.00",
-        remainingDebtDzd: total, note: "Paging purchase", createdAt: date, updatedAt: date });
+        externalCounterpartyId: null, debtAccountId: null, debtEntryId: null, currency: "DZD", grossTotalDzd: total, paidAmountDzd: total,
+        remainingDebtDzd: "0.00", note: "Paging purchase", createdAt: date, updatedAt: date });
       repo.saveEntry({ id: entryId, invoiceGroupId: groupId, itemDefinitionId: "material", warehouseId: "warehouse", projectId: null,
         itemType: "CONSUMABLE", itemName: "Synthetic material", unit: "m", quantity: 2, unitPriceDzd: null,
         priceSource: { mode: "agreed-total", total, quantity: "2" }, note: null, createdAt: date, updatedAt: date });
@@ -614,6 +614,8 @@ it.each(["plain", "keyed"] as const)("%s: pages native candidates before display
   }
   expect(new Set(ids).size).toBe(132);
   expect(ids).toEqual([...ids].sort((a, b) => b.localeCompare(a)));
+  const purchase = inventory.transferHistory({ search: "Paging purchase", limit: 1 });
+  expect(purchase.items[0]).toMatchObject({ paymentStatus: "PAID", totalAmountDzd: "92233720368547758.07", paidAmountDzd: "92233720368547758.07", remainingDebtDzd: "0.00" });
   const filtered = inventory.transferHistory({ search: "Paging sale", limit: 1 });
   expect(filtered).toMatchObject({ total: 12, summary: { total: 12, sales: 12, totalAmountDzd: "12.12" } });
   expect(filtered.items[0]).toMatchObject({ paidAmountDzd: "0.01", remainingDebtDzd: "1.00" });

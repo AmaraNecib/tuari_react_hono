@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { employeePayrollOutputSchema, exactInventoryDetailSchema, exactReportSchema, payrollCashRecordSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,15 @@ vi.mock("../infrastructure/database/factory", async importOriginal => {
 const origin = "http://localhost:3000";
 const base = "http://127.0.0.1:4318";
 const roots: Array<{ close(): void }> = [];
-afterEach(() => { for (const root of roots.splice(0)) root.close(); vi.unstubAllEnvs(); });
+const fixtureDirectories: string[] = [];
+afterEach(() => {
+  try {
+    for (const root of roots.splice(0)) root.close();
+  } finally {
+    for (const directory of fixtureDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  }
+});
 
 // Use ORPC's JSON wire envelope through the production Hono app, not a direct
 // router client. These procedures exchange JSON-safe strings (no serializer meta).
@@ -58,8 +67,8 @@ function httpClient(app: ReturnType<typeof createApp>, token = "") {
 describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 }, () => {
   it("keeps reference salary separate from explicit earnings and wage cash at the selected HTTP root", async () => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-reference-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-reference-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
@@ -88,8 +97,8 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
 
   it("pays a cross-period earning after its inclusive period end through authenticated supported-root HTTP", async () => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-cross-period-payroll-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-cross-period-payroll-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "K8vX2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
@@ -157,8 +166,8 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
 
   it.each(["fresh-exact", "supported-ordinary"] as const)("returns combined exact project costs through selected HTTP and excludes wage cash (%s)", async rootVariant => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-combined-cost-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-combined-cost-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
@@ -233,8 +242,8 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
 
   it("returns exact signed debt report through authenticated supported-root HTTP", async () => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-supported-report-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-supported-report-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
@@ -282,8 +291,8 @@ describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 
 
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
