@@ -52,6 +52,7 @@ function CachedReportErrorSeed({ startDate, endDate }: { startDate: string; endD
 }
 function reportGenerateButton(): HTMLButtonElement {
   const button = screen.queryByRole("button", { name: "إنشاء التقرير" })
+    ?? screen.queryByRole("button", { name: i18n.t("common.loading") })
     ?? screen.getByRole("button", { name: "Generate report" })
   if (!(button instanceof HTMLButtonElement)) throw new Error("Generate control is not a native button")
   return button
@@ -153,6 +154,39 @@ describe("exact report consumers", () => {
     await screen.findByText("02/10/2026")
     expect(generate).toHaveBeenNthCalledWith(1, { type: "INVENTORY", startDate: undefined, endDate: undefined })
     expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("hides stale results while an explicit refresh waits offline and resumes with fresh data", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      generatedAt: "2026-10-02T12:00:00.000Z",
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    generate.mockResolvedValueOnce(inventory).mockResolvedValueOnce(fresh)
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    renderPage(client)
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+
+    await act(async () => onlineManager.setOnline(false))
+    generateReport()
+
+    await waitFor(() => expect(client.getQueryState(["reports", "INVENTORY", undefined, undefined])?.fetchStatus).toBe("paused"))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(await screen.findByText("بانتظار الاتصال لتحديث هذا التقرير.")).toBeTruthy()
+    expect(reportGenerateButton().disabled).toBe(true)
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+
+    generateReport()
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(reportGenerateButton().disabled).toBe(true)
+
+    await act(async () => onlineManager.setOnline(true))
+    await screen.findByText("18155.14", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
   })
 
   it("keeps a generated report visible on focus and reconnect", async () => {
