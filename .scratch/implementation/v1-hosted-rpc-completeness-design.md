@@ -1,0 +1,11 @@
+# Exhaustive financial RPC forwarding
+
+- Base: `03e7c0f21169681ed85e27e3e6889f8f72c3284c`; branch: `fix/v1-hosted-rpc-completeness`.
+- Mode: high-assurance, focused-local / CI-final-enforced. The hosted finding is actionable despite its nonblocking label. This work does not claim a new hosted verdict or merge readiness.
+- Reachable risk: `forwardNamespace` accepted a subset of a namespace's keys and cast the resulting record to the full namespace type. A later method added to `FinancialClient` could compile while the React-safe client silently omitted it. The profiling test also duplicated method-name lists, so it did not give the compiler an independent completeness check.
+- Vocabulary and interface: the ORPC namespace is a callable proxy. The React-facing adapter must remain an ordinary stable record with one forwarding function for each contract method. Callers keep the existing `FinancialClient` interface and identity behavior.
+- Decision: make `forwardNamespace` accept only a literal key tuple that covers every key in its namespace. Use the contract-keyed tuples as the one method inventory. Add a type-only negative fixture proving an incomplete tuple is rejected. Keep the real ORPC proxy profiling test and forwarding/error assertions; remove duplicate handwritten method inventories from runtime tests.
+- Seam and depth: the existing proxy-to-React-safe adapter remains the seam. No runtime reflection, unknown-property reads, transport changes or contract changes are needed.
+- Proof: run the new type fixture and the existing profiling/forwarding tests with the installed Node 22/Vitest binaries. Preserve red and green output, then run focused web lint and strict types. No full suite or build.
+- Prior evidence: the earlier design at `.scratch/implementation/v1-react-rpc-client-props-design.md` records the real profiling and proxy-forwarding proof. The parent-supplied review/dependency receipt at `.scratch/reviews/v1-ui-acceptance-integration/hosted-rpc-dependencies.log` was not present when checked in this tree; no prior proof was overwritten.
+- Architecture: one existing adapter seam, no interface movement. Applied wisdom: preserve actual ORPC proxy/profile behavior and do not read proxy utility properties; the wire-envelope lesson is unrelated to this type-only guard.

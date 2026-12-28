@@ -102,17 +102,7 @@ describe("React-safe financial client", () => {
       calls.push({ receiver: this, args })
       return expectedPromise
     }
-    const methodNames = [
-      "candidates", "accountHistory", "preview", "confirm", "history", "reverse", "summary", "detail",
-      "create", "post", "pay", "correct", "void", "settle", "getInvoice", "listInvoices", "createInvoice",
-      "updateInvoice", "receiveInvoice", "voidInvoice", "deleteDraft", "getPayment", "listPayments", "createPayment",
-      "allocatePayment", "voidPayment", "deleteUnallocatedPayment", "splitPayment", "definitions",
-      "transferHistory", "assetHistory", "recordPayment", "locationContents", "transferAsset",
-      "transferConsumable", "listOutbounds", "getOutbound", "recordOutboundPayment", "createOutbound",
-      "chargeDefault", "projectCharges", "projectContribution", "updateCharge", "voidCharge", "expensesList", "expensesGet",
-      "expensesCreate", "expensesUpdate", "expensesVoid", "generate",
-    ]
-    const ordinaryNamespace = Object.fromEntries(methodNames.map((name) => [name, ordinaryMethod]))
+    const ordinaryNamespace = { detail: ordinaryMethod }
     const ordinaryClient = {
       manualSettlement: ordinaryNamespace,
       experimentalSettlement: ordinaryNamespace,
@@ -156,37 +146,7 @@ describe("React-safe financial client", () => {
     const options = { context: { requestId: "request-9" }, signal: controller.signal }
     const promise = safe.debts.detail(input, options)
 
-    expect(Object.keys(safe)).toEqual([
-      "manualSettlement", "experimentalSettlement", "experimentalInvoices", "metadata",
-      "debts", "invoices", "inventory", "expenses", "reports",
-    ])
     expect(Object.getPrototypeOf(safe.debts)).toBe(Object.prototype)
-    expect(Object.keys(safe.debts)).toEqual([
-      "summary", "detail", "create", "post", "pay", "correct", "void", "settle",
-    ])
-    expect(Object.keys(safe.manualSettlement)).toEqual([
-      "candidates", "accountHistory", "preview", "confirm", "history", "reverse",
-    ])
-    expect(Object.keys(safe.experimentalSettlement)).toEqual([
-      "candidates", "accountHistory", "preview", "confirm", "history", "reverse",
-    ])
-    expect(Object.keys(safe.experimentalInvoices)).toEqual([
-      "getInvoice", "listInvoices", "createInvoice", "updateInvoice", "receiveInvoice", "voidInvoice", "deleteDraft",
-      "getPayment", "listPayments", "createPayment", "allocatePayment", "voidPayment", "deleteUnallocatedPayment",
-      "splitPayment",
-    ])
-    expect(Object.keys(safe.invoices)).toEqual([
-      "getInvoice", "listInvoices", "createInvoice", "updateInvoice", "receiveInvoice", "voidInvoice", "deleteDraft",
-      "getPayment", "listPayments", "createPayment", "allocatePayment", "voidPayment", "deleteUnallocatedPayment",
-      "splitPayment",
-    ])
-    expect(Object.keys(safe.inventory)).toEqual([
-      "definitions", "transferHistory", "assetHistory", "listInvoices", "getInvoice", "createInvoice", "recordPayment",
-      "locationContents", "transferAsset", "transferConsumable", "listOutbounds", "getOutbound", "recordOutboundPayment",
-      "createOutbound", "chargeDefault", "projectCharges", "projectContribution", "updateCharge", "voidCharge",
-    ])
-    expect(Object.keys(safe.expenses)).toEqual(["expensesList", "expensesGet", "expensesCreate", "expensesUpdate", "expensesVoid"])
-    expect(Object.keys(safe.reports)).toEqual(["generate"])
     expect(safe.debts.detail).toBe(safe.debts.detail)
     await expect(promise).rejects.toBe(expectedError)
     expect(calls).toHaveLength(1)
