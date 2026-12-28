@@ -41,9 +41,13 @@ export const rpcClient: AppClient = createORPCClient(rpcLink)
 export type NamespaceKeysAreComplete<
   Namespace,
   Keys extends readonly (keyof Namespace)[],
-> = Exclude<keyof Namespace, Keys[number]> extends never ? true : false
+> = Keys extends readonly (keyof Namespace)[]
+  ? number extends Keys["length"]
+    ? false
+    : Exclude<keyof Namespace, Keys[number]> extends never ? true : false
+  : false
 
-function forwardNamespace<Namespace extends object, const Keys extends readonly (keyof Namespace)[]>(
+export function forwardNamespace<Namespace extends object, const Keys extends readonly (keyof Namespace)[]>(
   source: Namespace,
   keys: Keys & (NamespaceKeysAreComplete<Namespace, Keys> extends true ? unknown : never),
 ): Namespace {
