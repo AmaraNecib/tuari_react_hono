@@ -1,8 +1,11 @@
 # PR #685 hosted financial-fixture corrections
 
-**Base:** `662c6b25e026639a10e54e41ccae70396ab258b1`  
-**Worktree:** `D:/worktrees/tuari_react_hono/t3-362fcaa2-19f0824a8fa4dae7`  
-**Tier:** High-assurance, focused-local / CI-final-enforced  
+**Base:** `662c6b25e026639a10e54e41ccae70396ab258b1`
+
+**Worktree:** `D:/worktrees/tuari_react_hono/t3-362fcaa2-19f0824a8fa4dae7`
+
+**Tier:** High-assurance, focused-local / CI-final-enforced
+
 **Scope:** Test fixtures and assertions only; no production behavior change.
 
 ## Findings
