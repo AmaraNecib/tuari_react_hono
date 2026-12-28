@@ -46,8 +46,9 @@ export function ReportBuilder() {
   );
 
   const currentReport = reportType === "INVENTORY" ? inventoryReport : reportType === "DEBT" ? debtReport : movementReport;
-  const isLoading = currentReport.isFetching;
-  const data = currentReport.data;
+  const isPaused = currentReport.isPaused;
+  const isLoading = currentReport.isFetching || isPaused;
+  const data = isLoading ? undefined : currentReport.data;
   const error = currentReport.error;
 
   const handleGenerateReport = () => {
@@ -110,7 +111,12 @@ export function ReportBuilder() {
             {featureI18n.t("featureCopy.reportBuilder.invalidDateRange")}
           </div>
         )}
-        {error && !isDateRangeInvalid && (
+        {isPaused && !isDateRangeInvalid && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {featureI18n.t("featureCopy.reportBuilder.waitingForConnection")}
+          </p>
+        )}
+        {error && !isPaused && !isDateRangeInvalid && (
           <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
             {featureI18n.t("featureCopy.reportBuilder.generateError")}<FailureCode error={error} attempt={currentReport.errorUpdatedAt} />
           </div>
