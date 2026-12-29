@@ -20,7 +20,7 @@ afterEach(() => {
   try {
     for (const root of roots.splice(0)) root.close();
   } finally {
-    for (const directory of fixtureDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    for (const directory of fixtureDirectories.splice(0)) rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     vi.unstubAllEnvs();
   }
 });
