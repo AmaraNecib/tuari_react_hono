@@ -80,6 +80,7 @@ export const en = {
       originalQuantity: "Original quantity:",
       unpriced: "No price recorded",
       agreedTotal: "Agreed total",
+      forQuantity: "for quantity",
       loadingPayments: "Loading payments...",
       cash: "Cash",
       bankTransfer: "Bank transfer",
