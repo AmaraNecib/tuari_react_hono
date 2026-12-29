@@ -571,9 +571,22 @@ it.each(["memory", "plain", "keyed"] as const)("%s: reads only the requested ass
 
 it.each(["plain", "keyed"] as const)("%s: pages native candidates before display hydration with full wide summary and stable tied ordering", kind => {
   const { inventory, repo, finance, ledger, nativeDb } = setup(kind);
-  for (let index = 0; index < 120; index++) {
-    inventory.createInvoiceGroup({ requestId: `paged-purchase-${index}`, warehouseId: "warehouse", note: "Paging purchase", entries: [{ kind: "CONSUMABLE", itemDefinitionId: "material", quantity: 2, priceSource: { mode: "agreed-total", total: "92233720368547758.07", quantity: "2" } }] });
-  }
+  // Seed the rows this read-path test needs without spending its 30-second budget on 120 purchase-service commits.
+  nativeDb!.transaction(() => {
+    for (let index = 0; index < 120; index++) {
+      const groupId = randomUUID();
+      const entryId = randomUUID();
+      const total = "92233720368547758.07";
+      repo.saveGroup({ id: groupId, invoiceNumber: `IN-${index}`, supplierName: null, invoiceDate: date, warehouseId: "warehouse", projectId: null,
+        externalCounterpartyId: null, debtAccountId: null, debtEntryId: null, currency: "DZD", grossTotalDzd: total, paidAmountDzd: total,
+        remainingDebtDzd: "0.00", note: "Paging purchase", createdAt: date, updatedAt: date });
+      repo.saveEntry({ id: entryId, invoiceGroupId: groupId, itemDefinitionId: "material", warehouseId: "warehouse", projectId: null,
+        itemType: "CONSUMABLE", itemName: "Synthetic material", unit: "m", quantity: 2, unitPriceDzd: null,
+        priceSource: { mode: "agreed-total", total, quantity: "2" }, note: null, createdAt: date, updatedAt: date });
+      repo.saveBalance({ id: randomUUID(), inventoryEntryId: entryId, itemDefinitionId: "material", itemName: "Synthetic material",
+        warehouseId: "warehouse", projectId: null, quantity: 2, locationLabel: "Synthetic warehouse", createdAt: date, updatedAt: date });
+    }
+  })();
   for (let index = 0; index < 12; index++) inventory.createOutboundTransfer({ requestId: `paged-sale-${index}`, fromType: "WAREHOUSE", fromId: "warehouse", counterpartyId: partyId, transferType: "SALE", debtAmountDzd: "1.01", firstPaymentAmountDzd: "0.01", notes: "Paging sale", items: [{ itemId: "material", quantity: 1 }] });
   const group = vi.spyOn(repo, "getGroup");
   const outbound = vi.spyOn(repo, "getOutbound");
@@ -601,6 +614,8 @@ it.each(["plain", "keyed"] as const)("%s: pages native candidates before display
   }
   expect(new Set(ids).size).toBe(132);
   expect(ids).toEqual([...ids].sort((a, b) => b.localeCompare(a)));
+  const purchase = inventory.transferHistory({ search: "Paging purchase", limit: 1 });
+  expect(purchase.items[0]).toMatchObject({ paymentStatus: "PAID", totalAmountDzd: "92233720368547758.07", paidAmountDzd: "92233720368547758.07", remainingDebtDzd: "0.00" });
   const filtered = inventory.transferHistory({ search: "Paging sale", limit: 1 });
   expect(filtered).toMatchObject({ total: 12, summary: { total: 12, sales: 12, totalAmountDzd: "12.12" } });
   expect(filtered.items[0]).toMatchObject({ paidAmountDzd: "0.01", remainingDebtDzd: "1.00" });

@@ -49,6 +49,7 @@ describe("exact project cost on the selected application schema", () => {
     graph.inventory.createInvoiceGroup({ requestId: "equipment-purchase", projectId: "project", entries: [{ kind: "ASSET", itemDefinitionId: "asset", assets: [{ assetName: "Equipment", purchasePriceDzd: "20.00" }] }], ...audit });
     const before = cost.getProjectCost({ projectId: "project" }).item;
     const inventory = graph.inventory.getProjectContribution("project");
+    expect(before.projectId).toBe("project");
     expect(before.parts).toEqual({ expensesAmount: "100.10", salariesAmount: "35000.00", stockAmount: "20.00", chargedMaterialsAmount: "6.67" });
     expect(before.totalAmount).toBe("35126.77");
     expect(before.parts.chargedMaterialsAmount).toBe(inventory.chargedMaterialsDzd);
@@ -97,6 +98,55 @@ describe("exact project cost on the selected application schema", () => {
     })();
     expect(graph.inventory.getProjectContribution("project").chargedMaterialsDzd).toBe("6.85");
     expect(cost.getProjectCost({ projectId: "project" }).item.parts.chargedMaterialsAmount).toBe("6.85");
+  }, 30000);
+
+  it.each(["", "529-two-project-key"]) ("isolates exact project contributions and keeps shared-employee cash out of cost (%s)", async key => {
+    const db = createDatabaseConnection(join(mkdtempSync(join(tmpdir(), "tuari-529-project-isolation-")), "application.sqlite"), key);
+    connections.push(db);
+    await ensureFreshExactApplicationSchema(db);
+    const lock = createFifoLock();
+    const graph = createFinancialDependencies(db, lock, { id: randomUUID, now: () => now });
+    db.prepare("INSERT INTO project(id,name,status,created_at,updated_at) VALUES ('project-a','Project A','ACTIVE',?,?),('project-b','Project B','ACTIVE',?,?)").run(now, now, now, now);
+    const role = db.prepare("SELECT id FROM role WHERE key='worker'").get() as { id: string };
+    db.prepare("INSERT INTO employee(id,first_name,last_name,phone,role_id,status,created_at,updated_at) VALUES ('shared-employee','Shared','Worker','0555123987',?,'ACTIVE',?,?)").run(role.id, now, now);
+    db.prepare("INSERT INTO inventory_item_definition(id,name,item_type,unit,is_active,created_at,updated_at) VALUES ('project-b-material','Project B material','CONSUMABLE','m',1,?,?)").run(now, now);
+    const audit = { actorUserId: randomUUID(), actorLabel: "Owner", transactionId: randomUUID() };
+    const earning = new SqliteEmployeeEarningRepository(db, lock).create({
+      requestId: randomUUID(), employeeId: "shared-employee", currencyCode: "DZD",
+      periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z",
+      totalAmount: "35000.00", unallocatedAmount: "0.00",
+      segments: [
+        { id: "segment-project-a", projectId: "project-a", days: 18, amount: "21000.00" },
+        { id: "segment-project-b", projectId: "project-b", days: 12, amount: "14000.00" },
+      ],
+    }, "two-project-cost-proof", now, audit);
+    await graph.expenses.create({ id: "expense-project-a", amount: "0.10", expenseDate: now, projectId: "project-a" }, audit);
+    await graph.expenses.create({ id: "expense-project-b", amount: "0.20", expenseDate: now, projectId: "project-b" }, audit);
+    graph.inventory.createInvoiceGroup({
+      requestId: "project-b-material-purchase", projectId: "project-b",
+      entries: [{ kind: "CONSUMABLE", itemDefinitionId: "project-b-material", quantity: 1, priceSource: { mode: "agreed-total", total: "0.30", quantity: "1" } }],
+      ...audit,
+    });
+    const cost = new ProjectCostService(createExactProjectCostRepository(db, lock));
+    const projectA = cost.getProjectCost({ projectId: "project-a" }).item;
+    const projectB = cost.getProjectCost({ projectId: "project-b" }).item;
+    expect(projectA.projectId).toBe("project-a");
+    expect(projectA.parts).toEqual({ expensesAmount: "0.10", salariesAmount: "21000.00", stockAmount: "0.00", chargedMaterialsAmount: "0.00" });
+    expect(projectA.totalAmount).toBe("21000.10");
+    expect(projectA.expenses).toEqual([expect.objectContaining({ id: "expense-project-a", amount: "0.10" })]);
+    expect(projectA.salaries).toEqual([expect.objectContaining({ earningId: earning.id, segmentId: "segment-project-a", employeeId: "shared-employee", amount: "21000.00" })]);
+    expect(projectA.materialMovements).toEqual([]);
+    expect(projectB.projectId).toBe("project-b");
+    expect(projectB.parts).toEqual({ expensesAmount: "0.20", salariesAmount: "14000.00", stockAmount: "0.00", chargedMaterialsAmount: "0.30" });
+    expect(projectB.totalAmount).toBe("14000.50");
+    expect(projectB.expenses).toEqual([expect.objectContaining({ id: "expense-project-b", amount: "0.20" })]);
+    expect(projectB.salaries).toEqual([expect.objectContaining({ earningId: earning.id, segmentId: "segment-project-b", employeeId: "shared-employee", amount: "14000.00" })]);
+    expect(projectB.materialMovements).toEqual([expect.objectContaining({ direction: "IN", valueAmount: "0.30" })]);
+
+    const cash = graph.payroll.recordCash({ requestId: "two-project-cost-cash", employeeId: "shared-employee", amount: "5000.00", paymentDate: now, wages: [{ earningId: earning.id, amount: "5000.00" }], ...audit });
+    expect(cash.amount).toBe("5000.00");
+    expect(cost.getProjectCost({ projectId: "project-a" }).item).toEqual(projectA);
+    expect(cost.getProjectCost({ projectId: "project-b" }).item).toEqual(projectB);
   }, 30000);
 
   it("uses project-direction indexes for both movement branches and the combined read", async () => {

@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exactInventoryDetailSchema, type AppClient } from "@tuari/contracts";
+import { employeePayrollOutputSchema, exactInventoryDetailSchema, exactReportSchema, payrollCashRecordSchema, projectCostSchema, type AppClient } from "@tuari/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppConfig } from "../config";
 import { createDatabaseConnection } from "../infrastructure/database/factory";
 import { createApp } from "./create-app";
-import { createFreshExactAppDependencies } from "./fresh-exact-dependencies";
+import { createFreshExactAppDependencies, createSupportedInvoiceSettlementAppDependencies } from "./fresh-exact-dependencies";
 
 vi.mock("../infrastructure/database/factory", async importOriginal => {
   const actual = await importOriginal<typeof import("../infrastructure/database/factory")>();
@@ -14,7 +15,15 @@ vi.mock("../infrastructure/database/factory", async importOriginal => {
 const origin = "http://localhost:3000";
 const base = "http://127.0.0.1:4318";
 const roots: Array<{ close(): void }> = [];
-afterEach(() => { for (const root of roots.splice(0)) root.close(); vi.unstubAllEnvs(); });
+const fixtureDirectories: string[] = [];
+afterEach(() => {
+  try {
+    for (const root of roots.splice(0)) root.close();
+  } finally {
+    for (const directory of fixtureDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  }
+});
 
 // Use ORPC's JSON wire envelope through the production Hono app, not a direct
 // router client. These procedures exchange JSON-safe strings (no serializer meta).
@@ -46,6 +55,7 @@ function httpClient(app: ReturnType<typeof createApp>, token = "") {
     employeePayrollAdvanceOffset: procedure<AppClient["employeePayrollAdvanceOffset"]>("employeePayrollAdvanceOffset"),
     employeePayrollAdvanceRepay: procedure<AppClient["employeePayrollAdvanceRepay"]>("employeePayrollAdvanceRepay"),
     employeePayrollGet: procedure<AppClient["employeePayrollGet"]>("employeePayrollGet"),
+    projectCostGet: procedure<AppClient["projectCostGet"]>("projectCostGet"),
     metadata: procedure<AppClient["financial"]["metadata"]>("financial/metadata"),
     report: procedure<AppClient["financial"]["reports"]["generate"]>("financial/reports/generate"),
     systemLog: procedure<AppClient["systemLogList"]>("systemLogList"),
@@ -55,10 +65,234 @@ function httpClient(app: ReturnType<typeof createApp>, token = "") {
 }
 
 describe("selected exact Hono HTTP (not default activation)", { timeout: 60_000 }, () => {
+  it("keeps reference salary separate from explicit earnings and wage cash at the selected HTTP root", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-reference-"));
+    fixtureDirectories.push(directory);
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const root = await createFreshExactAppDependencies({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
+    roots.push(root);
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "HTTP payroll owner", phone: "0612345680", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Reference", lastName: "Salary", phone: "0555123991", roleId: role.id, salaryReference: { period: "MONTHLY", amount: "30000.00" } });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Reference separation", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+    const earning = await client.employeeEarningsApprove({ requestId: "c4be8f21-6e33-4d59-9a72-d60387e04b65", employeeId: employee.item.id, currencyCode: "DZD", periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z", totalAmount: "35000.00", unallocatedAmount: "0.00", segments: [{ id: "http-reference-segment", projectId: project.item.id, days: 30, amount: "35000.00" }] });
+    if (!earning.success) throw new Error("Earning failed");
+    const paid = await client.employeePayrollCashRecord({ requestId: "http-reference-cash", employeeId: employee.item.id, amount: "25000.00", paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }] });
+    expect(paid.amount).toBe("25000.00");
+    expect((await client.metadata()).employees).toEqual(expect.arrayContaining([expect.objectContaining({ id: employee.item.id, salaryReference: { period: "MONTHLY", amount: "30000.00" } })]));
+    expect((await client.employeePayrollGet({ employeeId: employee.item.id })).summary).toMatchObject({ approvedEarnings: "35000.00", wageCashPaid: "25000.00", wagesOffset: "0.00", wagesOwed: "10000.00" });
+    const cost = await client.projectCostGet({ projectId: project.item.id });
+    expect(cost).toMatchObject({ success: true, item: { projectId: project.item.id, currencyCode: "DZD", totalAmount: "35000.00", parts: { salariesAmount: "35000.00" }, salaries: [{ earningId: earning.item.id, segmentId: expect.any(String), employeeId: employee.item.id, amount: "35000.00" }] } });
+  });
+
+  it("pays a cross-period earning after its inclusive period end through authenticated supported-root HTTP", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-cross-period-payroll-"));
+    fixtureDirectories.push(directory);
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "K8vX2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const root = await createSupportedInvoiceSettlementAppDependencies({ databasePath, now: () => new Date("2026-12-20T09:00:00.000Z") }, config);
+    roots.push(root);
+    expect(root.mode).toBe("fresh-supported-invoice-settlement");
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "Cross-period payroll owner", phone: "0612345690", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Cross", lastName: "Period", phone: "0555123999", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Cross-period labor", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+
+    // The UI's inclusive Algeria dates map to a UTC timestamp interval.
+    const periodStart = "2026-11-19T23:00:00.000Z";
+    const periodEnd = "2026-12-15T22:59:59.999Z";
+    const paymentDate = "2026-12-19T23:00:00.000Z";
+    const earning = await client.employeeEarningsApprove({
+      requestId: "a48e4c8d-61c8-4c15-a677-b03a2dbab449",
+      employeeId: employee.item.id,
+      currencyCode: "DZD",
+      periodStart,
+      periodEnd,
+      totalAmount: "50000.00",
+      unallocatedAmount: "0.00",
+      segments: [{ id: "cross-period-labor-segment", projectId: project.item.id, days: 26, amount: "50000.00" }],
+    });
+    if (!earning.success) throw new Error("Earning approval failed");
+    const beforeCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!beforeCost.success) throw new Error("Project cost read before payment failed");
+    expect(projectCostSchema.parse(beforeCost.item)).toMatchObject({ totalAmount: "50000.00", parts: { salariesAmount: "50000.00" } });
+
+    const paid = payrollCashRecordSchema.parse(await client.employeePayrollCashRecord({
+      requestId: "cross-period-cash-2026-12-20",
+      employeeId: employee.item.id,
+      amount: "30000.00",
+      paymentDate,
+      wages: [{ earningId: earning.item.id, amount: "30000.00" }],
+    }));
+    expect(paid).toMatchObject({
+      employeeId: employee.item.id,
+      amount: "30000.00",
+      paymentDate,
+      wageAllocations: [expect.objectContaining({ source: { kind: "EARNING", id: earning.item.id }, amount: "30000.00" })],
+    });
+
+    const payroll = employeePayrollOutputSchema.parse(await client.employeePayrollGet({ employeeId: employee.item.id }));
+    const storedEarning = payroll.earnings.find(row => row.earning.id === earning.item.id);
+    expect(storedEarning).toMatchObject({
+      earning: { employeeId: employee.item.id, periodStart, periodEnd, totalAmount: "50000.00" },
+      remaining: "20000.00",
+    });
+    expect(payroll.summary).toMatchObject({ approvedEarnings: "50000.00", wageCashPaid: "30000.00", wagesOwed: "20000.00" });
+    expect(payroll.cash).toContainEqual(paid);
+
+    const afterCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!afterCost.success) throw new Error("Project cost read after payment failed");
+    expect(projectCostSchema.parse(afterCost.item)).toEqual(projectCostSchema.parse(beforeCost.item));
+  });
+
+  it.each(["fresh-exact", "supported-ordinary"] as const)("returns combined exact project costs through selected HTTP and excludes wage cash (%s)", async rootVariant => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-combined-cost-"));
+    fixtureDirectories.push(directory);
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const createRoot = rootVariant === "supported-ordinary" ? createSupportedInvoiceSettlementAppDependencies : createFreshExactAppDependencies;
+    const root = await createRoot({ databasePath, now: () => new Date("2026-11-18T09:00:00.000Z") }, config);
+    roots.push(root);
+    expect(root.mode).toBe(rootVariant === "supported-ordinary" ? "fresh-supported-invoice-settlement" : "fresh-exact-selected");
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "HTTP cost owner", phone: "0612345682", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Combined", lastName: "Cost", phone: "0555123993", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const project = await client.projectsCreate({ name: "Combined exact cost", status: "ACTIVE" });
+    if (!project.success) throw new Error("Project failed");
+    const earning = await client.employeeEarningsApprove({
+      requestId: crypto.randomUUID(), employeeId: employee.item.id, currencyCode: "DZD",
+      periodStart: "2026-11-01T00:00:00.000Z", periodEnd: "2026-12-01T00:00:00.000Z",
+      totalAmount: "35000.00", unallocatedAmount: "0.00",
+      segments: [{ id: "http-combined-cost-segment", projectId: project.item.id, days: 30, amount: "35000.00" }],
+    });
+    if (!earning.success) throw new Error("Earning failed");
+    // Expense, material and asset source writes use the selected root's real
+    // services. The report read and payroll cash write cross authenticated Hono HTTP.
+    const audit = { actorUserId: bootstrap.item.id, actorLabel: bootstrap.item.name, transactionId: crypto.randomUUID() };
+    await root.financial.services.expenses.create({ id: crypto.randomUUID(), amount: "0.10", expenseDate: "2026-11-18T09:00:00.000Z", projectId: project.item.id }, audit);
+    const material = await client.catalogCreate({ name: "HTTP combined material", itemType: "CONSUMABLE", unit: "unit" });
+    if (!material.success) throw new Error("Material catalog create failed");
+    root.financial.services.inventory.createInvoiceGroup({
+      requestId: "http-combined-material", projectId: project.item.id,
+      entries: [{ kind: "CONSUMABLE", itemDefinitionId: material.item.id, quantity: 1, priceSource: { mode: "agreed-total", total: "0.20", quantity: "1" } }],
+      ...audit,
+    });
+    const asset = await client.catalogCreate({ name: "HTTP charged equipment", itemType: "ASSET" });
+    if (!asset.success) throw new Error("Asset catalog create failed");
+    root.financial.services.inventory.createInvoiceGroup({
+      requestId: "http-combined-asset-purchase", projectId: project.item.id,
+      entries: [{ kind: "ASSET", itemDefinitionId: asset.item.id, assets: [{ assetName: "Charged equipment", purchasePriceDzd: "20.00" }] }],
+      ...audit,
+    });
+    const cost = await client.projectCostGet({ projectId: project.item.id });
+    if (!cost.success) throw new Error("Project cost read failed");
+    const report = projectCostSchema.parse(cost.item);
+    expect(report).toEqual(expect.objectContaining({
+      projectId: project.item.id,
+      currencyCode: "DZD",
+      totalAmount: "35020.30",
+      parts: { expensesAmount: "0.10", salariesAmount: "35000.00", stockAmount: "20.00", chargedMaterialsAmount: "0.20" },
+      expenses: expect.arrayContaining([expect.objectContaining({ amount: "0.10" })]),
+      salaries: expect.arrayContaining([expect.objectContaining({ earningId: earning.item.id, employeeId: employee.item.id, amount: "35000.00" })]),
+      stock: [expect.objectContaining({ amount: "20.00" })],
+      materialMovements: expect.arrayContaining([expect.objectContaining({ direction: "IN", valueAmount: "0.20" })]),
+      parkedInventory: {
+        totalAmount: "20.00",
+        assets: [expect.objectContaining({ assetName: "Charged equipment", purchaseAmount: "20.00" })],
+      },
+    }));
+    expect(typeof report.totalAmount).toBe("string");
+    expect(typeof report.parts.expensesAmount).toBe("string");
+    const paid = await client.employeePayrollCashRecord({
+      requestId: "http-combined-cost-wages", employeeId: employee.item.id, amount: "25000.00",
+      paymentDate: "2026-11-18T09:00:00.000Z", wages: [{ earningId: earning.item.id, amount: "25000.00" }],
+    });
+    expect(paid.amount).toBe("25000.00");
+    const afterCost = await client.projectCostGet({ projectId: project.item.id });
+    if (!afterCost.success) throw new Error("Project cost read after payment failed");
+    expect(projectCostSchema.parse(afterCost.item)).toEqual(report);
+  });
+
+  it("returns exact signed debt report through authenticated supported-root HTTP", async () => {
+    vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-supported-report-"));
+    fixtureDirectories.push(directory);
+    const databasePath = join(directory, "application.sqlite");
+    const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
+    config.attachmentsRootPath = join(directory, "attachments");
+    const reportInstant = new Date().toISOString();
+    const root = await createSupportedInvoiceSettlementAppDependencies({ databasePath }, config);
+    roots.push(root);
+    expect(root.mode).toBe("fresh-supported-invoice-settlement");
+    const app = createApp(root, { allowedOrigins: [origin] });
+    const bootstrap = await root.authBootstrapService.bootstrapFirstUser({ name: "Supported report owner", phone: "0612345684", password: "password123" });
+    if (!bootstrap.success) throw new Error("Bootstrap failed");
+    const adapter = (await root.auth.$context).internalAdapter;
+    const session = await adapter.createSession(bootstrap.item.id);
+    const client = httpClient(app, session.token);
+    const role = root.workforceService.listRoles().items.find(item => item.key === "worker")!;
+    const employee = await client.employeesCreate({ firstName: "Exact", lastName: "Report", phone: "0555123995", roleId: role.id });
+    if (!employee.success) throw new Error("Employee failed");
+    const debt = await client.debtCreate({
+      requestId: crypto.randomUUID(), partyType: "INTERNAL_WORKER", workerId: employee.item.id,
+      direction: "RECEIVABLE", openingBalanceDzd: "0.00",
+    });
+    expect(debt.currentBalance).toBe("0.00");
+    root.financial.services.finance.postEntry({
+      requestId: crypto.randomUUID(), debtAccountId: debt.id, entryType: "ADJUSTMENT",
+      signedAmountDzd: "-0.01", entryDate: reportInstant,
+    });
+    // Equal inclusive bounds select the one-cent live posting at this instant; balances are current.
+    const wire = await client.report({ type: "DEBT", startDate: reportInstant, endDate: reportInstant });
+    const report = exactReportSchema.parse(wire);
+    expect(report.type).toBe("DEBT");
+    if (report.type !== "DEBT") throw new Error("Wrong report binding");
+    expect(report.summary).toEqual({ totalOutstandingDzd: "-0.01", totalSettledDzd: "0.00", overdueDzd: "0.00", partyCount: 1 });
+    expect(report.byParty).toEqual([{
+      partyId: employee.item.id, partyName: "Exact Report", partyType: "INTERNAL_WORKER",
+      outstandingDzd: "-0.01", settledDzd: "0.00", lastTransaction: expect.any(String),
+    }]);
+    expect(Date.parse(report.byParty[0]!.lastTransaction!)).toBe(Date.parse(reportInstant));
+    expect(report.agingBreakdown).toEqual([
+      { ageCategory: "0-30_DAYS", countOpen: 1, amountDzd: "-0.01" },
+      { ageCategory: "31-60_DAYS", countOpen: 0, amountDzd: "0.00" },
+      { ageCategory: "60+_DAYS", countOpen: 0, amountDzd: "0.00" },
+    ]);
+    expect(typeof report.summary.totalOutstandingDzd).toBe("string");
+    expect(typeof report.byParty[0]!.outstandingDzd).toBe("string");
+  });
+
   it.each(["", "558-http-key"])("persists exact payroll and attachment bytes while enforcing owner and write gates (%s)", async databaseKey => {
     vi.stubEnv("TUARI_LICENSE_STATUS", "trial");
-    mkdirSync("D:/temp/tuari-selected-attachments", { recursive: true });
-    const directory = mkdtempSync("D:/temp/tuari-selected-attachments/http-");
+    const directory = mkdtempSync(join(tmpdir(), "tuari-selected-attachments-http-"));
+    fixtureDirectories.push(directory);
     const databasePath = join(directory, "application.sqlite");
     const config = createAppConfig({ BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", DB_ADAPTER: "sqlite", API_PORT: "4318", WEB_PORT: "3000" });
     config.attachmentsRootPath = join(directory, "attachments");
