@@ -3,7 +3,7 @@
 ## Scope and base
 
 - Worktree: `D:/worktrees/tuari_react_hono/t3-2d565df1-e80ca697b9ceb5dd`
-- Base: `d67a25f527de7d9ea8bc9aca23a380c5c6f3e374`, branch `fix/desktop-build-recovery-at-d67`
+- Original source base: `d67a25f527de7d9ea8bc9aca23a380c5c6f3e374`; final develop base: `5d8cb09ec6c99cf07aa6eb86e62755206fcd5a06`; branch `fix/desktop-build-recovery-at-d67`
 - Mode: `focused-local / CI-final-enforced`
 - Tier: High-assurance test-harness reliability. Reported failure mode: Windows can briefly keep a test-owned SQLite fixture busy after its handle closes.
 - Reported hosted PR #691 finding: `apps/api/src/app/selected-http.integration.test.ts` removes SQLite fixture directories without bounded retries, leaving a Windows transient-busy failure after database close unhandled. The exact hosted wording was not present in the lane brief; this is a scope summary, not a quote.
@@ -22,4 +22,4 @@ The matching cleanup in `apps/api/src/infrastructure/database/factory.encryption
 
 ## Review and completion
 
-Commit this design note with the one-line cleanup change. The parent owns one fresh combined-delta review and carries forward unchanged review conclusions. Do not launch children, publish, push, update PRs, or merge.
+Commit this design note with the one-line cleanup change. The parent owns one fresh combined-delta review and carries forward unchanged review conclusions. Local integration with the exact fetched develop SHA is parent-authorized; do not push, update PRs, merge a PR, or release.
