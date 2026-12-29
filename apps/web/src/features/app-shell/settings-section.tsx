@@ -512,11 +512,20 @@ export function SettingsSection({
               </Button>
             </div>
           </div>
+          <p id="database-portability-unavailable" className="text-sm leading-6 text-muted-foreground">
+            <span className="block">{t('settings.database.portabilityUnavailable')}</span>
+            <span className="block">{t('settings.database.backupGuidance')}</span>
+          </p>
           <div className="p-5 border border-line rounded-xl">
             <div className="text-start">
               <h3 className="text-lg font-semibold text-foreground">{t('settings.database.export')}</h3>
-              <p className="mt-2 text-sm leading-6 text-muted-foreground">{t('settings.database.exportDescription')}</p>
-              <Button type="button" variant="outline" className="mt-4">
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-4"
+                disabled
+                aria-describedby="database-portability-unavailable"
+              >
                 {t('settings.database.exportButton')}
               </Button>
             </div>
@@ -524,8 +533,13 @@ export function SettingsSection({
           <div className="p-5 border border-line rounded-xl">
             <div className="text-start">
               <h3 className="text-lg font-semibold text-foreground">{t('settings.database.import')}</h3>
-              <p className="mt-2 text-sm leading-6 text-muted-foreground">{t('settings.database.importDescription')}</p>
-              <Button type="button" variant="outline" className="mt-4">
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-4"
+                disabled
+                aria-describedby="database-portability-unavailable"
+              >
                 {t('settings.database.importButton')}
               </Button>
             </div>

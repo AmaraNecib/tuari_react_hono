@@ -37,6 +37,8 @@ export function buildHomeViewBreadcrumbItems({
       ? [{ label: copy.sections.employees.label, to: workspaceRoutes.employees() }]
       : page === "debts" || page === "debt-create"
         ? [{ label: copy.sections.debts.label, to: workspaceRoutes.debts() }]
+      : page === "reports"
+        ? [{ label: t("featureCopy.reportBuilder.title"), to: workspaceRoutes.reports() }]
       : page === "externals" || page === "external-create" || page === "external-details"
         ? [{ label: copy.sections.externals.label, to: workspaceRoutes.externals() }]
       : page === "projects" || page === "project-create" || page === "project-details" || page === "project-edit"

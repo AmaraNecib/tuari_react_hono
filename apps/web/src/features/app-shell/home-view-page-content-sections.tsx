@@ -9,6 +9,7 @@ import type { HomeViewPageContentProps } from "./home-view-page-content-shared"
 // page load fetches only its section chunk + shared vendor chunks instead of
 // the full ~620 kB home-view bundle (issue #286).
 const DashboardSection = lazy(async () => import("./dashboard-section").then((module) => ({ default: module.DashboardSection })))
+const ReportBuilder = lazy(async () => import("@/features/reports/report-builder").then((module) => ({ default: module.ReportBuilder })))
 const EmployeesSection = lazy(async () => import("./employees-section").then((module) => ({ default: module.EmployeesSection })))
 const ProjectsSection = lazy(async () => import("./projects-section").then((module) => ({ default: module.ProjectsSection })))
 // RolesSection is intentionally NOT imported/routed for now (issue #20): the
@@ -93,6 +94,9 @@ export function HomeViewPageSectionContent({
   const employeePage = page === "employees-create" ? "create" : "list"
 
   switch (page) {
+    case "reports":
+      return renderSection(<ReportBuilder />)
+
     case "dashboard":
       return renderSection(
         <Surface variant="panel" className="p-6 xl:p-7">

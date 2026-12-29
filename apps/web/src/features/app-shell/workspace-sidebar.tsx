@@ -10,6 +10,7 @@ import {
   Logs,
   ReceiptText,
   FileText,
+  ChartNoAxesCombined,
   UserSquare2,
   Users,
   Warehouse,
@@ -31,6 +32,7 @@ type WorkspaceSidebarPage =
   | "debts"
   | "debt-create"
   | "expenses"
+  | "reports"
   | "externals"
   | "projects"
   | "salaries"
@@ -153,6 +155,7 @@ export function WorkspaceSidebar({
     debts:             debtsLabel,
     employees:         employeesLabel,
     expenses:          expensesLabel,
+    reports:           t("featureCopy.reportBuilder.title"),
     externals:         externalsLabel,
     inventory:         inventoryLabel,
     invoices:          invoicesLabel,
@@ -184,6 +187,7 @@ export function WorkspaceSidebar({
         { key: "invoices",          target: workspaceRoutes.invoices(),          Icon: FileText },
         { key: "debts",             target: workspaceRoutes.debts(),             Icon: HandCoins },
         { key: "expenses",          target: workspaceRoutes.expenses(),          Icon: ReceiptText },
+        { key: "reports",           target: workspaceRoutes.reports(),           Icon: ChartNoAxesCombined },
         { key: "transfer-history",  target: workspaceRoutes.transferHistory(),  Icon: Logs },
         { key: "transactions",      target: workspaceRoutes.transactions(),      Icon: Logs },
       ],

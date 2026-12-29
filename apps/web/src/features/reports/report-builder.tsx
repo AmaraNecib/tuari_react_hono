@@ -29,18 +29,20 @@ export function ReportBuilder() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [showReport, setShowReport] = useState(false);
+  const isDateRangeInvalid = Boolean(startDate && endDate && startDate > endDate);
+  const shouldQueryReport = showReport && !isDateRangeInvalid;
 
   const inventoryReport = useReportQuery(
     { type: "INVENTORY", startDate: startDate || undefined, endDate: endDate || undefined },
-    showReport && reportType === "INVENTORY"
+    shouldQueryReport && reportType === "INVENTORY"
   );
   const debtReport = useReportQuery(
     { type: "DEBT", startDate: startDate || undefined, endDate: endDate || undefined },
-    showReport && reportType === "DEBT"
+    shouldQueryReport && reportType === "DEBT"
   );
   const movementReport = useReportQuery(
     { type: "MOVEMENT", startDate: startDate || undefined, endDate: endDate || undefined },
-    showReport && reportType === "MOVEMENT"
+    shouldQueryReport && reportType === "MOVEMENT"
   );
 
   const currentReport = reportType === "INVENTORY" ? inventoryReport : reportType === "DEBT" ? debtReport : movementReport;
@@ -96,20 +98,25 @@ export function ReportBuilder() {
           />
 
           <div className="flex items-end">
-            <Button onClick={handleGenerateReport} disabled={isLoading}>
+            <Button onClick={handleGenerateReport} disabled={isLoading || isDateRangeInvalid}>
               {isLoading ? t("common.loading") : t("reports.generate")}
             </Button>
           </div>
         </div>
 
-        {error && (
+        {isDateRangeInvalid && (
+          <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
+            {featureI18n.t("featureCopy.reportBuilder.invalidDateRange")}
+          </div>
+        )}
+        {error && !isDateRangeInvalid && (
           <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
             {featureI18n.t("featureCopy.reportBuilder.generateError")}<FailureCode error={error} attempt={currentReport.errorUpdatedAt} />
           </div>
         )}
 
         {/* Report Display */}
-        {data && !isLoading && (
+        {data && !isDateRangeInvalid && !isLoading && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <div>

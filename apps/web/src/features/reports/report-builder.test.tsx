@@ -1,6 +1,6 @@
 import { showErrorToast } from "@/lib/toast"
 // @vitest-environment jsdom
-import "@/i18n"
+import { i18n } from "@/i18n"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -8,7 +8,7 @@ import { format } from "date-fns"
 import { exactReportSchema } from "@tuari/contracts"
 import { ReportBuilder } from "./report-builder"
 import { setDateFormat } from "@/features/preferences/date-format-preference"
-import { formatReportAsCSV } from "@/hooks/use-report-queries"
+import { formatReportAsCSV, useReportQuery } from "@/hooks/use-report-queries"
 import { MIDNIGHT_CROSSING, pinUtcTimeZone } from "@/test-utils/algeria-day"
 
 vi.mock("@/lib/toast", () => ({ showErrorToast: vi.fn() }))
@@ -35,13 +35,28 @@ const movement = exactReportSchema.parse({
   byType: [{ movementType: "OUTBOUND_SALE", count: 6, valueDzd: "0.01" }], byPeriod: [], topDestinations: [],
 })
 const clients: QueryClient[] = []
-function renderPage() {
-  // The hook explicitly retries once. Remove only the delay, not that behavior.
-  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
-  clients.push(client)
+const invalidRangeMessage = "يجب أن يكون تاريخ البداية في اليوم نفسه أو قبل تاريخ النهاية. غيّر أحد التاريخين لمتابعة إنشاء التقرير."
+function renderPage(client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })) {
+  if (!clients.includes(client)) clients.push(client)
   return render(<QueryClientProvider client={client}><ReportBuilder /></QueryClientProvider>)
 }
-function generateReport() { fireEvent.click(screen.getByRole("button", { name: "إنشاء التقرير" })) }
+function CachedReportErrorSeed({ startDate, endDate }: { startDate: string; endDate: string }) {
+  const query = useReportQuery({ type: "INVENTORY", startDate, endDate })
+  return (
+    <>
+      {query.data && <span>Cached report data</span>}
+      {query.isError && <span>Cached report API error</span>}
+      <button type="button" onClick={() => void query.refetch()}>Fail cached report query</button>
+    </>
+  )
+}
+function reportGenerateButton(): HTMLButtonElement {
+  const button = screen.queryByRole("button", { name: "إنشاء التقرير" })
+    ?? screen.getByRole("button", { name: "Generate report" })
+  if (!(button instanceof HTMLButtonElement)) throw new Error("Generate control is not a native button")
+  return button
+}
+function generateReport() { fireEvent.click(reportGenerateButton()) }
 function pickDay(index: number, day: string) {
   const trigger = document.querySelectorAll<HTMLElement>('[data-slot="popover-trigger"]')[index]
   expect(trigger).toBeTruthy()
@@ -94,6 +109,7 @@ describe("exact report consumers", () => {
     vi.stubGlobal("URL", class extends URL { static createObjectURL(): never { throw new Error("private-path") } })
     renderPage()
     generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
     fireEvent.click(await screen.findByRole("button", { name: "تحميل CSV" }))
     expect(showErrorToast).toHaveBeenCalledExactlyOnceWith("خطأ في إنشاء التقرير: ")
     expect(screen.queryByText(/private-path/)).toBeNull()
@@ -120,6 +136,122 @@ describe("exact report consumers", () => {
       type: "INVENTORY", startDate: `${month}-09T23:00:00.000Z`, endDate: `${month}-15T22:59:59.999Z`,
     }))
   }, 15000)
+
+  it("shows the reversed-range guidance in English", async () => {
+    const month = format(new Date(), "yyyy-MM")
+    await i18n.changeLanguage("en")
+    let unmount: (() => void) | undefined
+    try {
+      unmount = renderPage().unmount
+      pickDay(0, `${month}-27`)
+      pickDay(1, `${month}-26`)
+      expect(reportGenerateButton().disabled).toBe(true)
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Start date must be on or before the end date. Change either date to generate the report.",
+      )
+      expect(generate).not.toHaveBeenCalled()
+    } finally {
+      unmount?.()
+      await i18n.changeLanguage("ar")
+    }
+  }, 15000)
+
+  it.each(["start", "end"] as const)("keeps a %s-only range open-ended", async (bound) => {
+    generate.mockResolvedValue(inventory)
+    const month = format(new Date(), "yyyy-MM")
+    renderPage()
+    pickDay(bound === "start" ? 0 : 1, `${month}-27`)
+    generateReport()
+    await waitFor(() => expect(generate).toHaveBeenCalledExactlyOnceWith({
+      type: "INVENTORY",
+      startDate: bound === "start" ? `${month}-26T23:00:00.000Z` : undefined,
+      endDate: bound === "end" ? `${month}-27T22:59:59.999Z` : undefined,
+    }))
+  }, 15000)
+
+  it.each(["INVENTORY", "DEBT", "MOVEMENT"] as const)(
+    "shows actionable feedback and skips an initial reversed %s query",
+    async (type) => {
+      const month = format(new Date(), "yyyy-MM")
+      renderPage()
+      if (type !== "INVENTORY") {
+        fireEvent.change(screen.getByRole("combobox"), { target: { value: type } })
+      }
+      pickDay(0, `${month}-27`)
+      pickDay(1, `${month}-26`)
+      expect(reportGenerateButton().disabled).toBe(true)
+
+      expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
+      expect(generate).not.toHaveBeenCalled()
+      expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    },
+    15000,
+  )
+
+  it("shows range guidance instead of a cached API error for the same reversed filter", async () => {
+    const month = format(new Date(), "yyyy-MM")
+    const startDate = `${month}-27`
+    const endDate = `${month}-26`
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    clients.push(client)
+    generate.mockResolvedValueOnce(inventory).mockRejectedValue(new Error("server rejected inverted report range"))
+
+    const seed = render(
+      <QueryClientProvider client={client}>
+        <CachedReportErrorSeed startDate={startDate} endDate={endDate} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText("Cached report data")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Fail cached report query" }))
+    expect(await screen.findByText("Cached report API error")).toBeTruthy()
+    expect(screen.getByText("Cached report data")).toBeTruthy()
+    expect(generate).toHaveBeenCalledTimes(3)
+    seed.unmount()
+    const requestCountWithCachedError = generate.mock.calls.length
+
+    renderPage(client)
+    pickDay(0, startDate)
+    pickDay(1, endDate)
+    expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
+    expect(reportGenerateButton().disabled).toBe(true)
+    expect(generate).toHaveBeenCalledTimes(requestCountWithCachedError)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    expect(screen.queryByText(/خطأ في إنشاء التقرير/)).toBeNull()
+    expect(screen.queryByText(/server rejected inverted report range/)).toBeNull()
+    expect(screen.queryByText(/TUARI-/)).toBeNull()
+  }, 20000)
+
+  it("hides prior report data for a reversed edit and resumes with inclusive bounds when corrected", async () => {
+    generate.mockResolvedValue(inventory)
+    const month = format(new Date(), "yyyy-MM")
+    renderPage()
+    pickDay(0, `${month}-27`)
+    pickDay(1, `${month}-27`)
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({
+      type: "INVENTORY", startDate: `${month}-26T23:00:00.000Z`, endDate: `${month}-27T22:59:59.999Z`,
+    })
+
+    pickDay(0, `${month}-28`)
+    expect(reportGenerateButton().disabled).toBe(true)
+    expect((await screen.findByRole("alert")).textContent).toBe(invalidRangeMessage)
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    expect(screen.queryByText(/خطأ في إنشاء التقرير/)).toBeNull()
+
+    pickDay(1, `${month}-28`)
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+    expect(generate).toHaveBeenLastCalledWith({
+      type: "INVENTORY", startDate: `${month}-27T23:00:00.000Z`, endDate: `${month}-28T22:59:59.999Z`,
+    })
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(reportGenerateButton().disabled).toBe(false)
+    expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
+  }, 20000)
 
   it("keeps wide one-cent differences, zero and RTL currency isolation in UI and CSV", async () => {
     generate.mockResolvedValue(inventory)

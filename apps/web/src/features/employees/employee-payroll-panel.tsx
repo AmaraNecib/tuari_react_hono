@@ -9,8 +9,11 @@ import { DatePicker } from "@/components/ui/date-picker"
 import { CurrencyInput, NativeSelect } from "@/components/ui/form-controls"
 import { MoneyValue } from "@/features/shared/money-value"
 import { useSessionQuery } from "@/features/session/use-session-query"
+import { useDateFormat } from "@/features/preferences/date-format-preference"
+import { useMoneyGrouping } from "@/features/preferences/money-format-preference"
+import { formatExactMoney } from "@/features/shared/exact-money-display"
 import { resolveApiBaseUrl } from "@/lib/runtime-config"
-import { getAlgeriaDateInputValue, toAlgeriaDayBoundaryIso } from "@/lib/algeria-time"
+import { formatAlgeriaDate, getAlgeriaDateInputValue, toAlgeriaDayBoundaryIso } from "@/lib/algeria-time"
 import {
   useEmployeePayrollQuery,
   useEmployeeOpeningQuery,
@@ -50,7 +53,9 @@ function visibleError(error: unknown): string {
 }
 
 export function EmployeePayrollPanel({ employeeId }: { employeeId: string }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const dateFormat = useDateFormat()
+  const moneyGrouping = useMoneyGrouping()
   const session = useSessionQuery()
   const userId = session.data?.user?.id ?? null
   const workspaceId = useMemo(() => { try { return resolveApiBaseUrl() } catch { return null } }, [])
@@ -418,7 +423,7 @@ export function EmployeePayrollPanel({ employeeId }: { employeeId: string }) {
               <label className={action === "cash" ? "space-y-1 text-sm sm:col-span-2" : "space-y-1 text-sm"}>
                 <span>{t("payroll.earning")}</span>
                 <NativeSelect aria-label={t("payroll.earning")} value={earningId} onChange={event => { setEarningId(event.target.value); setAmount(""); setPercentageDraft(null); setError("") }} disabled={locked || (availableEarnings.length === 0 && !openingWage)}>
-                  {availableEarnings.map(item => <option key={item.earning.id} value={item.earning.id}>{item.earning.periodStart.slice(0, 10)} · {t(`payroll.registration.${item.registration}`)} · {item.remaining} {currencyLabel}</option>)}
+                  {availableEarnings.map(item => <option key={item.earning.id} value={item.earning.id}>{formatAlgeriaDate(item.earning.periodStart, i18n.language, dateFormat)} – {formatAlgeriaDate(item.earning.periodEnd, i18n.language, dateFormat)} · {formatExactMoney(item.earning.totalAmount, { grouped: moneyGrouping }).text} {currencyLabel} · {t(`payroll.registration.${item.registration}`)} · {t("payroll.remaining")} {formatExactMoney(item.remaining, { grouped: moneyGrouping }).text} {currencyLabel}</option>)}
                   {openingWage ? <option value={`opening:${openingWage.sourceId}`}>{t("employeeOpening.wages")} · {openingWage.remaining} {currencyLabel}</option> : null}
                   {!availableEarnings.length && !openingWage ? <option value="">{t("payroll.noEarnings")}</option> : null}
                 </NativeSelect>
@@ -505,7 +510,10 @@ export function EmployeePayrollPanel({ employeeId }: { employeeId: string }) {
           <details className="border-t border-border/60 pt-3">
             <summary className="cursor-pointer text-sm font-medium">{t("payroll.history")}</summary>
             <ol className="mt-3 space-y-2 text-sm">
-              {data.cash.map(record => <li key={record.id} className="flex flex-wrap justify-between gap-2"><span>{t("payroll.historyCash")} · <AppDate value={record.paymentDate} /></span><MoneyValue exact value={record.amount} currencyLabel={currencyLabel} /></li>)}
+              {data.cash.map(record => <li key={record.id} className="flex flex-wrap justify-between gap-2"><span>{t("payroll.historyCash")} · <AppDate value={record.paymentDate} /></span><MoneyValue exact value={record.amount} currencyLabel={currencyLabel} />{record.wageAllocations.map(allocation => {
+                const earning = allocation.source.kind === "EARNING" ? earnings.find(item => item.earning.id === allocation.source.id)?.earning : undefined
+                return <span key={allocation.id} className="w-full text-xs text-muted-foreground">{t("payroll.historyWageAllocation")} <MoneyValue exact value={allocation.amount} currencyLabel={currencyLabel} />{earning ? <> · <AppDate value={earning.periodStart} /> – <AppDate value={earning.periodEnd} /></> : null}</span>
+              })}</li>)}
               {data.offsets.map(record => <li key={record.id} className="flex flex-wrap justify-between gap-2"><span>{t("payroll.historyOffset")} · <AppDate value={record.settlementDate} /></span><MoneyValue exact value={record.amount} currencyLabel={currencyLabel} /></li>)}
               {data.repayments.map(record => <li key={record.id} className="flex flex-wrap justify-between gap-2"><span>{t("payroll.historyRepayment")} · <AppDate value={record.paymentDate} /></span><MoneyValue exact value={record.amount} currencyLabel={currencyLabel} /></li>)}
               {data.cash.length + data.offsets.length + data.repayments.length === 0 ? <li className="text-muted-foreground">{t("payroll.historyEmpty")}</li> : null}
