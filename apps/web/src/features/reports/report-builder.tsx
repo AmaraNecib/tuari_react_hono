@@ -46,12 +46,14 @@ export function ReportBuilder() {
   );
 
   const currentReport = reportType === "INVENTORY" ? inventoryReport : reportType === "DEBT" ? debtReport : movementReport;
-  const isLoading = currentReport.isLoading;
-  const data = currentReport.data;
+  const isPaused = currentReport.isPaused;
+  const isLoading = currentReport.isFetching || isPaused;
+  const data = isLoading ? undefined : currentReport.data;
   const error = currentReport.error;
 
   const handleGenerateReport = () => {
-    setShowReport(true);
+    if (showReport) void currentReport.refetch();
+    else setShowReport(true);
   };
 
   const handleDownloadCSV = () => {
@@ -109,14 +111,19 @@ export function ReportBuilder() {
             {featureI18n.t("featureCopy.reportBuilder.invalidDateRange")}
           </div>
         )}
-        {error && !isDateRangeInvalid && (
+        {isPaused && !isDateRangeInvalid && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {featureI18n.t("featureCopy.reportBuilder.waitingForConnection")}
+          </p>
+        )}
+        {error && !isPaused && !isDateRangeInvalid && (
           <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
             {featureI18n.t("featureCopy.reportBuilder.generateError")}<FailureCode error={error} attempt={currentReport.errorUpdatedAt} />
           </div>
         )}
 
         {/* Report Display */}
-        {data && !isDateRangeInvalid && !isLoading && (
+        {data && !error && !isDateRangeInvalid && !isLoading && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <div>

@@ -2,7 +2,7 @@ import { showErrorToast } from "@/lib/toast"
 // @vitest-environment jsdom
 import { i18n } from "@/i18n"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { format } from "date-fns"
 import { exactReportSchema } from "@tuari/contracts"
@@ -52,6 +52,7 @@ function CachedReportErrorSeed({ startDate, endDate }: { startDate: string; endD
 }
 function reportGenerateButton(): HTMLButtonElement {
   const button = screen.queryByRole("button", { name: "إنشاء التقرير" })
+    ?? screen.queryByRole("button", { name: i18n.t("common.loading") })
     ?? screen.getByRole("button", { name: "Generate report" })
   if (!(button instanceof HTMLButtonElement)) throw new Error("Generate control is not a native button")
   return button
@@ -71,6 +72,8 @@ afterEach(() => {
   clients.splice(0).forEach(client => client.clear())
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+  focusManager.setFocused(undefined)
+  onlineManager.setOnline(true)
 })
 
 describe("CSV text escaping", () => {
@@ -123,6 +126,129 @@ describe("exact report consumers", () => {
     generateReport()
     await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
     expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("refetches on explicit regeneration and hides the prior report until fresh data arrives", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      generatedAt: "2026-10-02T12:00:00.000Z",
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    let resolveRefresh!: (report: typeof fresh) => void
+    generate.mockResolvedValueOnce(inventory).mockImplementationOnce(
+      () => new Promise(resolve => { resolveRefresh = resolve }),
+    )
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledTimes(1)
+
+    generateReport()
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    await act(async () => {
+      resolveRefresh(fresh)
+      await Promise.resolve()
+    })
+    await screen.findByText("02/10/2026")
+    expect(generate).toHaveBeenNthCalledWith(1, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+    expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("hides stale results while an explicit refresh waits offline and resumes with fresh data", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      generatedAt: "2026-10-02T12:00:00.000Z",
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    generate.mockResolvedValueOnce(inventory).mockResolvedValueOnce(fresh)
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    renderPage(client)
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+
+    await act(async () => onlineManager.setOnline(false))
+    generateReport()
+
+    await waitFor(() => expect(client.getQueryState(["reports", "INVENTORY", undefined, undefined])?.fetchStatus).toBe("paused"))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(await screen.findByText("بانتظار الاتصال لتحديث هذا التقرير.")).toBeTruthy()
+    expect(reportGenerateButton().disabled).toBe(true)
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+
+    generateReport()
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(reportGenerateButton().disabled).toBe(true)
+
+    await act(async () => onlineManager.setOnline(true))
+    await screen.findByText("18155.14", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
+  })
+
+  it("keeps a generated report visible on focus and reconnect", async () => {
+    generate.mockResolvedValue(inventory)
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await Promise.resolve()
+    })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+
+    await act(async () => {
+      onlineManager.setOnline(false)
+      onlineManager.setOnline(true)
+      await Promise.resolve()
+    })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+    expect(screen.getByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "تحميل CSV" })).toBeTruthy()
+
+    generateReport()
+    expect(generate).toHaveBeenCalledTimes(2)
+    expect(generate).toHaveBeenNthCalledWith(2, { type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("refetches cached report data on the first Generate after remount", async () => {
+    const fresh = exactReportSchema.parse({
+      ...inventory,
+      summary: { ...inventory.summary, totalValueDzd: "18155.14" },
+    })
+    let resolveRefresh!: (report: typeof fresh) => void
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    client.setQueryData(["reports", "INVENTORY", undefined, undefined], inventory)
+    generate.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve }))
+    renderPage(client)
+
+    generateReport()
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
+    resolveRefresh(fresh)
+    await screen.findByText("18155.14", { selector: 'bdi[dir="ltr"]' })
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ type: "INVENTORY", startDate: undefined, endDate: undefined })
+  })
+
+  it("hides cached report data and export after a failed explicit refresh", async () => {
+    generate.mockResolvedValueOnce(inventory).mockRejectedValue(new Error("fresh report unavailable"))
+    renderPage()
+    generateReport()
+    await screen.findByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })
+
+    generateReport()
+    const alert = await screen.findByRole("alert")
+    await waitFor(() => expect(alert.textContent).toMatch(/TUARI-[0-9A-F]{8}/))
+    expect(generate).toHaveBeenCalledTimes(3)
+    expect(screen.queryByText("12345678901234567890.01", { selector: 'bdi[dir="ltr"]' })).toBeNull()
+    expect(screen.queryByRole("button", { name: "تحميل CSV" })).toBeNull()
   })
 
   it("sends inclusive picker bounds as offset-bearing Algeria instants", async () => {
