@@ -3,6 +3,12 @@ import { createInstance } from "i18next"
 import { resources } from "./index"
 
 describe("diagnostics translations", () => {
+  it("resolves the agreed-total quantity label from English rather than Arabic fallback", async () => {
+    const instance = createInstance()
+    await instance.init({ resources, lng: "en", fallbackLng: "ar", supportedLngs: ["en", "ar"] })
+    expect(instance.t("exactCommerce.forQuantity")).toBe("for quantity")
+  })
+
   it("resolves English and Arabic diagnostics without raw keys", async () => {
     const instance = createInstance()
     await instance.init({ resources, lng: "en", fallbackLng: "ar", supportedLngs: ["en", "ar"] })
