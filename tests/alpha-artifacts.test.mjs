@@ -32,12 +32,14 @@ test('source must equal the requested full SHA and be reachable from develop', (
 });
 
 test('CI acceptance requires a completed success from GitHub Actions app 15368', () => {
-  const check = { name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'success' };
+  const check = { id: 20, name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'success' };
   assert.equal(hasCurrentCiAcceptance([check]), true);
   assert.equal(hasCurrentCiAcceptance([{ ...check, app: { id: 1 } }]), false);
   assert.equal(hasCurrentCiAcceptance([{ ...check, conclusion: 'failure' }]), false);
   assert.equal(hasCurrentCiAcceptance([{ ...check, status: 'in_progress', conclusion: null }]), false);
   assert.equal(hasCurrentCiAcceptance([{ ...check, name: 'CI acceptance (develop)' }]), false);
+  assert.equal(hasCurrentCiAcceptance([check, { ...check, id: 21, conclusion: 'failure' }]), false);
+  assert.equal(hasCurrentCiAcceptance([check, { ...check, id: 22, status: 'in_progress', conclusion: null }]), false);
 });
 
 test('pre-existing tag or release is a hard collision, never a replacement', () => {

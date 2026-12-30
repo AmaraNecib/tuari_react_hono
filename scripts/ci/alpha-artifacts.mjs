@@ -25,9 +25,12 @@ export function validateSourceIdentity(requestedSha, checkedOutSha, reachableFro
 }
 
 export function hasCurrentCiAcceptance(checkRuns) {
-  return Array.isArray(checkRuns) && checkRuns.some((check) =>
-    check?.name === 'CI acceptance' && check?.app?.id === ACTIONS_APP_ID &&
-    check?.status === 'completed' && check?.conclusion === 'success');
+  if (!Array.isArray(checkRuns)) return false;
+  const acceptanceRuns = checkRuns.filter((check) =>
+    check?.name === 'CI acceptance' && check?.app?.id === ACTIONS_APP_ID && Number.isSafeInteger(check?.id));
+  if (acceptanceRuns.length === 0) return false;
+  const latest = acceptanceRuns.reduce((newest, check) => check.id > newest.id ? check : newest);
+  return latest.status === 'completed' && latest.conclusion === 'success';
 }
 
 export function createArtifactManifest({ files, version, sourceSha, workflowSha, runId, runAttempt, serverUrl, repository }) {

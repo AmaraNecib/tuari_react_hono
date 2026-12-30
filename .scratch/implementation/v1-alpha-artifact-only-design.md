@@ -9,7 +9,7 @@
 
 ## Contract
 
-Add a dispatch-only workflow that must run from `main` and accepts a full `source_sha` plus Alpha SemVer version. Validate the inputs before checking out the requested source. Build from that exact source only after confirming it is reachable from `develop` and has a successful current-SHA `CI acceptance` check from GitHub Actions app 15368.
+Add a dispatch-only workflow that must run from `main` and accepts a full `source_sha` plus Alpha SemVer version. Validate the inputs before checking out the requested source. Build from that exact source only after confirming it is reachable from `develop` and has a successful newest current-SHA `CI acceptance` check run from GitHub Actions app 15368.
 
 Keep workflow-control identity (`github.sha`) separate from application source identity. Patch `tauri.conf.json` only in the ephemeral runner checkout. Reuse the locked pnpm install, Node 22, Rust, desktop build, portable packaging, SQLCipher proof, and installer smoke check.
 
@@ -21,4 +21,4 @@ A dedicated workflow keeps existing release workflows unchanged. `scripts/ci/alp
 
 ## Proof and review boundary
 
-`tests/alpha-artifacts.test.mjs` covers alpha-version and full-SHA validation, source identity and ancestry decisions, the exact CI acceptance check, collision refusal, artifact whitelist and hashes, transfer identity, and workflow publication policy/order. Local proof does not run a desktop build or dispatch the workflow. The parent owns three initial review lenses, hosted review, protection verification, publication, merge, and any dispatch.
+`tests/alpha-artifacts.test.mjs` covers alpha-version and full-SHA validation, source identity and ancestry decisions, newest CI acceptance check selection, collision refusal, artifact whitelist and hashes, transfer identity, and workflow publication policy/order. Local proof does not run a desktop build or dispatch the workflow. The parent owns three initial review lenses, hosted review, protection verification, publication, merge, and any dispatch.
