@@ -421,7 +421,11 @@ pub(super) fn spawn_portable_api_process(
             loop {
                 match stderr.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
-                    Ok(size) => crate::event_sink::emit("error", "API stderr", Some(String::from_utf8_lossy(&buffer[..size]).into_owned())),
+                    Ok(size) => crate::event_sink::emit(
+                        "error",
+                        "API stderr",
+                        Some(String::from_utf8_lossy(&buffer[..size]).into_owned()),
+                    ),
                 }
             }
         });
