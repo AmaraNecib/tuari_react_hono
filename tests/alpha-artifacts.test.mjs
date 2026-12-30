@@ -57,14 +57,47 @@ test('check acceptance gathers every API page before selecting the newest app ch
     calls.push({ url, options });
     assert.ok(options.signal instanceof AbortSignal, 'GitHub fetch needs an abort signal');
     assert.equal(options.signal.aborted, false);
-    return calls.length === 1
+    const page = new URL(url).searchParams.get('page');
+    return page === '1'
       ? { ok: true, status: 200, json: async () => ({ check_runs: firstPage }) }
       : { ok: true, status: 200, json: async () => ({ check_runs: [{ ...olderSuccess, id: 101, conclusion: 'failure' }] }) };
   };
   await assert.rejects(hasSuccessfulCurrentCiAcceptance({ sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl }), /no successful newest/);
-  assert.equal(calls.length, 2);
-  assert.match(calls[0].url, /page=1$/);
-  assert.match(calls[1].url, /page=2$/);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(({ url }) => new URL(url).searchParams.get('page')), ['1', '2', '1']);
+});
+
+test('a CI acceptance inserted between pages cannot leave an older success accepted', async () => {
+  const olderSuccess = { id: 100, name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'success' };
+  const newerFailure = { id: 101, name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'failure' };
+  const initialPage = Array.from({ length: 100 }, (_, id) => ({ id: id + 1, name: 'other check', app: { id: 15368 } }));
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal);
+    const page = Number(new URL(url).searchParams.get('page'));
+    if (calls.length === 1) return { ok: true, status: 200, json: async () => ({ check_runs: initialPage }) };
+    if (page === 1) return { ok: true, status: 200, json: async () => ({ check_runs: [newerFailure, ...initialPage.slice(0, 99)] }) };
+    return { ok: true, status: 200, json: async () => ({ check_runs: [olderSuccess] }) };
+  };
+  await assert.rejects(hasSuccessfulCurrentCiAcceptance({ sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl }), /no successful newest/);
+  assert.deepEqual(calls.map(({ url }) => new URL(url).searchParams.get('page')), ['1', '2', '1', '1', '2', '1']);
+});
+
+test('repeated pagination drift fails closed after one bounded retry', async () => {
+  let pageOneReads = 0;
+  const fetchImpl = async (url, options) => {
+    assert.ok(options.signal instanceof AbortSignal);
+    const page = new URL(url).searchParams.get('page');
+    if (page !== '1') return { ok: true, status: 200, json: async () => ({ check_runs: [] }) };
+    pageOneReads += 1;
+    return { ok: true, status: 200, json: async () => ({ check_runs: [
+      { id: pageOneReads, name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'success' },
+      ...Array.from({ length: 99 }, (_, id) => ({ id: id + 10, name: 'other check', app: { id: 15368 } })),
+    ] }) };
+  };
+  await assert.rejects(hasSuccessfulCurrentCiAcceptance({ sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl }), /list changed during pagination/);
+  assert.equal(pageOneReads, 4);
 });
 
 test('tag creation is one POST to a new ref and never updates a collision', async () => {
@@ -188,6 +221,12 @@ test('staging copies only the exact installer and portable ZIP and hashes manife
   assert.equal(readFileSync(path.join(output, 'manifest.json'), 'utf8').includes('must-not-stage'), false);
 });
 
+function assertAlphaControlRevisionGuards(workflow) {
+  assert.match(workflow, /if \(\$env:ALPHA_REF -ne 'refs\/heads\/main'\)/);
+  assert.match(workflow, /git -C workflow rev-parse HEAD/);
+  assert.match(workflow, /\$controlSha -ne \$env:ALPHA_WORKFLOW_SHA/);
+}
+
 test('Alpha release is dispatch-only, builds read-only, and publishes only verified artifacts', () => {
   const workflow = readFileSync(new URL('../.github/workflows/alpha.yml', import.meta.url), 'utf8');
   assert.match(workflow, /workflow_dispatch:/);
@@ -200,6 +239,10 @@ test('Alpha release is dispatch-only, builds read-only, and publishes only verif
   assert.match(workflow, /node workflow\/scripts\/ci\/alpha-artifacts\.mjs validate/);
   assert.match(workflow, /node \.\.\/workflow\/scripts\/ci\/alpha-artifacts\.mjs check-ci/);
   assert.match(workflow, /git merge-base --is-ancestor \$env:ALPHA_SOURCE_SHA origin\/develop/);
+  assertAlphaControlRevisionGuards(workflow);
+  assert.throws(() => assertAlphaControlRevisionGuards(workflow.replace(
+    /if \(\$env:ALPHA_REF -ne 'refs\/heads\/main'\) \{ throw 'Dispatch this reviewed workflow from main only\.' \}/, '')));
+  assert.throws(() => assertAlphaControlRevisionGuards(workflow.replace(/\$controlSha -ne \$env:ALPHA_WORKFLOW_SHA/, '')));
   assert.doesNotMatch(workflow, /gh release delete|git push|git tag -d|contents:\s*write[\s\S]*?build:/i);
   assert.match(workflow, /create-draft/);
   assert.match(workflow, /gh release upload \$tag \$installer \$portable \$manifest/);

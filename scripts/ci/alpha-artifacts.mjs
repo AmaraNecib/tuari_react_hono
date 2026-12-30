@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const ALPHA_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*$/;
 const ACTIONS_APP_ID = 15368;
+const CI_SNAPSHOT_ATTEMPTS = 2;
+const CI_CHECKS_PAGE_LIMIT = 10;
 
 export function validateDispatchInputs(version, sourceSha) {
   if (typeof version !== 'string' || !ALPHA_VERSION.test(version)) {
@@ -86,20 +88,54 @@ async function githubApi(pathname, { repository, token, fetchImpl = fetch, metho
   });
 }
 
+function newestAcceptanceState(checkRuns) {
+  const runs = checkRuns.filter((check) =>
+    check?.name === 'CI acceptance' && check?.app?.id === ACTIONS_APP_ID && Number.isSafeInteger(check?.id));
+  if (runs.length === 0) return null;
+  const newest = runs.reduce((current, check) => check.id > current.id ? check : current);
+  return { id: newest.id, status: newest.status, conclusion: newest.conclusion };
+}
+
+function sameAcceptanceState(left, right) {
+  return left?.id === right?.id && left?.status === right?.status && left?.conclusion === right?.conclusion;
+}
+
+async function readCheckRunsPage({ sourceSha, page, repository, token, fetchImpl }) {
+  const response = await githubApi(`commits/${sourceSha}/check-runs?per_page=100&page=${page}`, { repository, token, fetchImpl });
+  if (!response.ok) throw new Error(`GitHub check-runs request failed with HTTP ${response.status}`);
+  const payload = await response.json();
+  if (!Array.isArray(payload?.check_runs)) throw new Error('GitHub check-runs response is malformed');
+  return payload.check_runs;
+}
+
 export async function hasSuccessfulCurrentCiAcceptance({ sourceSha, repository, token, fetchImpl = fetch }) {
-  const checkRuns = [];
-  for (let page = 1; ; page += 1) {
-    const response = await githubApi(`commits/${sourceSha}/check-runs?per_page=100&page=${page}`, { repository, token, fetchImpl });
-    if (!response.ok) throw new Error(`GitHub check-runs request failed with HTTP ${response.status}`);
-    const payload = await response.json();
-    if (!Array.isArray(payload?.check_runs)) throw new Error('GitHub check-runs response is malformed');
-    checkRuns.push(...payload.check_runs);
-    if (payload.check_runs.length < 100) break;
+  for (let attempt = 1; attempt <= CI_SNAPSHOT_ATTEMPTS; attempt += 1) {
+    const checkRuns = [];
+    let initialFirstPageState;
+    let complete = false;
+    for (let page = 1; page <= CI_CHECKS_PAGE_LIMIT; page += 1) {
+      const runs = await readCheckRunsPage({ sourceSha, page, repository, token, fetchImpl });
+      if (page === 1) initialFirstPageState = newestAcceptanceState(runs);
+      checkRuns.push(...runs);
+      if (runs.length < 100) {
+        complete = true;
+        break;
+      }
+    }
+    if (!complete) throw new Error('GitHub check-runs pagination exceeded the bounded page limit');
+
+    const confirmedFirstPage = await readCheckRunsPage({ sourceSha, page: 1, repository, token, fetchImpl });
+    const confirmedState = newestAcceptanceState(confirmedFirstPage);
+    if (!sameAcceptanceState(initialFirstPageState, confirmedState)) {
+      if (attempt < CI_SNAPSHOT_ATTEMPTS) continue;
+      throw new Error('CI acceptance check-run list changed during pagination; refusing an unstable snapshot');
+    }
+    if (!hasCurrentCiAcceptance(checkRuns)) {
+      throw new Error(`source SHA ${sourceSha} has no successful newest CI acceptance check from GitHub Actions app ${ACTIONS_APP_ID}`);
+    }
+    return true;
   }
-  if (!hasCurrentCiAcceptance(checkRuns)) {
-    throw new Error(`source SHA ${sourceSha} has no successful newest CI acceptance check from GitHub Actions app ${ACTIONS_APP_ID}`);
-  }
-  return true;
+  throw new Error('CI acceptance check-run snapshot could not be stabilized');
 }
 
 export async function createAlphaTagAtSource({ version, sourceSha, repository, token, fetchImpl = fetch }) {
