@@ -24,6 +24,53 @@ const API_STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+pub(super) struct PortableStartupGuard {
+    child: Option<Child>,
+    lock: Option<std::fs::File>,
+}
+
+impl PortableStartupGuard {
+    pub(super) fn new(child: Child, lock: Option<std::fs::File>) -> Self {
+        Self {
+            child: Some(child),
+            lock,
+        }
+    }
+
+    pub(super) fn abort(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            stop_child_process(child);
+        }
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("startup guard owns its child")
+    }
+
+    fn release_child(mut self) -> Child {
+        self.child.take().expect("startup guard owns its child")
+    }
+
+    #[cfg(test)]
+    pub(super) fn child_is_reaped(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+            .is_some()
+    }
+
+    fn into_parts(mut self) -> (Option<Child>, Option<std::fs::File>) {
+        (self.child.take(), self.lock.take())
+    }
+}
+
+impl Drop for PortableStartupGuard {
+    fn drop(&mut self) {
+        self.abort();
+        self.lock.take();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ApiRuntime {
     child: Mutex<Option<Child>>,
@@ -31,7 +78,8 @@ pub(super) struct ApiRuntime {
 }
 
 impl ApiRuntime {
-    pub(super) fn with_portable_child(child: Option<Child>, lock: Option<std::fs::File>) -> Self {
+    pub(super) fn with_portable_guard(guard: Option<PortableStartupGuard>) -> Self {
+        let (child, lock) = guard.map_or((None, None), PortableStartupGuard::into_parts);
         Self {
             child: Mutex::new(child),
             _portable_lock: lock,
@@ -57,10 +105,12 @@ impl ApiRuntime {
 
 impl Drop for ApiRuntime {
     fn drop(&mut self) {
-        if let Ok(child) = self.child.get_mut() {
-            if let Some(mut child) = child.take() {
-                stop_child_process(&mut child);
-            }
+        let child = self
+            .child
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(mut child) = child.take() {
+            stop_child_process(&mut child);
         }
     }
 }
@@ -191,6 +241,9 @@ fn ensure_ready(
 }
 
 fn stop_child_process(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = Command::new("taskkill")
@@ -205,6 +258,7 @@ fn stop_child_process(child: &mut Child) {
     {
         let _ = child.kill();
     }
+    let _ = child.wait();
 }
 
 fn wait_for_api_ready(child: &mut Child, server_log_path: &Path, port: u16) -> Result<(), String> {
@@ -396,10 +450,12 @@ pub(super) fn spawn_portable_api_process(
         }
     }
 
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|error| format!("Failed to launch Portable API process: {error}"))?;
-    let stdout = child
+    let mut startup = PortableStartupGuard::new(child, None);
+    let stdout = startup
+        .child_mut()
         .stdout
         .take()
         .ok_or("Portable API stdout was not piped")?;
@@ -415,7 +471,7 @@ pub(super) fn spawn_portable_api_process(
             }
         }
     });
-    if let Some(mut stderr) = child.stderr.take() {
+    if let Some(mut stderr) = startup.child_mut().stderr.take() {
         std::thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
             loop {
@@ -433,13 +489,12 @@ pub(super) fn spawn_portable_api_process(
     let port = receiver
         .recv_timeout(API_STARTUP_TIMEOUT)
         .map_err(|error| {
-            stop_child_process(&mut child);
             format!("Portable API did not announce its bound loopback port: {error}")
         })?;
-    ensure_ready(&mut child, |child| {
+    ensure_ready(startup.child_mut(), |child| {
         wait_for_api_ready(child, &log_path, port)
     })?;
-    Ok((child, port))
+    Ok((startup.release_child(), port))
 }
 
 fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
@@ -588,6 +643,35 @@ mod tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn context_configuration_failure_reaps_child_before_unlocking_portable_root() {
+        let root =
+            std::env::temp_dir().join(format!("tuari-portable-guard-{}", rand::random::<u64>()));
+        let mut guard = PortableStartupGuard::new(
+            child(),
+            Some(crate::acquire_portable_instance_lock(&root).unwrap()),
+        );
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(
+            "default-src 'self'".to_string(),
+        ));
+
+        let error = crate::configure_portable_context_guarded(&mut context, 49321, &mut guard)
+            .expect_err("invalid CSP must abort pre-runtime child ownership");
+
+        assert!(error.contains("loopback API sources"));
+        assert!(
+            guard.child_is_reaped(),
+            "the owned helper child must be waited on"
+        );
+        assert!(crate::acquire_portable_instance_lock(&root).is_err());
+        drop(guard);
+        let reacquired = crate::acquire_portable_instance_lock(&root)
+            .expect("the root lock is released after child cleanup");
+        drop(reacquired);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

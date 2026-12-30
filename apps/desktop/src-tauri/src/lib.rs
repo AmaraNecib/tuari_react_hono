@@ -280,9 +280,9 @@ pub mod trust;
 
 #[path = "commands/api_runtime.rs"]
 mod api_runtime;
-use api_runtime::ApiRuntime;
 #[cfg(test)]
 use api_runtime::{configure_api_child_environment, prepare_api_temp_directory};
+use api_runtime::{ApiRuntime, PortableStartupGuard};
 
 struct RuntimeSecrets {
     better_auth_secret: String,
@@ -1694,6 +1694,20 @@ fn configure_portable_context<R: tauri::Runtime>(
     Ok(())
 }
 
+fn configure_portable_context_guarded<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+    port: u16,
+    startup: &mut PortableStartupGuard,
+) -> Result<(), String> {
+    match configure_portable_context(context, port) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            startup.abort();
+            Err(error)
+        }
+    }
+}
+
 fn portable_profile_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("webview")
 }
@@ -2280,7 +2294,7 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
-    let mut prestarted_portable_child = None;
+    let mut prestarted_portable_guard = None;
     let mut portable_instance_lock = None;
     if let Some(data_dir) = resolve_portable_data_dir()
         .expect("Failed to determine Portable storage context")
@@ -2307,20 +2321,18 @@ pub fn run() {
             .expect("portable executable directory is unavailable");
         let (child, port) = api_runtime::spawn_portable_api_process(&executable_dir, &data_dir)
             .expect("Portable API failed to start safely");
+        let mut startup = PortableStartupGuard::new(child, portable_instance_lock.take());
         RUNTIME_API_PORT
             .set(port)
             .expect("Portable API port was initialized more than once");
 
-        configure_portable_context(&mut context, port)
+        configure_portable_context_guarded(&mut context, port, &mut startup)
             .expect("Portable window security configuration failed");
-        prestarted_portable_child = Some(child);
+        prestarted_portable_guard = Some(startup);
     }
 
     tauri::Builder::default()
-        .manage(ApiRuntime::with_portable_child(
-            prestarted_portable_child,
-            portable_instance_lock,
-        ))
+        .manage(ApiRuntime::with_portable_guard(prestarted_portable_guard))
         .plugin(tauri_plugin_dialog::init())
         .manage(DownloadState::new())
         .manage(AppReadyState::new())

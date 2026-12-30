@@ -127,27 +127,72 @@ async function createSupportedSettlementOverHttp(run: Running, token: string) {
   return { invoiceId: invoice.id, paymentId: payment.id, confirmInput, confirmed: confirmResponse.body.json };
 }
 
+async function signIn(run: Running, phoneNumber: string, password: string) {
+  const response = await fetch(`${run.base}/api/auth/sign-in/phone-number`, {
+    method: "POST",
+    headers: { origin: "https://tauri.localhost", "content-type": "application/json" },
+    body: JSON.stringify({ phoneNumber, password, rememberMe: false }),
+  });
+  return {
+    status: response.status,
+    body: await response.json() as {
+      code?: string;
+      token?: string;
+      user?: { id: string; name: string; phoneNumber: string };
+    },
+  };
+}
+
+async function bootstrapUser(run: Running, name: string, phone: string) {
+  const response = await rpc(run, "authBootstrap", { name, phone, password: "password123" });
+  expect(response.status).toBe(200);
+  expect(response.body.json).toMatchObject({ success: true });
+  return (response.body.json as { item: { id: string } }).item;
+}
+
 describe("normal API entry", { timeout: 60_000 }, () => {
-  it("assigns distinct ports to separate Portable roots", async () => {
-    const first = await launch(workspace(), "", "sqlite", "env", true);
-    const second = await launch(workspace(), "", "sqlite", "env", true);
+  it("keeps durable bootstrap users isolated between Portable roots and across restart", async () => {
+    const firstDirectory = workspace();
+    const secondDirectory = workspace();
+    let first = await launch(firstDirectory, "", "sqlite", "env", true);
+    const second = await launch(secondDirectory, "", "sqlite", "env", true);
     await Promise.all([ready(first), ready(second)]);
     expect(first.port).toBeGreaterThan(0);
     expect(second.port).toBeGreaterThan(0);
     expect(first.port).not.toBe(second.port);
+
+    const firstUser = await bootstrapUser(first, "Portable root one", "0612345601");
+    const secondUser = await bootstrapUser(second, "Portable root two", "0612345602");
+    const firstLogin = await signIn(first, "0612345601", "password123");
+    const secondLogin = await signIn(second, "0612345602", "password123");
+    expect(firstLogin.status).toBe(200);
+    expect(firstLogin.body.user).toMatchObject({ id: firstUser.id, name: "Portable root one" });
+    expect(secondLogin.status).toBe(200);
+    expect(secondLogin.body.user).toMatchObject({ id: secondUser.id, name: "Portable root two" });
+
+    const crossRootLogin = await signIn(first, "0612345602", "password123");
+    expect(crossRootLogin.status).toBe(401);
+    expect(crossRootLogin.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
+
+    await stop(first);
+    first = await launch(firstDirectory, "", "sqlite", "env", true);
+    await ready(first);
+    const reopenedLogin = await signIn(first, "0612345601", "password123");
+    expect(reopenedLogin.status).toBe(200);
+    expect(reopenedLogin.body.user).toMatchObject({ id: firstUser.id, name: "Portable root one" });
+    const stillMissingOtherRootUser = await signIn(first, "0612345602", "password123");
+    expect(stillMissingOtherRootUser.status).toBe(401);
+    expect(stillMissingOtherRootUser.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
   });
 
-  it("binds an OS-selected Portable loopback port and serves auth over that exact port", async () => {
+  it("binds an OS-selected Portable loopback port and reaches the wrong-password handler", async () => {
     const run = await launch(workspace(), "", "sqlite", "env", true);
     await ready(run);
     expect(run.port).toBeGreaterThan(0);
-    const response = await fetch(`${run.base}/api/auth/sign-in/phone-number`, {
-      method: "POST",
-      headers: { origin: "https://tauri.localhost", "content-type": "application/json" },
-      body: JSON.stringify({ phoneNumber: "0555123999", password: "wrong-password", rememberMe: false }),
-    });
-    expect(response.status).toBeGreaterThanOrEqual(400);
-    expect(response.status).toBeLessThan(500);
+    await bootstrapUser(run, "Portable auth owner", "0612345603");
+    const response = await signIn(run, "0612345603", "wrong-password");
+    expect(response.status).toBe(401);
+    expect(response.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
   });
   it.each([["", "env"], ["normal-key-558", "env"], ["config-only-key-558", "file"]] as const)("boots empty file, authenticates HTTP and reopens exact state (%s, %s)", async (key, keySource) => {
     const directory = workspace();
