@@ -221,6 +221,57 @@ test('staging copies only the exact installer and portable ZIP and hashes manife
   assert.equal(readFileSync(path.join(output, 'manifest.json'), 'utf8').includes('must-not-stage'), false);
 });
 
+test('release bundle validation rejects each artifact and run identity mismatch independently', () => {
+  const version = '1.0.0-alpha.1';
+  const sourceSha = sha;
+  const workflowSha = 'b'.repeat(40);
+  const runId = '77';
+  const runAttempt = '1';
+  const serverUrl = 'https://github.com';
+  const repository = 'AmaraNecib/tuari_react_hono';
+  const files = [
+    { name: `tuari-${version}-setup.exe`, size: 12, sha256: createHash('sha256').update('installer-01').digest('hex') },
+    { name: `tuari-${version}-portable.zip`, size: 10, sha256: createHash('sha256').update('portable-1').digest('hex') },
+  ];
+  const manifest = {
+    format: 1, version, sourceSha, workflowSha, repository, runId, runAttempt,
+    runUrl: `${serverUrl}/${repository}/actions/runs/${runId}/attempts/${runAttempt}`,
+    files,
+  };
+  const artifacts = new Map([
+    [files[0].name, Buffer.from('installer-01')],
+    [files[1].name, Buffer.from('portable-1')],
+  ]);
+  const validate = (overrides = {}) => validateReleaseBundle({
+    manifest: structuredClone(manifest), artifacts: new Map(artifacts), version, sourceSha, workflowSha,
+    runId, runAttempt, serverUrl, repository, ...overrides,
+  });
+
+  assert.doesNotThrow(() => validate());
+
+  const changedBytes = new Map(artifacts);
+  changedBytes.set(files[0].name, Buffer.from('installer-02'));
+  assert.throws(() => validate({ artifacts: changedBytes }), /SHA-256/);
+
+  const wrongSize = structuredClone(manifest);
+  wrongSize.files[0].size += 1;
+  assert.throws(() => validate({ manifest: wrongSize }), /size/);
+
+  const wrongHash = structuredClone(manifest);
+  wrongHash.files[0].sha256 = '0'.repeat(64);
+  assert.throws(() => validate({ manifest: wrongHash }), /SHA-256/);
+
+  for (const [field, value] of [
+    ['workflowSha', 'c'.repeat(40)], ['runId', '78'], ['runAttempt', '2'],
+    ['repository', 'AmaraNecib/other-repo'],
+    ['runUrl', `${serverUrl}/${repository}/actions/runs/78/attempts/1`],
+  ]) {
+    const wrongIdentity = structuredClone(manifest);
+    wrongIdentity[field] = value;
+    assert.throws(() => validate({ manifest: wrongIdentity }), /identity/, field);
+  }
+});
+
 function assertAlphaControlRevisionGuards(workflow) {
   assert.match(workflow, /if \(\$env:ALPHA_REF -ne 'refs\/heads\/main'\)/);
   assert.match(workflow, /git -C workflow rev-parse HEAD/);
@@ -256,6 +307,13 @@ test('Alpha release is dispatch-only, builds read-only, and publishes only verif
   assert.match(workflow, /ALPHA_PREVIOUS_LATEST_TAG: \$\{\{ steps\.latest\.outputs\.tag \}\}/);
   assert.doesNotMatch(workflow, /published\.make_latest/);
   assert.match(workflow, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
+  const publishStart = workflow.search(/^  publish:/m);
+  assert.notEqual(publishStart, -1, 'publisher job must exist');
+  const publishJob = workflow.slice(publishStart);
+  const publishActionRefs = [...publishJob.matchAll(/^ {8}uses:\s+([^\s#]+)/gm)].map(([, ref]) => ref);
+  assert.ok(publishActionRefs.length > 0, 'publisher must declare its actions');
+  assert.ok(publishActionRefs.every((ref) => /@[0-9a-f]{40}$/.test(ref)),
+    `every publisher action must use an immutable full commit SHA: ${publishActionRefs.join(', ')}`);
   assert.match(workflow, /retention-days:\s*7/);
   assert.ok(workflow.indexOf('Run installer smoke test') < workflow.indexOf('Upload verified release bundle'));
   assert.ok(workflow.indexOf('Upload verified release bundle') < workflow.indexOf('publish:'));
