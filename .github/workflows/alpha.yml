@@ -1,0 +1,327 @@
+name: V1 Alpha release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA on develop with successful current CI acceptance
+        required: true
+        type: string
+      version:
+        description: Alpha SemVer version
+        required: true
+        default: 1.0.0-alpha.1
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: alpha-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify V1 Alpha
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - name: Check out workflow control revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          path: workflow
+
+      - name: Validate dispatch inputs and workflow ref
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_WORKFLOW_SHA: ${{ github.sha }}
+          ALPHA_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ALPHA_REF -ne 'refs/heads/main') { throw 'Dispatch this reviewed workflow from main only.' }
+          $controlSha = (git -C workflow rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $controlSha -ne $env:ALPHA_WORKFLOW_SHA) { throw 'Workflow control checkout does not match github.sha.' }
+          node workflow/scripts/ci/alpha-artifacts.mjs validate
+          if ($LASTEXITCODE -ne 0) { throw "Dispatch input validation failed with exit code $LASTEXITCODE" }
+
+      - name: Check out requested source revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: source
+
+      - name: Verify exact source identity and develop ancestry
+        shell: pwsh
+        working-directory: source
+        env:
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actualSha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed with exit code $LASTEXITCODE" }
+          if ($actualSha -ne $env:ALPHA_SOURCE_SHA) { throw "Checked out $actualSha, requested $env:ALPHA_SOURCE_SHA" }
+          git fetch --no-tags origin '+refs/heads/develop:refs/remotes/origin/develop'
+          if ($LASTEXITCODE -ne 0) { throw "Fetching develop failed with exit code $LASTEXITCODE" }
+          git merge-base --is-ancestor $env:ALPHA_SOURCE_SHA origin/develop
+          if ($LASTEXITCODE -ne 0) { throw 'Requested source SHA is not reachable from origin/develop.' }
+
+      - name: Check current CI acceptance
+        shell: pwsh
+        working-directory: source
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node ../workflow/scripts/ci/alpha-artifacts.mjs check-ci
+          if ($LASTEXITCODE -ne 0) { throw "Current CI acceptance check failed with exit code $LASTEXITCODE" }
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source/apps/desktop/src-tauri
+
+      - name: Install locked dependencies
+        working-directory: source
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared contracts
+        working-directory: source
+        timeout-minutes: 5
+        run: pnpm --filter @tuari/contracts build
+
+      - name: Verify SQLCipher encryption proof
+        working-directory: source
+        timeout-minutes: 5
+        run: pnpm check:sqlcipher-proof
+
+      - name: Patch app version in this ephemeral checkout
+        shell: pwsh
+        working-directory: source
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $configPath = 'apps/desktop/src-tauri/tauri.conf.json'
+          $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+          $config.version = $env:ALPHA_VERSION
+          $json = $config | ConvertTo-Json -Depth 30
+          [System.IO.File]::WriteAllText((Join-Path $PWD $configPath), "$json`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Build desktop app
+        working-directory: source
+        timeout-minutes: 25
+        run: pnpm --filter @tuari/desktop build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+
+      - name: Build portable package
+        working-directory: source
+        timeout-minutes: 5
+        run: pnpm --filter @tuari/desktop portable:only
+
+      - name: Stage exact alpha artifacts and manifest
+        shell: pwsh
+        working-directory: source
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_WORKFLOW_SHA: ${{ github.sha }}
+          ALPHA_BUNDLE_ROOT: apps/desktop/src-tauri/target/release/bundle
+          ALPHA_OUTPUT_DIR: ${{ runner.temp }}/tuari-alpha-artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node ../workflow/scripts/ci/alpha-artifacts.mjs stage
+          if ($LASTEXITCODE -ne 0) { throw "Artifact staging failed with exit code $LASTEXITCODE" }
+
+      - name: Run installer smoke test
+        timeout-minutes: 5
+        shell: pwsh
+        working-directory: source
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_OUTPUT_DIR: ${{ runner.temp }}/tuari-alpha-artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-portable.zip"
+          $installerPath = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-setup.exe"
+          node scripts/smoke/installer-smoke.mjs --zip $zipPath --installer $installerPath --timeout-ms 90000
+          if ($LASTEXITCODE -ne 0) { throw "Installer smoke failed with exit code $LASTEXITCODE" }
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tuari-alpha-${{ inputs.version }}-${{ inputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-alpha-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish immutable Alpha prerelease
+    needs: build
+    if: ${{ needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out workflow control revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Download exact run-scoped release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tuari-alpha-${{ inputs.version }}-${{ inputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-alpha-artifacts
+
+      - name: Validate run identity and artifact hashes
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_WORKFLOW_SHA: ${{ github.sha }}
+          ALPHA_RUN_ID: ${{ github.run_id }}
+          ALPHA_RUN_ATTEMPT: ${{ github.run_attempt }}
+          ALPHA_OUTPUT_DIR: ${{ runner.temp }}/tuari-alpha-artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs verify-bundle
+          if ($LASTEXITCODE -ne 0) { throw "Run bundle verification failed with exit code $LASTEXITCODE" }
+
+      - name: Refuse an existing Alpha tag or release
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs check-collision
+          if ($LASTEXITCODE -ne 0) { throw "Alpha collision check failed with exit code $LASTEXITCODE" }
+
+      - name: Capture current latest release tag
+        id: latest
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs capture-latest
+          if ($LASTEXITCODE -ne 0) { throw "Latest release capture failed with exit code $LASTEXITCODE" }
+
+      - name: Create the new Alpha tag at the verified source
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs create-tag
+          if ($LASTEXITCODE -ne 0) { throw "Creating the new Alpha tag failed with exit code $LASTEXITCODE" }
+
+      - name: Create draft Alpha prerelease
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ALPHA_RELEASE_NOTES: |
+            This is a V1 Alpha trial build for owner testing. It is not a completed V1 or production acceptance.
+
+            The Windows installer is unsigned. The installer smoke test checks the portable app launch, sidecar health, fresh trial database, and licensed trial handoff. It does not test the WebView2 UI or install the NSIS installer. The encrypted-database path requires a signed license with the encrypted_db entitlement and is not proven by this artifact.
+
+            No update package or auto-update trust is included. The manifest records SHA-256, sizes, source commit, workflow commit, and run URL.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs create-draft
+          if ($LASTEXITCODE -ne 0) { throw "Creating the draft Alpha prerelease failed with exit code $LASTEXITCODE" }
+
+      - name: Upload exact assets to the draft
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_OUTPUT_DIR: ${{ runner.temp }}/tuari-alpha-artifacts
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:ALPHA_VERSION"
+          $installer = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-setup.exe"
+          $portable = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-portable.zip"
+          $manifest = Join-Path $env:ALPHA_OUTPUT_DIR 'manifest.json'
+          & gh release upload $tag $installer $portable $manifest
+          if ($LASTEXITCODE -ne 0) { throw "Uploading exact Alpha assets failed with exit code $LASTEXITCODE" }
+
+      - name: Verify draft tag and uploaded assets
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_WORKFLOW_SHA: ${{ github.sha }}
+          ALPHA_RUN_ID: ${{ github.run_id }}
+          ALPHA_RUN_ATTEMPT: ${{ github.run_attempt }}
+          ALPHA_OUTPUT_DIR: ${{ runner.temp }}/alpha-release-verify
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:ALPHA_VERSION"
+          node scripts/ci/alpha-artifacts.mjs verify-tag
+          if ($LASTEXITCODE -ne 0) { throw "Created Alpha tag does not point to requested source ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Path $env:ALPHA_OUTPUT_DIR | Out-Null
+          $installerName = "tuari-$env:ALPHA_VERSION-setup.exe"
+          $portableName = "tuari-$env:ALPHA_VERSION-portable.zip"
+          & gh release download $tag --dir $env:ALPHA_OUTPUT_DIR --pattern $installerName --pattern $portableName --pattern manifest.json
+          if ($LASTEXITCODE -ne 0) { throw "Draft Alpha asset download failed with exit code $LASTEXITCODE" }
+          node scripts/ci/alpha-artifacts.mjs verify-bundle
+          if ($LASTEXITCODE -ne 0) { throw "Uploaded Alpha asset verification failed with exit code $LASTEXITCODE" }
+
+      - name: Publish validated draft without changing latest release
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_PREVIOUS_LATEST_TAG: ${{ steps.latest.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs publish-draft
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the validated Alpha prerelease failed with exit code $LASTEXITCODE" }
