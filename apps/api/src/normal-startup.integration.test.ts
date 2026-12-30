@@ -24,8 +24,8 @@ async function freePort() {
   return port;
 }
 function workspace() { return mkdtempSync(join(tmpdir(), "tuari-normal-startup-")); }
-async function launch(directory: string, key = "", adapter = "sqlite", keySource: "env" | "file" = "env") {
-  const port = await freePort();
+async function launch(directory: string, key = "", adapter = "sqlite", keySource: "env" | "file" = "env", portable = false) {
+  let port = portable ? 0 : await freePort();
   const databasePath = join(directory, "application.sqlite");
   // Exercise config-file loading as the desktop does. Explicit env values
   // isolate the child from developer configuration and credentials.
@@ -36,6 +36,11 @@ async function launch(directory: string, key = "", adapter = "sqlite", keySource
     APP_DB_KEY: key, APP_BACKUPS_ROOT: join(directory, "backups"), DB_ADAPTER: adapter,
     BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", BOOTSTRAP_SETUP_KEY: "",
     API_PORT: String(port), API_HOST: "127.0.0.1", WEB_PORT: "3000", TUARI_LICENSE_STATUS: "trial" };
+  if (portable) {
+    environment.TUARI_PORTABLE_RUNTIME = "1";
+    environment.TUARI_PORTABLE_STARTUP_TOKEN = "8b26a1d5c0e7493fa2e1c6d7049b358f";
+    environment.BETTER_AUTH_URL = "http://127.0.0.1";
+  }
   if (keySource === "file") delete environment.APP_DB_KEY;
   const child = spawn(process.env.TUARI_STARTUP_NODE ?? process.execPath, process.env.TUARI_STARTUP_BUNDLE
     ? [process.env.TUARI_STARTUP_BUNDLE]
@@ -45,15 +50,24 @@ async function launch(directory: string, key = "", adapter = "sqlite", keySource
   });
   children.push(child);
   let output = "";
-  child.stdout!.on("data", data => { output += String(data); });
+  child.stdout!.on("data", data => {
+    const chunk = String(data);
+    output += chunk;
+    const announced = output.match(/TUARI_PORTABLE_BOUND_PORT=(\d+):[a-fA-F0-9]{32}/)?.[1];
+    if (announced) port = Number(announced);
+  });
   child.stderr!.on("data", data => { output += String(data); });
   const exit = once(child, "exit");
-  return { child, exit, databasePath, base: `http://127.0.0.1:${port}`, output: () => output };
+  return { child, exit, databasePath, get base() { return `http://127.0.0.1:${port}`; }, get port() { return port; }, output: () => output };
 }
 type Running = Awaited<ReturnType<typeof launch>>;
 async function ready(run: Running) {
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline && run.child.exitCode === null) {
+    if (run.port === 0) {
+      await new Promise(done => setTimeout(done, 50));
+      continue;
+    }
     try { const response = await fetch(run.base + "/health"); if (response.ok) { expect(await response.json()).toEqual({ status: "ok" }); return; } } catch { /* Server has not bound yet. */ }
     await new Promise(done => setTimeout(done, 50));
   }
@@ -114,6 +128,27 @@ async function createSupportedSettlementOverHttp(run: Running, token: string) {
 }
 
 describe("normal API entry", { timeout: 60_000 }, () => {
+  it("assigns distinct ports to separate Portable roots", async () => {
+    const first = await launch(workspace(), "", "sqlite", "env", true);
+    const second = await launch(workspace(), "", "sqlite", "env", true);
+    await Promise.all([ready(first), ready(second)]);
+    expect(first.port).toBeGreaterThan(0);
+    expect(second.port).toBeGreaterThan(0);
+    expect(first.port).not.toBe(second.port);
+  });
+
+  it("binds an OS-selected Portable loopback port and serves auth over that exact port", async () => {
+    const run = await launch(workspace(), "", "sqlite", "env", true);
+    await ready(run);
+    expect(run.port).toBeGreaterThan(0);
+    const response = await fetch(`${run.base}/api/auth/sign-in/phone-number`, {
+      method: "POST",
+      headers: { origin: "https://tauri.localhost", "content-type": "application/json" },
+      body: JSON.stringify({ phoneNumber: "0555123999", password: "wrong-password", rememberMe: false }),
+    });
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+  });
   it.each([["", "env"], ["normal-key-558", "env"], ["config-only-key-558", "file"]] as const)("boots empty file, authenticates HTTP and reopens exact state (%s, %s)", async (key, keySource) => {
     const directory = workspace();
     writeFileSync(join(directory, "application.sqlite"), "");

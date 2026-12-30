@@ -3,13 +3,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{copy, create_dir_all, read_to_string, remove_file, write, File};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use crate::update::{UpdateProvider, UpdateStrategy};
 
 const API_HOST: &str = "127.0.0.1";
 const API_PORT: u16 = 4318;
+static RUNTIME_API_PORT: OnceLock<u16> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static PORTABLE_WEBVIEW_STORE_ID: OnceLock<[u8; 16]> = OnceLock::new();
+
+fn runtime_api_port() -> u16 {
+    *RUNTIME_API_PORT.get_or_init(|| API_PORT)
+}
 const ALLOWED_ORIGINS: &str =
   "http://localhost:1420,http://127.0.0.1:1420,http://tauri.localhost,https://tauri.localhost,tauri://localhost";
 const BETTER_AUTH_SECRET_BYTES: usize = 48;
@@ -284,6 +291,7 @@ struct RuntimeSecrets {
 
 struct DesktopAuthRuntimeState {
     session: Mutex<Option<DesktopAuthSession>>,
+    persistent_token_store: SecretStore,
 }
 
 /// Tracks the DB encryption key rotation so a failed rekey can roll the
@@ -410,10 +418,14 @@ struct DesktopErrorResponse {
     message: Option<String>,
 }
 
+fn runtime_api_base_url(port: u16) -> String {
+    format!("http://{API_HOST}:{port}")
+}
+
 #[tauri::command]
 fn get_runtime_config(_app: AppHandle) -> Result<RuntimeConfig, String> {
     Ok(RuntimeConfig {
-        api_base_url: format!("http://{API_HOST}:{API_PORT}"),
+        api_base_url: runtime_api_base_url(runtime_api_port()),
     })
 }
 
@@ -426,9 +438,16 @@ fn normalize_token(token: &str) -> Option<String> {
     }
 }
 
-fn desktop_auth_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(DESKTOP_AUTH_SERVICE, DESKTOP_AUTH_ACCOUNT)
-        .map_err(|error| format!("Failed to open desktop credential store: {error}"))
+fn resolve_desktop_auth_store(app: &AppHandle) -> Result<SecretStore, String> {
+    if let Some(data_dir) = resolve_portable_data_dir()? {
+        let secrets_dir = data_dir.join("runtime").join("secrets");
+        create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        restrict_dir_to_owner(&secrets_dir)?;
+        return Ok(SecretStore::file(secrets_dir));
+    }
+    let _ = app;
+    Ok(SecretStore::keyring(DESKTOP_AUTH_SERVICE))
 }
 
 fn get_desktop_runtime_auth_session(
@@ -456,38 +475,30 @@ fn clear_desktop_runtime_auth_session(
     Ok(())
 }
 
-fn get_desktop_auth_token() -> Result<Option<String>, String> {
-    let entry = desktop_auth_entry()?;
-
-    match entry.get_password() {
-        Ok(token) => Ok(normalize_token(&token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!(
-            "Failed to read the desktop auth token from secure storage: {error}"
-        )),
-    }
+fn get_desktop_auth_token(
+    state: &tauri::State<'_, DesktopAuthRuntimeState>,
+) -> Result<Option<String>, String> {
+    Ok(state
+        .persistent_token_store
+        .read(DESKTOP_AUTH_ACCOUNT)?
+        .as_deref()
+        .and_then(normalize_token))
 }
 
-fn set_desktop_auth_token(token: String) -> Result<(), String> {
-    let entry = desktop_auth_entry()?;
-
+fn set_desktop_auth_token(
+    token: String,
+    state: &tauri::State<'_, DesktopAuthRuntimeState>,
+) -> Result<(), String> {
     match normalize_token(&token) {
-        Some(token) => entry
-            .set_password(&token)
-            .map_err(|error| format!("Failed to persist the desktop auth token securely: {error}")),
-        None => clear_desktop_auth_token(),
+        Some(token) => state.persistent_token_store.write(DESKTOP_AUTH_ACCOUNT, &token),
+        None => clear_desktop_auth_token(state),
     }
 }
 
-fn clear_desktop_auth_token() -> Result<(), String> {
-    let entry = desktop_auth_entry()?;
-
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!(
-            "Failed to clear the desktop auth token from secure storage: {error}"
-        )),
-    }
+fn clear_desktop_auth_token(
+    state: &tauri::State<'_, DesktopAuthRuntimeState>,
+) -> Result<(), String> {
+    state.persistent_token_store.delete(DESKTOP_AUTH_ACCOUNT)
 }
 
 fn persist_desktop_auth_session(
@@ -502,14 +513,14 @@ fn persist_desktop_auth_session(
             set_desktop_runtime_auth_session(normalized_token.to_string(), remember_me, state)?;
 
             if remember_me {
-                set_desktop_auth_token(normalized_token.to_string())?;
+                set_desktop_auth_token(normalized_token.to_string(), state)?;
             } else {
-                clear_desktop_auth_token()?;
+                clear_desktop_auth_token(state)?;
             }
         }
         None => {
             clear_desktop_runtime_auth_session(state)?;
-            clear_desktop_auth_token()?;
+            clear_desktop_auth_token(state)?;
         }
     }
 
@@ -523,7 +534,7 @@ fn resolve_active_desktop_auth_session(
         return Ok(Some(runtime_session));
     }
 
-    let Some(stored_token) = get_desktop_auth_token()? else {
+    let Some(stored_token) = get_desktop_auth_token(state)? else {
         return Ok(None);
     };
 
@@ -552,7 +563,7 @@ fn resolve_api_url(path: &str) -> Result<String, String> {
         return Err("Desktop API bridge path contains invalid newline characters.".to_string());
     }
 
-    Ok(format!("http://{API_HOST}:{API_PORT}{normalized_path}"))
+    Ok(format!("{}{normalized_path}", runtime_api_base_url(runtime_api_port())))
 }
 
 fn matches_inventory_attachment_upload_path(path: &str) -> bool {
@@ -1351,7 +1362,10 @@ async fn start_update_download(
     }
 
     let total_bytes = response.content_length().unwrap_or(0);
-    let dest_dir = std::env::temp_dir().join("tuari-update");
+    let dest_dir = match resolve_portable_data_dir()? {
+        Some(data_dir) => data_dir.join("runtime").join("updates"),
+        None => std::env::temp_dir().join("tuari-update"),
+    };
     create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let dest_path = dest_dir.join("update-package.update");
 
@@ -1554,7 +1568,88 @@ fn resolve_legacy_tuari_dir(app: &AppHandle) -> Result<Option<PathBuf>, String> 
     }
 }
 
+fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
+    let runtime_dir = data_dir.join("runtime");
+    create_dir_all(&runtime_dir).map_err(|error| error.to_string())?;
+    let lock_path = runtime_dir.join("portable-instance.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .map_err(|error| format!("Failed to open Portable instance lock: {error}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+            return Err(
+                "This Portable data folder is already open in another process.".to_string(),
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            event: *mut c_void,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LockFileEx(
+                handle: *mut c_void,
+                flags: u32,
+                reserved: u32,
+                low: u32,
+                high: u32,
+                overlapped: *mut Overlapped,
+            ) -> i32;
+        }
+        const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
+        const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+        let mut overlapped = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        };
+        if unsafe {
+            LockFileEx(
+                file.as_raw_handle() as *mut c_void,
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        } == 0
+        {
+            return Err(
+                "This Portable data folder is already open in another process.".to_string(),
+            );
+        }
+    }
+
+    Ok(file)
+}
+
 fn resolve_private_runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(portable_data_dir) = resolve_portable_data_dir()? {
+        return Ok(portable_data_dir.join("runtime"));
+    }
+
     app.path()
         .app_data_dir()
         .or_else(|_| app.path().app_local_data_dir())
@@ -1564,6 +1659,85 @@ fn resolve_private_runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn resolve_secrets_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(resolve_private_runtime_dir(app)?.join("secrets"))
+}
+
+fn configure_portable_context<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+    port: u16,
+) -> Result<(), String> {
+    let csp = context
+        .config()
+        .app
+        .security
+        .csp
+        .as_ref()
+        .map(ToString::to_string)
+        .ok_or_else(|| "Portable CSP must be configured".to_string())?;
+    context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(
+        portable_csp_for_port(&csp, port)?,
+    ));
+    let dev_csp = context
+        .config()
+        .app
+        .security
+        .dev_csp
+        .as_ref()
+        .map(ToString::to_string);
+    if let Some(dev_csp) = dev_csp {
+        context.config_mut().app.security.dev_csp = Some(tauri::utils::config::Csp::Policy(
+            portable_csp_for_port(&dev_csp, port)?,
+        ));
+    }
+    for window in &mut context.config_mut().app.windows {
+        window.create = false;
+    }
+    Ok(())
+}
+
+fn portable_profile_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("webview")
+}
+
+fn portable_csp_for_port(csp: &str, port: u16) -> Result<String, String> {
+    if port == 0 {
+        return Err("Portable API listener port must be nonzero.".to_string());
+    }
+    let loopback_ip = format!("http://127.0.0.1:{API_PORT}");
+    let loopback_name = format!("http://localhost:{API_PORT}");
+    let mut found_ip = false;
+    let mut found_name = false;
+    let selected = csp
+        .split_whitespace()
+        .map(|source| match source {
+            source if source == loopback_ip => {
+                found_ip = true;
+                format!("http://127.0.0.1:{port}")
+            }
+            source if source == loopback_name => {
+                found_name = true;
+                format!("http://localhost:{port}")
+            }
+            _ => source.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !found_ip || !found_name {
+        return Err("Portable CSP is missing the expected loopback API sources.".to_string());
+    }
+    Ok(selected)
+}
+
+fn portable_webview_store_id(data_dir: &Path) -> Result<[u8; 16], String> {
+    let secret_dir = data_dir.join("runtime").join("secrets");
+    create_dir_all(&secret_dir).map_err(|error| error.to_string())?;
+    let path = secret_dir.join("webview-store-id");
+    let value = load_or_create_secret_file(&path, 16)?;
+    let mut identifier = [0_u8; 16];
+    for (index, byte) in identifier.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|error| format!("Invalid Portable WebView store identifier: {error}"))?;
+    }
+    Ok(identifier)
 }
 
 fn to_sqlite_url(path: &Path) -> String {
@@ -1818,24 +1992,114 @@ fn load_or_create_secret(
 /// plaintext directory under the runtime secrets dir. Shared by
 /// `load_runtime_secrets` and the DB-key rotation commands so they operate
 /// on the SAME store instance.
+fn select_secret_store(
+    portable_data_dir: Option<PathBuf>,
+    installed_secrets_dir: PathBuf,
+    keyring_is_usable: impl FnOnce() -> bool,
+) -> SecretStore {
+    if let Some(portable_data_dir) = portable_data_dir {
+        return SecretStore::file(portable_data_dir.join("runtime").join("secrets"));
+    }
+
+    if keyring_is_usable() {
+        SecretStore::keyring(SECRETS_KEYRING_SERVICE)
+    } else {
+        SecretStore::file(installed_secrets_dir)
+    }
+}
+
 fn resolve_secret_store(app: &AppHandle) -> Result<SecretStore, String> {
+    // Decide Portable mode before creating or probing any OS credential entry.
+    let portable_data_dir = resolve_portable_data_dir()?;
     let secrets_dir = resolve_secrets_dir(app)?;
     create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
-    // The plaintext fallback must never be world-readable.
+    // The plaintext store must never be world-readable.
     #[cfg(unix)]
     restrict_dir_to_owner(&secrets_dir)?;
 
-    let keyring_store = SecretStore::keyring(SECRETS_KEYRING_SERVICE);
-    Ok(if keyring_store.is_usable() {
-        keyring_store
-    } else {
-        SecretStore::file(secrets_dir.clone())
+    Ok(select_secret_store(portable_data_dir, secrets_dir, || {
+        SecretStore::keyring(SECRETS_KEYRING_SERVICE).is_usable()
+    }))
+}
+
+fn reject_existing_portable_database_without_local_key(
+    store: &SecretStore,
+    database_paths: &[PathBuf],
+    encrypted_database: bool,
+) -> Result<(), String> {
+    if !encrypted_database {
+        return Ok(());
+    }
+    let Some(database_path) = database_paths.iter().find(|path| path.exists()) else {
+        return Ok(());
+    };
+    if !matches!(store, SecretStore::File { .. }) {
+        return Ok(());
+    }
+
+    let local_key = store.read(APP_DB_KEY_ACCOUNT)?;
+    if local_key
+        .as_deref()
+        .is_some_and(|secret| is_valid_secret(secret.trim(), APP_DB_KEY_BYTES))
+    {
+        return Ok(());
+    }
+
+    Err(format!(
+        "This Portable data folder contains an existing database but no valid local database key. The database was left unchanged. Use the supported migration process before opening this data folder: {}",
+        database_path.display()
+    ))
+}
+
+fn load_portable_runtime_secrets(
+    data_dir: &Path,
+    encrypted_database: bool,
+) -> Result<RuntimeSecrets, String> {
+    let secrets_dir = data_dir.join("runtime").join("secrets");
+    create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    restrict_dir_to_owner(&secrets_dir)?;
+
+    let store = SecretStore::file(secrets_dir.clone());
+    let project_dir = data_dir.join("projects").join("default");
+    let database_paths =
+        ["tuari.sqlite", "auth.sqlite", "app.sqlite"].map(|name| project_dir.join(name));
+    reject_existing_portable_database_without_local_key(
+        &store,
+        &database_paths,
+        encrypted_database,
+    )?;
+
+    let better_auth_secret = load_or_create_secret(
+        &store,
+        BETTER_AUTH_SECRET_ACCOUNT,
+        BETTER_AUTH_SECRET_BYTES,
+        &secrets_dir,
+    )?;
+    let app_db_key =
+        load_or_create_secret(&store, APP_DB_KEY_ACCOUNT, APP_DB_KEY_BYTES, &secrets_dir)?;
+
+    Ok(RuntimeSecrets {
+        better_auth_secret,
+        app_db_key,
     })
 }
 
 fn load_runtime_secrets(app: &AppHandle) -> Result<RuntimeSecrets, String> {
     let store = resolve_secret_store(app)?;
     let secrets_dir = resolve_secrets_dir(app)?;
+    if let Some(portable_data_dir) = resolve_portable_data_dir()? {
+        let project_dir = resolve_project_dir(app)?;
+        let database_paths =
+            ["tuari.sqlite", "auth.sqlite", "app.sqlite"].map(|name| project_dir.join(name));
+        let encrypted_database = crate::license::LicenseManager::initialize(&portable_data_dir)
+            .map_or(true, |manager| manager.has_feature("encrypted_db"));
+        reject_existing_portable_database_without_local_key(
+            &store,
+            &database_paths,
+            encrypted_database,
+        )?;
+    }
 
     let better_auth_secret = load_or_create_secret(
         &store,
@@ -1844,12 +2108,8 @@ fn load_runtime_secrets(app: &AppHandle) -> Result<RuntimeSecrets, String> {
         &secrets_dir,
     )?;
 
-    let app_db_key = load_or_create_secret(
-        &store,
-        APP_DB_KEY_ACCOUNT,
-        APP_DB_KEY_BYTES,
-        &secrets_dir,
-    )?;
+    let app_db_key =
+        load_or_create_secret(&store, APP_DB_KEY_ACCOUNT, APP_DB_KEY_BYTES, &secrets_dir)?;
 
     Ok(RuntimeSecrets {
         better_auth_secret,
@@ -2019,11 +2279,48 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    let mut prestarted_portable_child = None;
+    let mut portable_instance_lock = None;
+    if let Some(data_dir) = resolve_portable_data_dir()
+        .expect("Failed to determine Portable storage context")
+    {
+        portable_instance_lock = Some(
+            acquire_portable_instance_lock(&data_dir)
+                .expect("Portable data folder is already active or cannot be locked"),
+        );
+        let profile_dir = portable_profile_dir(&data_dir);
+        create_dir_all(&profile_dir).expect("Portable WebView profile directory is not writable");
+        #[cfg(unix)]
+        restrict_dir_to_owner(&profile_dir)
+            .expect("Portable WebView profile permissions could not be restricted");
+        #[cfg(target_os = "macos")]
+        PORTABLE_WEBVIEW_STORE_ID
+            .set(
+                portable_webview_store_id(&data_dir)
+                    .expect("Portable WebView data store identifier is unavailable"),
+            )
+            .expect("Portable WebView store identifier was initialized more than once");
+        let executable_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .expect("portable executable directory is unavailable");
+        let (child, port) = api_runtime::spawn_portable_api_process(&executable_dir, &data_dir)
+            .expect("Portable API failed to start safely");
+        RUNTIME_API_PORT
+            .set(port)
+            .expect("Portable API port was initialized more than once");
+
+        configure_portable_context(&mut context, port)
+            .expect("Portable window security configuration failed");
+        prestarted_portable_child = Some(child);
+    }
+
     tauri::Builder::default()
-        .manage(ApiRuntime::default())
-        .manage(DesktopAuthRuntimeState {
-            session: Mutex::new(None),
-        })
+        .manage(ApiRuntime::with_portable_child(
+            prestarted_portable_child,
+            portable_instance_lock,
+        ))
         .plugin(tauri_plugin_dialog::init())
         .manage(DownloadState::new())
         .manage(AppReadyState::new())
@@ -2050,6 +2347,26 @@ pub fn run() {
             app_ready
         ])
         .setup(|app| {
+            if let Some(data_dir) = resolve_portable_data_dir()? {
+                let profile_dir = portable_profile_dir(&data_dir);
+                for window_config in &app.config().app.windows {
+                    let mut builder =
+                        tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
+                            .data_directory(profile_dir.clone());
+                    #[cfg(target_os = "macos")]
+                    {
+                        let store_id = PORTABLE_WEBVIEW_STORE_ID
+                            .get()
+                            .ok_or("Portable WebView store identifier is missing")?;
+                        builder = builder.data_store_identifier(*store_id);
+                    }
+                    builder.build()?;
+                }
+            }
+            app.manage(DesktopAuthRuntimeState {
+                session: Mutex::new(None),
+                persistent_token_store: resolve_desktop_auth_store(app.handle())?,
+            });
             match resolve_logs_dir(app.handle()) {
                 Ok(root) => crate::event_sink::initialize(root),
                 Err(_) => eprintln!("Local logging degraded: cannot resolve log directory"),
@@ -2100,7 +2417,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
@@ -2571,6 +2888,207 @@ mod tests {
 
         remove_dir_all(&fallback_dir).expect("remove fallback dir");
         std::fs::remove_file(broken_store_path).expect("remove store blocker");
+    }
+
+    #[test]
+    fn portable_context_sets_exact_csp_before_any_window_is_created() {
+        let mut context = tauri::generate_context!();
+        configure_portable_context(&mut context, 49321).expect("configure Portable context");
+
+        let csp = context
+            .config()
+            .app
+            .security
+            .csp
+            .as_ref()
+            .unwrap()
+            .to_string();
+        assert!(csp.contains("http://127.0.0.1:49321"));
+        assert!(csp.contains("http://localhost:49321"));
+        assert!(!csp.contains(":4318"));
+        assert!(context
+            .config()
+            .app
+            .windows
+            .iter()
+            .all(|window| !window.create));
+    }
+
+    #[test]
+    fn portable_profile_and_csp_follow_the_selected_data_root_and_port() {
+        let root = PathBuf::from("portable-root/data");
+        assert_eq!(portable_profile_dir(&root), root.join("webview"));
+        assert_eq!(runtime_api_base_url(49321), "http://127.0.0.1:49321");
+        let csp = "default-src 'self'; connect-src 'self' http://127.0.0.1:4318 http://localhost:4318; img-src data:; object-src 'none'";
+        let selected = portable_csp_for_port(csp, 49321).expect("replace API listener source");
+        assert_eq!(
+            selected,
+            "default-src 'self'; connect-src 'self' http://127.0.0.1:49321 http://localhost:49321; img-src data:; object-src 'none'"
+        );
+        assert!(portable_csp_for_port(csp, 0).is_err());
+        assert!(portable_csp_for_port(
+            "connect-src http://127.0.0.1:43180 http://localhost:4318",
+            49321,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn portable_roots_get_distinct_ports_and_same_root_lock_fails_closed() {
+        let first_root = unique_temp_dir();
+        let second_root = unique_temp_dir();
+        let first_lock = acquire_portable_instance_lock(&first_root)
+            .expect("first process should lock its Portable root");
+        let other_root_lock = acquire_portable_instance_lock(&second_root)
+            .expect("different Portable root should have its own lock");
+
+        assert!(acquire_portable_instance_lock(&first_root).is_err());
+        drop(first_lock);
+        assert!(acquire_portable_instance_lock(&first_root).is_ok());
+
+        drop(other_root_lock);
+        remove_dir_all(first_root).expect("remove first Portable root");
+        remove_dir_all(second_root).expect("remove second Portable root");
+    }
+
+    #[test]
+    fn portable_store_selection_never_probes_the_keyring() {
+        let root = unique_temp_dir();
+        let store = select_secret_store(
+            Some(root.clone()),
+            PathBuf::from("installed-secrets"),
+            || {
+                panic!("Portable selection must not invoke the keyring probe");
+            },
+        );
+
+        match store {
+            SecretStore::File { dir } => {
+                assert_eq!(dir, root.join("runtime").join("secrets"));
+            }
+            SecretStore::Keyring { .. } => panic!("Portable mode selected the OS keyring"),
+        }
+    }
+
+    #[test]
+    fn portable_secret_roots_are_independent_and_survive_restart() {
+        let first_root = unique_temp_dir();
+        let second_root = unique_temp_dir();
+        create_dir_all(first_root.join("data/runtime/secrets"))
+            .expect("create first portable secret directory");
+        create_dir_all(second_root.join("data/runtime/secrets"))
+            .expect("create second portable secret directory");
+        let first = select_secret_store(Some(first_root.join("data")), PathBuf::new(), || false);
+        let second = select_secret_store(Some(second_root.join("data")), PathBuf::new(), || false);
+        let first_secret = load_or_create_secret(
+            &first,
+            APP_DB_KEY_ACCOUNT,
+            APP_DB_KEY_BYTES,
+            &first_root.join("data/runtime/secrets"),
+        )
+        .expect("create first local key");
+        let second_secret = load_or_create_secret(
+            &second,
+            APP_DB_KEY_ACCOUNT,
+            APP_DB_KEY_BYTES,
+            &second_root.join("data/runtime/secrets"),
+        )
+        .expect("create second local key");
+        let restarted = select_secret_store(Some(first_root.join("data")), PathBuf::new(), || {
+            panic!("Portable restart must not probe the keyring");
+        });
+
+        assert_ne!(first_secret, second_secret);
+        assert_eq!(
+            restarted
+                .read(APP_DB_KEY_ACCOUNT)
+                .expect("read first local key"),
+            Some(first_secret)
+        );
+
+        remove_dir_all(first_root).expect("remove first portable root");
+        remove_dir_all(second_root).expect("remove second portable root");
+    }
+
+    #[test]
+    fn portable_auth_token_is_stored_under_its_own_root() {
+        let root = unique_temp_dir();
+        let secrets = root.join("data/runtime/secrets");
+        create_dir_all(&secrets).expect("create Portable secrets");
+        let store = SecretStore::file(secrets.clone());
+        store
+            .write(DESKTOP_AUTH_ACCOUNT, "portable-session-token")
+            .expect("persist token locally");
+        assert_eq!(
+            store.read(DESKTOP_AUTH_ACCOUNT).expect("read local token"),
+            Some("portable-session-token\n".to_string())
+        );
+        assert!(!root.join("installed-keyring-marker").exists());
+        remove_dir_all(root).expect("remove Portable root");
+    }
+
+    #[test]
+    fn unwritable_portable_runtime_fails_without_creating_global_secrets() {
+        let root = unique_temp_dir();
+        create_dir_all(&root).expect("create Portable root");
+        std::fs::write(root.join("runtime"), "not a directory")
+            .expect("write runtime path blocker");
+
+        assert!(load_portable_runtime_secrets(&root, false).is_err());
+        assert!(!root.join("better-auth.secret").exists());
+        remove_dir_all(root).expect("remove Portable root");
+    }
+
+    #[test]
+    fn portable_existing_database_without_local_key_fails_closed() {
+        let root = unique_temp_dir();
+        create_dir_all(&root).expect("create portable root");
+        let database = root.join("tuari.sqlite");
+        std::fs::write(&database, "existing database bytes").expect("write database marker");
+        let store = SecretStore::file(root.join("secrets"));
+        create_dir_all(root.join("secrets")).expect("create local secrets dir");
+
+        let error = reject_existing_portable_database_without_local_key(
+            &store,
+            std::slice::from_ref(&database),
+            true,
+        )
+        .expect_err("existing encrypted database without local key must stop startup");
+
+        assert!(error.contains("migration process"));
+        assert!(database.exists(), "guard must preserve existing database");
+        assert!(!root.join("secrets").join(APP_DB_KEY_ACCOUNT).exists());
+        remove_dir_all(root).expect("remove portable root");
+    }
+
+    #[test]
+    fn portable_plaintext_database_does_not_require_an_encryption_key() {
+        let root = unique_temp_dir();
+        create_dir_all(root.join("secrets")).expect("create local secrets dir");
+        let database = root.join("tuari.sqlite");
+        std::fs::write(&database, "existing plaintext database").expect("write database marker");
+        let store = SecretStore::file(root.join("secrets"));
+
+        reject_existing_portable_database_without_local_key(
+            &store,
+            std::slice::from_ref(&database),
+            false,
+        )
+        .expect("plaintext database must not require a local encryption key");
+        assert!(database.exists());
+        remove_dir_all(root).expect("remove portable root");
+    }
+
+    #[test]
+    fn installed_store_selection_still_probes_keyring() {
+        let called = std::cell::Cell::new(false);
+        let store = select_secret_store(None, PathBuf::from("installed-secrets"), || {
+            called.set(true);
+            true
+        });
+
+        assert!(called.get());
+        assert!(matches!(store, SecretStore::Keyring { .. }));
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! Owns API process construction, readiness, failed-start cleanup and shutdown.
 use std::fs::{create_dir_all, remove_file, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -26,9 +27,17 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[derive(Default)]
 pub(super) struct ApiRuntime {
     child: Mutex<Option<Child>>,
+    _portable_lock: Option<std::fs::File>,
 }
 
 impl ApiRuntime {
+    pub(super) fn with_portable_child(child: Option<Child>, lock: Option<std::fs::File>) -> Self {
+        Self {
+            child: Mutex::new(child),
+            _portable_lock: lock,
+        }
+    }
+
     pub(super) fn start(&self, app: &AppHandle) -> Result<(), String> {
         let mut guard = self.child.lock().map_err(|error| error.to_string())?;
         if guard.is_none() {
@@ -40,6 +49,16 @@ impl ApiRuntime {
     pub(super) fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
+                stop_child_process(&mut child);
+            }
+        }
+    }
+}
+
+impl Drop for ApiRuntime {
+    fn drop(&mut self) {
+        if let Ok(child) = self.child.get_mut() {
+            if let Some(mut child) = child.take() {
                 stop_child_process(&mut child);
             }
         }
@@ -135,8 +154,8 @@ fn workspace_root() -> PathBuf {
         .join("..")
 }
 
-fn is_api_ready() -> bool {
-    let mut stream = match TcpStream::connect((API_HOST, API_PORT)) {
+fn is_api_ready(port: u16) -> bool {
+    let mut stream = match TcpStream::connect((API_HOST, port)) {
         Ok(stream) => stream,
         Err(_) => return false,
     };
@@ -145,7 +164,7 @@ fn is_api_ready() -> bool {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
 
     let request = format!(
-        "GET /health HTTP/1.1\r\nHost: {API_HOST}:{API_PORT}\r\nConnection: close\r\n\r\n"
+        "GET /health HTTP/1.1\r\nHost: {API_HOST}:{port}\r\nConnection: close\r\n\r\n"
     );
 
     if stream.write_all(request.as_bytes()).is_err() {
@@ -188,8 +207,8 @@ fn stop_child_process(child: &mut Child) {
     }
 }
 
-fn wait_for_api_ready(child: &mut Child, server_log_path: &Path) -> Result<(), String> {
-    wait_for_api_ready_with(child, server_log_path, API_STARTUP_TIMEOUT, is_api_ready)
+fn wait_for_api_ready(child: &mut Child, server_log_path: &Path, port: u16) -> Result<(), String> {
+    wait_for_api_ready_with(child, server_log_path, API_STARTUP_TIMEOUT, || is_api_ready(port))
 }
 
 fn wait_for_api_ready_with(
@@ -284,7 +303,9 @@ pub(super) fn configure_api_child_environment(command: &mut Command, development
     }
 }
 
-fn initialize_license_for_api(root: &Path) -> Result<crate::license::LicenseManager, crate::error::RustCoreError> {
+fn initialize_license_for_api(
+    root: &Path,
+) -> Result<crate::license::LicenseManager, crate::error::RustCoreError> {
     let result = crate::license::LicenseManager::initialize(root);
     if result.is_ok() {
         crate::event_sink::emit("info", "license validation complete", None);
@@ -294,11 +315,136 @@ fn initialize_license_for_api(root: &Path) -> Result<crate::license::LicenseMana
     result
 }
 
+fn parse_portable_bound_announcement(line: &str, expected_token: &str) -> Option<u16> {
+    let (port, token) = line
+        .strip_prefix("TUARI_PORTABLE_BOUND_PORT=")?
+        .split_once(':')?;
+    if token != expected_token {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
+pub(super) fn spawn_portable_api_process(
+    executable_dir: &Path,
+    data_dir: &Path,
+) -> Result<(Child, u16), String> {
+    let license = initialize_license_for_api(data_dir);
+    let encrypted_database = license
+        .as_ref()
+        .map_or(true, |manager| manager.has_feature("encrypted_db"));
+    let runtime_secrets = super::load_portable_runtime_secrets(data_dir, encrypted_database)?;
+    let project_dir = data_dir.join("projects").join("default");
+    let logs_dir = data_dir.join("logs");
+    create_dir_all(&project_dir).map_err(|error| error.to_string())?;
+    create_dir_all(&logs_dir).map_err(|error| error.to_string())?;
+    let database_path = project_dir.join("tuari.sqlite");
+    super::migrate_legacy_db_if_needed(&database_path, &project_dir.join("auth.sqlite"))?;
+    super::migrate_legacy_db_if_needed(&database_path, &project_dir.join("app.sqlite"))?;
+    super::ensure_file_exists(&database_path)?;
+    let log_path = logs_dir.join("api-server.log");
+    let attachments_root = super::resolve_attachments_root(&database_path);
+    let temp_dir = prepare_api_temp_directory(&data_dir.join("runtime"))?;
+    let runtime_dir = api_runtime_dir(executable_dir);
+    let node_name = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    let node_path = executable_dir.join("bin").join(node_name);
+    let sidecar_path = api_sidecar_entry_path(&runtime_dir);
+    let mut command = Command::new(node_path);
+    command.arg(strip_windows_extended_path_prefix(
+        &sidecar_path.to_string_lossy(),
+    ));
+    command.current_dir(&runtime_dir);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    configure_api_child_environment(&mut command, false, &temp_dir);
+    let startup_token = super::generate_secret(16);
+    command
+        .env("API_HOST", API_HOST)
+        .env("API_PORT", "0")
+        .env("TUARI_PORTABLE_RUNTIME", "1")
+        .env("TUARI_PORTABLE_STARTUP_TOKEN", &startup_token)
+        .env("ALLOWED_ORIGINS", ALLOWED_ORIGINS)
+        .env("BETTER_AUTH_URL", format!("http://{API_HOST}"))
+        .env("BETTER_AUTH_SECRET", runtime_secrets.better_auth_secret)
+        .env("AUTH_DB_PATH", database_path.as_os_str())
+        .env("APP_DB_PATH", database_path.as_os_str())
+        .env("APP_ATTACHMENTS_ROOT", attachments_root.as_os_str())
+        .env("APP_BACKUPS_ROOT", data_dir.join("backups"))
+        .env("DATABASE_URL", to_sqlite_url(&database_path))
+        .env("TUARI_LOGS_DIR", &logs_dir)
+        .env("TUARI_CONFIG_FILE", data_dir.join("config.json"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    match license {
+        Ok(manager) => {
+            for (key, value) in manager.to_env_map() {
+                command.env(key, value);
+            }
+            if manager.has_feature("encrypted_db") {
+                command.env("APP_DB_KEY", runtime_secrets.app_db_key);
+            }
+        }
+        Err(error) => {
+            for (key, value) in license_failure_env_map(&error) {
+                command.env(key, value);
+            }
+        }
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Failed to launch Portable API process: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Portable API stdout was not piped")?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut announced = false;
+        for line in BufReader::new(stdout).lines().flatten() {
+            if !announced {
+                if let Some(port) = parse_portable_bound_announcement(&line, &startup_token) {
+                    announced = true;
+                    let _ = sender.send(port);
+                }
+            }
+        }
+    });
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match stderr.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(size) => crate::event_sink::emit("error", "API stderr", Some(String::from_utf8_lossy(&buffer[..size]).into_owned())),
+                }
+            }
+        });
+    }
+    let port = receiver
+        .recv_timeout(API_STARTUP_TIMEOUT)
+        .map_err(|error| {
+            stop_child_process(&mut child);
+            format!("Portable API did not announce its bound loopback port: {error}")
+        })?;
+    ensure_ready(&mut child, |child| {
+        wait_for_api_ready(child, &log_path, port)
+    })?;
+    Ok((child, port))
+}
+
 fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
+    // Check portable key compatibility before ensure_runtime_files can create a
+    // database placeholder in an otherwise empty data directory.
+    let runtime_secrets = load_runtime_secrets(app)?;
     let (auth_db_path, app_db_path, server_log_path) = ensure_runtime_files(app)?;
     let temp_dir = prepare_api_temp_directory(&resolve_private_runtime_dir(app)?)?;
     let attachments_root = resolve_attachments_root(&app_db_path);
-    let runtime_secrets = load_runtime_secrets(app)?;
     cleanup_stale_api_processes(app);
 
     let logs_dir = server_log_path.parent().ok_or("Invalid log directory")?;
@@ -404,7 +550,7 @@ fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
             }
         });
     }
-    ensure_ready(&mut child, |child| wait_for_api_ready(child, logs_dir))?;
+    ensure_ready(&mut child, |child| wait_for_api_ready(child, logs_dir, API_PORT))?;
     Ok(child)
 }
 
@@ -412,6 +558,33 @@ fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_bound_announcement_requires_the_owned_startup_token() {
+        let token = "8b26a1d5c0e7493fa2e1c6d7049b358f";
+        assert_eq!(
+            parse_portable_bound_announcement(
+                &format!("TUARI_PORTABLE_BOUND_PORT=49321:{token}"),
+                token,
+            ),
+            Some(49321),
+        );
+        assert_eq!(
+            parse_portable_bound_announcement("TUARI_PORTABLE_BOUND_PORT=49321:wrong-token", token,),
+            None,
+        );
+        assert_eq!(
+            parse_portable_bound_announcement("log TUARI_PORTABLE_BOUND_PORT=49321", token),
+            None,
+        );
+        assert_eq!(
+            parse_portable_bound_announcement(
+                &format!("TUARI_PORTABLE_BOUND_PORT=0:{token}"),
+                token,
+            ),
+            None,
+        );
+    }
 
     #[test]
     fn license_caller_records_success_and_invalid_license_failure() {
@@ -522,7 +695,10 @@ mod tests {
             reader.read_to_string(&mut remainder).unwrap();
             let _ = tx.send("exited");
         });
-        let runtime = ApiRuntime { child: Mutex::new(Some(child)) };
+        let runtime = ApiRuntime {
+            child: Mutex::new(Some(child)),
+            _portable_lock: None,
+        };
         let started = rx.recv_timeout(Duration::from_secs(5));
         runtime.stop();
         assert!(runtime.child.lock().unwrap().is_none());
