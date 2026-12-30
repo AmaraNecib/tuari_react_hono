@@ -14,11 +14,11 @@
     "typecheck": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && tsc --noEmit"
   },
   "dependencies": {
-    "@better-auth/drizzle-adapter": "1.7.7",
+    "@better-auth/drizzle-adapter": "1.7.16",
     "@hono/node-server": "^1.19.14",
     "@orpc/server": "^1.13.6",
     "@tuari/contracts": "workspace:*",
-    "better-auth": "1.7.7",
+    "better-auth": "1.7.16",
     "better-sqlite3": "^12.6.2",
     "better-sqlite3-multiple-ciphers": "13.0.3",
     "dotenv": "^17.2.3",
