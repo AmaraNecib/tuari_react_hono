@@ -9,6 +9,12 @@ import {
   validateSourceIdentity,
   hasCurrentCiAcceptance,
   assertNoReleaseCollision,
+  assertLatestReleaseUnchanged,
+  validateAlphaReleaseResponse,
+  hasSuccessfulCurrentCiAcceptance,
+  createAlphaTagAtSource,
+  createDraftAlphaRelease,
+  publishDraftAlphaRelease,
   validateReleaseBundle,
   stageArtifacts,
 } from '../scripts/ci/alpha-artifacts.mjs';
@@ -40,6 +46,102 @@ test('CI acceptance requires a completed success from GitHub Actions app 15368',
   assert.equal(hasCurrentCiAcceptance([{ ...check, name: 'CI acceptance (develop)' }]), false);
   assert.equal(hasCurrentCiAcceptance([check, { ...check, id: 21, conclusion: 'failure' }]), false);
   assert.equal(hasCurrentCiAcceptance([check, { ...check, id: 22, status: 'in_progress', conclusion: null }]), false);
+});
+
+test('check acceptance gathers every API page before selecting the newest app check', async () => {
+  const olderSuccess = { id: 4, name: 'CI acceptance', app: { id: 15368 }, status: 'completed', conclusion: 'success' };
+  const firstPage = Array.from({ length: 100 }, (_, id) => ({ id: id + 1, name: 'other check', app: { id: 15368 } }));
+  firstPage[0] = olderSuccess;
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal, 'GitHub fetch needs an abort signal');
+    assert.equal(options.signal.aborted, false);
+    return calls.length === 1
+      ? { ok: true, status: 200, json: async () => ({ check_runs: firstPage }) }
+      : { ok: true, status: 200, json: async () => ({ check_runs: [{ ...olderSuccess, id: 101, conclusion: 'failure' }] }) };
+  };
+  await assert.rejects(hasSuccessfulCurrentCiAcceptance({ sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl }), /no successful newest/);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /page=1$/);
+  assert.match(calls[1].url, /page=2$/);
+});
+
+test('tag creation is one POST to a new ref and never updates a collision', async () => {
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal);
+    return { ok: true, status: 201, json: async () => ({ ref: 'refs/tags/v1.0.0-alpha.1', object: { type: 'commit', sha } }) };
+  };
+  await createAlphaTagAtSource({ version: '1.0.0-alpha.1', sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { ref: 'refs/tags/v1.0.0-alpha.1', sha });
+  await assert.rejects(createAlphaTagAtSource({ version: '1.0.0-alpha.1', sourceSha: sha, repository: 'owner/repo', token: 'test-token',
+    fetchImpl: async () => ({ ok: false, status: 422 }) }), /never updated/);
+});
+
+test('draft release API response validates documented fields without make_latest', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal);
+    return { ok: true, status: 201, json: async () => ({ id: 80, tag_name: 'v1.0.0-alpha.1', draft: true,
+      prerelease: true, target_commitish: sha }) };
+  };
+  await createDraftAlphaRelease({ version: '1.0.0-alpha.1', sourceSha: sha, title: 'Alpha', body: 'Trial',
+    repository: 'owner/repo', token: 'test-token', fetchImpl });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { tag_name: 'v1.0.0-alpha.1', target_commitish: sha,
+    name: 'Alpha', body: 'Trial', draft: true, prerelease: true, make_latest: 'false' });
+  assert.doesNotThrow(() => validateAlphaReleaseResponse({ tag_name: 'v1.0.0-alpha.1', draft: false,
+    prerelease: true, target_commitish: sha }, { tag: 'v1.0.0-alpha.1', draft: false, sourceSha: sha }));
+});
+
+test('publish uses response fields and preserves the pre-publish latest release', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal);
+    if (options.method === 'PATCH') return { ok: true, status: 200, json: async () => ({ id: 80,
+      tag_name: 'v1.0.0-alpha.1', draft: false, prerelease: true, target_commitish: sha }) };
+    if (url.endsWith('/releases/latest')) return { ok: true, status: 200, json: async () => ({ tag_name: 'v0.9.0' }) };
+    return { ok: true, status: 200, json: async () => ({ id: 80,
+      tag_name: 'v1.0.0-alpha.1', draft: true, prerelease: true, target_commitish: sha }) };
+  };
+  await publishDraftAlphaRelease({ version: '1.0.0-alpha.1', sourceSha: sha, previousLatestTag: 'v0.9.0',
+    repository: 'owner/repo', token: 'test-token', fetchImpl });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(JSON.parse(calls[1].options.body), { draft: false, prerelease: true, make_latest: 'false' });
+  assert.equal(calls[2].url.endsWith('/releases/latest'), true);
+  assert.throws(() => assertLatestReleaseUnchanged('v0.9.0', 'v1.0.0'), /latest release changed/);
+});
+
+test('mocked publication sequence creates a new tag, draft, assets gate, then publishes', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    assert.ok(options.signal instanceof AbortSignal);
+    if (options.method === 'POST' && url.endsWith('/git/refs')) return { ok: true, status: 201,
+      json: async () => ({ ref: 'refs/tags/v1.0.0-alpha.1', object: { type: 'commit', sha } }) };
+    if (options.method === 'POST' && url.endsWith('/releases')) return { ok: true, status: 201,
+      json: async () => ({ id: 80, tag_name: 'v1.0.0-alpha.1', draft: true, prerelease: true, target_commitish: sha }) };
+    if (options.method === 'PATCH') return { ok: true, status: 200,
+      json: async () => ({ id: 80, tag_name: 'v1.0.0-alpha.1', draft: false, prerelease: true, target_commitish: sha }) };
+    if (url.endsWith('/releases/latest')) return { ok: true, status: 200, json: async () => ({ tag_name: 'v0.9.0' }) };
+    return { ok: true, status: 200, json: async () => ({ id: 80, tag_name: 'v1.0.0-alpha.1', draft: true,
+      prerelease: true, target_commitish: sha }) };
+  };
+  await createAlphaTagAtSource({ version: '1.0.0-alpha.1', sourceSha: sha, repository: 'owner/repo', token: 'test-token', fetchImpl });
+  await createDraftAlphaRelease({ version: '1.0.0-alpha.1', sourceSha: sha, title: 'Alpha', body: 'Trial',
+    repository: 'owner/repo', token: 'test-token', fetchImpl });
+  await publishDraftAlphaRelease({ version: '1.0.0-alpha.1', sourceSha: sha, previousLatestTag: 'v0.9.0',
+    repository: 'owner/repo', token: 'test-token', fetchImpl });
+  assert.deepEqual(calls.map(({ options }) => options.method), ['POST', 'POST', 'GET', 'PATCH', 'GET']);
+  assert.match(calls[0].url, /\/git\/refs$/);
+  assert.match(calls[1].url, /\/releases$/);
 });
 
 test('pre-existing tag or release is a hard collision, never a replacement', () => {
@@ -99,11 +201,17 @@ test('Alpha release is dispatch-only, builds read-only, and publishes only verif
   assert.match(workflow, /node \.\.\/workflow\/scripts\/ci\/alpha-artifacts\.mjs check-ci/);
   assert.match(workflow, /git merge-base --is-ancestor \$env:ALPHA_SOURCE_SHA origin\/develop/);
   assert.doesNotMatch(workflow, /gh release delete|git push|git tag -d|contents:\s*write[\s\S]*?build:/i);
-  assert.match(workflow, /gh release create[\s\S]*?--draft --prerelease --latest=false/);
-  assert.match(workflow, /--target \$env:ALPHA_SOURCE_SHA/);
+  assert.match(workflow, /create-draft/);
+  assert.match(workflow, /gh release upload \$tag \$installer \$portable \$manifest/);
   assert.match(workflow, /check-collision/);
-  assert.match(workflow, /verify-tag/);
-  assert.match(workflow, /make_latest=false/);
+  assert.ok(workflow.indexOf('check-collision') < workflow.indexOf('capture-latest'));
+  assert.ok(workflow.indexOf('capture-latest') < workflow.indexOf('create-tag'));
+  assert.ok(workflow.indexOf('create-tag') < workflow.indexOf('create-draft'));
+  assert.ok(workflow.indexOf('create-draft') < workflow.indexOf('Upload exact assets to the draft'));
+  assert.ok(workflow.indexOf('verify-tag') < workflow.indexOf('Publish validated draft'));
+  assert.match(workflow, /publish-draft/);
+  assert.match(workflow, /ALPHA_PREVIOUS_LATEST_TAG: \$\{\{ steps\.latest\.outputs\.tag \}\}/);
+  assert.doesNotMatch(workflow, /published\.make_latest/);
   assert.match(workflow, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
   assert.match(workflow, /retention-days:\s*7/);
   assert.ok(workflow.indexOf('Run installer smoke test') < workflow.indexOf('Upload verified release bundle'));

@@ -59,6 +59,103 @@ export function assertNoReleaseCollision({ tagExists, releaseExists }) {
   if (tagExists || releaseExists) throw new Error('Alpha version collision: the tag or release already exists; refusing to replace it');
 }
 
+export function validateAlphaReleaseResponse(release, { tag, draft, sourceSha }) {
+  if (release?.tag_name !== tag || release?.draft !== draft || release?.prerelease !== true ||
+      release?.target_commitish !== sourceSha) {
+    throw new Error(`GitHub release response did not confirm tag ${tag}, draft=${draft}, prerelease=true, and target ${sourceSha}`);
+  }
+  return release;
+}
+
+export function assertLatestReleaseUnchanged(beforeTag, afterTag) {
+  if (beforeTag !== afterTag) throw new Error(`latest release changed during Alpha publish (${beforeTag ?? 'none'} -> ${afterTag ?? 'none'})`);
+}
+
+async function githubApi(pathname, { repository, token, fetchImpl = fetch, method = 'GET', body } = {}) {
+  if (!repository || !token) throw new Error('GitHub repository and token are required');
+  return fetchImpl(`https://api.github.com/repos/${repository}/${pathname}`, {
+    method,
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      'x-github-api-version': '2022-11-28',
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(5_000),
+  });
+}
+
+export async function hasSuccessfulCurrentCiAcceptance({ sourceSha, repository, token, fetchImpl = fetch }) {
+  const checkRuns = [];
+  for (let page = 1; ; page += 1) {
+    const response = await githubApi(`commits/${sourceSha}/check-runs?per_page=100&page=${page}`, { repository, token, fetchImpl });
+    if (!response.ok) throw new Error(`GitHub check-runs request failed with HTTP ${response.status}`);
+    const payload = await response.json();
+    if (!Array.isArray(payload?.check_runs)) throw new Error('GitHub check-runs response is malformed');
+    checkRuns.push(...payload.check_runs);
+    if (payload.check_runs.length < 100) break;
+  }
+  if (!hasCurrentCiAcceptance(checkRuns)) {
+    throw new Error(`source SHA ${sourceSha} has no successful newest CI acceptance check from GitHub Actions app ${ACTIONS_APP_ID}`);
+  }
+  return true;
+}
+
+export async function createAlphaTagAtSource({ version, sourceSha, repository, token, fetchImpl = fetch }) {
+  validateDispatchInputs(version, sourceSha);
+  const tag = `v${version}`;
+  const response = await githubApi('git/refs', { repository, token, fetchImpl, method: 'POST',
+    body: { ref: `refs/tags/${tag}`, sha: sourceSha } });
+  if (response.status !== 201) throw new Error(`Creating new Alpha tag returned HTTP ${response.status}; existing refs are never updated`);
+  const ref = await response.json();
+  if (ref?.ref !== `refs/tags/${tag}` || ref?.object?.type !== 'commit' || ref.object.sha !== sourceSha) {
+    throw new Error(`GitHub did not confirm new tag ${tag} at source ${sourceSha}`);
+  }
+  return ref;
+}
+
+export async function createDraftAlphaRelease({ version, sourceSha, title, body, repository, token, fetchImpl = fetch }) {
+  validateDispatchInputs(version, sourceSha);
+  const tag = `v${version}`;
+  const response = await githubApi('releases', { repository, token, fetchImpl, method: 'POST', body: {
+    tag_name: tag,
+    target_commitish: sourceSha,
+    name: title,
+    body,
+    draft: true,
+    prerelease: true,
+    make_latest: 'false',
+  } });
+  if (response.status !== 201) throw new Error(`Creating Alpha draft release returned HTTP ${response.status}`);
+  return validateAlphaReleaseResponse(await response.json(), { tag, draft: true, sourceSha });
+}
+
+export async function currentLatestReleaseTag({ repository, token, fetchImpl = fetch }) {
+  const response = await githubApi('releases/latest', { repository, token, fetchImpl });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Reading latest release returned HTTP ${response.status}`);
+  const release = await response.json();
+  if (typeof release?.tag_name !== 'string' || !release.tag_name) throw new Error('latest release response has no tag_name');
+  return release.tag_name;
+}
+
+export async function publishDraftAlphaRelease({ version, sourceSha, previousLatestTag, repository, token, fetchImpl = fetch }) {
+  validateDispatchInputs(version, sourceSha);
+  const tag = `v${version}`;
+  const existingResponse = await githubApi(`releases/tags/${encodeURIComponent(tag)}`, { repository, token, fetchImpl });
+  if (!existingResponse.ok) throw new Error(`Reading Alpha draft returned HTTP ${existingResponse.status}`);
+  const existing = validateAlphaReleaseResponse(await existingResponse.json(), { tag, draft: true, sourceSha });
+  if (!Number.isSafeInteger(existing.id)) throw new Error('Alpha draft response has no valid release id');
+  const response = await githubApi(`releases/${existing.id}`, { repository, token, fetchImpl, method: 'PATCH',
+    body: { draft: false, prerelease: true, make_latest: 'false' } });
+  if (!response.ok) throw new Error(`Publishing Alpha draft returned HTTP ${response.status}`);
+  const published = validateAlphaReleaseResponse(await response.json(), { tag, draft: false, sourceSha });
+  const latestTag = await currentLatestReleaseTag({ repository, token, fetchImpl });
+  assertLatestReleaseUnchanged(previousLatestTag || null, latestTag);
+  return published;
+}
+
 export function validateReleaseBundle({ manifest, artifacts, version, sourceSha, workflowSha, runId, runAttempt, serverUrl, repository }) {
   validateDispatchInputs(version, sourceSha);
   if (manifest?.format !== 1 || manifest.version !== version || manifest.sourceSha !== sourceSha ||
@@ -105,14 +202,7 @@ export function stageArtifacts({ sourceRoot, outputDir, version, sourceSha, work
 }
 
 async function githubGet(pathname) {
-  const token = process.env.GITHUB_TOKEN;
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!token || !repository) throw new Error('read-only GitHub token and repository identity are required');
-  return fetch(`https://api.github.com/repos/${repository}/${pathname}`, { headers: {
-    accept: 'application/vnd.github+json',
-    authorization: `Bearer ${token}`,
-    'x-github-api-version': '2022-11-28',
-  } });
+  return githubApi(pathname, { token: process.env.GITHUB_TOKEN, repository: process.env.GITHUB_REPOSITORY });
 }
 
 async function checkReleaseCollision(version) {
@@ -143,24 +233,7 @@ async function checkTagAtSource(version, sourceSha) {
 }
 
 async function checkCiAcceptance(sourceSha) {
-  const token = process.env.GITHUB_TOKEN;
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!token || !repository) throw new Error('read-only GitHub token and repository identity are required');
-  let page = 1;
-  while (true) {
-    const url = `https://api.github.com/repos/${repository}/commits/${sourceSha}/check-runs?per_page=100&page=${page}`;
-    const response = await fetch(url, { headers: {
-      accept: 'application/vnd.github+json',
-      authorization: `Bearer ${token}`,
-      'x-github-api-version': '2022-11-28',
-    } });
-    if (!response.ok) throw new Error(`GitHub check-runs request failed with HTTP ${response.status}`);
-    const payload = await response.json();
-    if (hasCurrentCiAcceptance(payload.check_runs)) return;
-    if (!Array.isArray(payload.check_runs) || payload.check_runs.length < 100) break;
-    page += 1;
-  }
-  throw new Error(`source SHA ${sourceSha} has no successful completed CI acceptance check from GitHub Actions app ${ACTIONS_APP_ID}`);
+  return hasSuccessfulCurrentCiAcceptance({ sourceSha, repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN });
 }
 
 async function main() {
@@ -175,11 +248,29 @@ async function main() {
   } else if (command === 'check-collision') {
     const { version } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
     await checkReleaseCollision(version);
-    process.stdout.write(`No tag or release exists for v${version}\\n`);
+    process.stdout.write(`No tag or release exists for v${version}\n`);
+  } else if (command === 'capture-latest') {
+    const tag = await currentLatestReleaseTag({ repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN });
+    writeFileSync(process.env.GITHUB_OUTPUT, `tag=${tag ?? ''}\n`, { flag: 'a' });
+    process.stdout.write(`Captured latest release tag: ${tag ?? 'none'}\n`);
+  } else if (command === 'create-tag') {
+    const { version, sourceSha } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
+    await createAlphaTagAtSource({ version, sourceSha, repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN });
+    process.stdout.write(`Created new tag v${version} at ${sourceSha}\n`);
+  } else if (command === 'create-draft') {
+    const { version, sourceSha } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
+    await createDraftAlphaRelease({ version, sourceSha, title: `Tuari ${version} (Alpha owner testing)`,
+      body: process.env.ALPHA_RELEASE_NOTES, repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN });
+    process.stdout.write(`Created draft prerelease v${version} at ${sourceSha}\n`);
+  } else if (command === 'publish-draft') {
+    const { version, sourceSha } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
+    await publishDraftAlphaRelease({ version, sourceSha, previousLatestTag: process.env.ALPHA_PREVIOUS_LATEST_TAG,
+      repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN });
+    process.stdout.write(`Published non-latest prerelease v${version}\n`);
   } else if (command === 'verify-tag') {
     const { version, sourceSha } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
     await checkTagAtSource(version, sourceSha);
-    process.stdout.write(`Tag v${version} points to ${sourceSha}\\n`);
+    process.stdout.write(`Tag v${version} points to ${sourceSha}\n`);
   } else if (command === 'verify-bundle') {
     const { version, sourceSha } = validateDispatchInputs(process.env.ALPHA_VERSION, process.env.ALPHA_SOURCE_SHA);
     const outputDir = process.env.ALPHA_OUTPUT_DIR;
@@ -191,7 +282,7 @@ async function main() {
     validateReleaseBundle({ manifest, artifacts, version, sourceSha, workflowSha: process.env.ALPHA_WORKFLOW_SHA,
       runId: process.env.ALPHA_RUN_ID, runAttempt: process.env.ALPHA_RUN_ATTEMPT,
       serverUrl: process.env.GITHUB_SERVER_URL, repository: process.env.GITHUB_REPOSITORY });
-    process.stdout.write(`Verified release bundle for ${sourceSha}\\n`);
+    process.stdout.write(`Verified release bundle for ${sourceSha}\n`);
   } else if (command === 'stage') {
     const result = stageArtifacts({
       sourceRoot: process.env.ALPHA_BUNDLE_ROOT,
@@ -206,7 +297,7 @@ async function main() {
     });
     process.stdout.write(`Staged ${result.files.length} owner-test artifacts for ${result.sourceSha}\n`);
   } else {
-    throw new Error('usage: alpha-artifacts.mjs <validate|check-ci|check-collision|verify-tag|verify-bundle|stage>');
+    throw new Error('usage: alpha-artifacts.mjs <validate|check-ci|check-collision|capture-latest|create-tag|create-draft|publish-draft|verify-tag|verify-bundle|stage>');
   }
 }
 

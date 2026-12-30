@@ -237,30 +237,58 @@ jobs:
           node scripts/ci/alpha-artifacts.mjs check-collision
           if ($LASTEXITCODE -ne 0) { throw "Alpha collision check failed with exit code $LASTEXITCODE" }
 
-      - name: Create draft Alpha prerelease at the verified source
+      - name: Capture current latest release tag
+        id: latest
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs capture-latest
+          if ($LASTEXITCODE -ne 0) { throw "Latest release capture failed with exit code $LASTEXITCODE" }
+
+      - name: Create the new Alpha tag at the verified source
         shell: pwsh
         env:
           ALPHA_VERSION: ${{ inputs.version }}
           ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs create-tag
+          if ($LASTEXITCODE -ne 0) { throw "Creating the new Alpha tag failed with exit code $LASTEXITCODE" }
+
+      - name: Create draft Alpha prerelease
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ALPHA_RELEASE_NOTES: |
+            This is a V1 Alpha trial build for owner testing. It is not a completed V1 or production acceptance.
+
+            The Windows installer is unsigned. The installer smoke test checks the portable app launch, sidecar health, fresh trial database, and licensed trial handoff. It does not test the WebView2 UI or install the NSIS installer. The encrypted-database path requires a signed license with the encrypted_db entitlement and is not proven by this artifact.
+
+            No update package or auto-update trust is included. The manifest records SHA-256, sizes, source commit, workflow commit, and run URL.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/ci/alpha-artifacts.mjs create-draft
+          if ($LASTEXITCODE -ne 0) { throw "Creating the draft Alpha prerelease failed with exit code $LASTEXITCODE" }
+
+      - name: Upload exact assets to the draft
+        shell: pwsh
+        env:
+          ALPHA_VERSION: ${{ inputs.version }}
           ALPHA_OUTPUT_DIR: ${{ runner.temp }}/tuari-alpha-artifacts
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:ALPHA_VERSION"
-          $notesPath = Join-Path $env:RUNNER_TEMP 'alpha-release-notes.md'
-          $notes = @"
-          This is a V1 Alpha trial build for owner testing. It is not a completed V1 or production acceptance.
-
-          The Windows installer is unsigned. The installer smoke test checks the portable app launch, sidecar health, fresh trial database, and licensed trial handoff. It does not test the WebView2 UI or install the NSIS installer. The encrypted-database path requires a signed license with the encrypted_db entitlement and is not proven by this artifact.
-
-          No update package or auto-update trust is included. The manifest records SHA-256, sizes, source commit, workflow commit, and run URL.
-          "@
-          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
           $installer = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-setup.exe"
           $portable = Join-Path $env:ALPHA_OUTPUT_DIR "tuari-$env:ALPHA_VERSION-portable.zip"
           $manifest = Join-Path $env:ALPHA_OUTPUT_DIR 'manifest.json'
-          & gh release create $tag --target $env:ALPHA_SOURCE_SHA --title "Tuari $env:ALPHA_VERSION (Alpha owner testing)" --notes-file $notesPath --draft --prerelease --latest=false -- $installer $portable $manifest
-          if ($LASTEXITCODE -ne 0) { throw "Draft Alpha release creation failed with exit code $LASTEXITCODE" }
+          & gh release upload $tag $installer $portable $manifest
+          if ($LASTEXITCODE -ne 0) { throw "Uploading exact Alpha assets failed with exit code $LASTEXITCODE" }
 
       - name: Verify draft tag and uploaded assets
         shell: pwsh
@@ -286,15 +314,14 @@ jobs:
           node scripts/ci/alpha-artifacts.mjs verify-bundle
           if ($LASTEXITCODE -ne 0) { throw "Uploaded Alpha asset verification failed with exit code $LASTEXITCODE" }
 
-      - name: Publish validated draft as a non-latest prerelease
+      - name: Publish validated draft without changing latest release
         shell: pwsh
         env:
           ALPHA_VERSION: ${{ inputs.version }}
-          GH_TOKEN: ${{ github.token }}
+          ALPHA_SOURCE_SHA: ${{ inputs.source_sha }}
+          ALPHA_PREVIOUS_LATEST_TAG: ${{ steps.latest.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "v$env:ALPHA_VERSION"
-          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or -not $release.draft -or -not $release.prerelease) { throw 'Expected an unpublished Alpha draft prerelease.' }
-          $published = gh api --method PATCH "repos/$env:GITHUB_REPOSITORY/releases/$($release.id)" -F draft=false -F prerelease=true -f make_latest=false | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $published.draft -or -not $published.prerelease -or $published.make_latest -ne 'false') { throw 'GitHub did not confirm the non-latest Alpha prerelease state.' }
+          node scripts/ci/alpha-artifacts.mjs publish-draft
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the validated Alpha prerelease failed with exit code $LASTEXITCODE" }
