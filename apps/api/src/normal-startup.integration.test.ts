@@ -98,7 +98,8 @@ async function launch(directory: string, key = "", adapter = "sqlite", keySource
         API_HOST: "127.0.0.1", API_PORT: "0", ALLOWED_ORIGINS: origin + ",https://tauri.localhost",
         BETTER_AUTH_URL: "http://127.0.0.1", BETTER_AUTH_SECRET: environment.BETTER_AUTH_SECRET!,
         AUTH_DB_PATH: databasePath, APP_DB_PATH: databasePath, DATABASE_URL: environment.DATABASE_URL!,
-        APP_DB_KEY: key, APP_BACKUPS_ROOT: join(directory, "backups"),
+        ...(keySource === "env" ? { APP_DB_KEY: key } : {}),
+        APP_BACKUPS_ROOT: join(directory, "backups"),
         APP_ATTACHMENTS_ROOT: join(directory, "attachments"), TUARI_CONFIG_FILE: configFile,
         TUARI_LOGS_DIR: join(directory, "logs"), TUARI_LICENSE_STATUS: "trial",
       };
