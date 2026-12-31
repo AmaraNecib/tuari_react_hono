@@ -494,3 +494,58 @@ before account creation. No privilege, production policy, cleanup path or
 existing denial/preservation assertion changed. A red-first source-order guard
 protects the call-before-account contract; it is not native execution proof.
 UNSUPPORTED_VOLUME_UNPROVEN and all target acceptance gates remain unchanged.
+
+## Linux stored POSIX ACL rejection
+
+Base is `faea3abfabbef1dba95548000a64815128e7576f`. The parent approved
+only the Linux P1 correction after reading the hosted finding and the
+source-backed ACL/lease diagnosis. The Windows predictable-pipe availability
+P2 remains open; no nonce, pipe DACL, naming or lease-lifetime workaround is
+included in this change.
+
+Linux platform::validate now queries system.posix_acl_access on every opened
+object and system.posix_acl_default on opened directories using libc fgetxattr
+on that same File descriptor. A size-only query avoids reading or allocating
+ACL contents in production. Every nonnegative return, including zero, rejects
+unsupported stored ACLs. Only return -1 with ENODATA establishes accepted
+absence. EINTR, EOPNOTSUPP/ENOTSUP, access errors, unexpected returns and all
+other errors fail closed without retries, pathname fallbacks or ACL repair.
+The already narrow ext/XFS/Btrfs filesystem selection is unchanged.
+
+Because the hook is in the existing same-handle validator, prepare checks each
+ancestor before opening/creating the next component, the data root before
+runtime/control creation, directory() before later state creation, audit before
+consumers, and private file operations before reading or truncating. Existing
+ACLs are never removed, normalized or changed by rejection. All stored access
+ACLs are unsupported, even named-user rights currently masked to zero; private
+mode bits alone are not substituted for that policy. Ordinary inode-mode-only
+objects with no ACL xattrs remain supported. Unix umask077 stays additional
+creation policy rather than evidence that no inherited ACL exists.
+
+Locked libc0.2.183 provides the exact Linux fd syscalls. Linux UAPI version2
+ACL xattrs have a little-endian version header and tag/permission/id entries.
+The general getxattr documentation allows ENODATA for inaccessible attributes;
+the trusted local Linux POSIX-ACL VFS path has no ordinary DAC read restriction
+and returns ENODATA for absence after its LSM hook. Other permission/LSM errors
+are not swallowed. No protection against a kernel deliberately hiding metadata
+is claimed.
+
+Three Linux-only real-kernel tests were written before the implementation.
+They establish an actual no-ACL production prepare/state baseline under a
+fresh owned HOME child, then use fsetxattr on disposable owned handles. No
+shared ancestor, /tmp ACL, account, setfacl tool or global umask is modified.
+One valid default ACL leaves the parent0700 but must block prepare before
+runtime or child-root creation. A named-user access ACL with MASK0 leaves a
+0700 ancestor but must still be rejected. A similar0600 file ACL must block
+production secret read/update and audit before mutation. Each syscall must
+actually succeed and read back the kernel-stored ACL; unsupported setup fails
+the fixture instead of skipping or mocking a successful result. Independent
+assertions preserve bytes, modes, entry lists, identity and xattr snapshots.
+
+This Windows host cannot execute those Linux cases, and no local native
+compile/build is authorized. Their runtime red/green and target syscall/error
+proof remain required in Linux CI; parser checks do not replace them. No new
+dependency identity, Windows account-fixture change, CI change or production
+Windows behavior is included. Parent independently reviews the narrow delta
+before publication. P2 and all other native/volume/packaged gates remain open
+unless their own evidence establishes acceptance.

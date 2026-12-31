@@ -702,6 +702,46 @@ mod platform {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(path)
     }
+    #[cfg(target_os = "linux")]
+    fn reject_stored_posix_acls(file: &File, path: &Path, directory: bool) -> Result<(), String> {
+        let names: &[(&[u8], &str)] = if directory {
+            &[
+                (b"system.posix_acl_access\0", "access"),
+                (b"system.posix_acl_default\0", "default"),
+            ]
+        } else {
+            &[(b"system.posix_acl_access\0", "access")]
+        };
+        for (name, kind) in names {
+            // A size-only query on this validated open object is sufficient:
+            // every stored ACL is unsupported, including a zero-length value.
+            let size = unsafe {
+                libc::fgetxattr(
+                    file.as_raw_fd(),
+                    name.as_ptr().cast(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if size >= 0 {
+                return Err(problem(
+                    path,
+                    format!("unsupported stored {kind} POSIX ACL"),
+                ));
+            }
+            let error = std::io::Error::last_os_error();
+            if size != -1 || error.raw_os_error() != Some(libc::ENODATA) {
+                // EINTR, EOPNOTSUPP, permission errors and all other failures
+                // are not evidence of absence. No retry or pathname fallback.
+                return Err(problem(
+                    path,
+                    format!("cannot establish absence of {kind} POSIX ACL: {error}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(
         file: &File,
         path: &Path,
@@ -719,6 +759,8 @@ mod platform {
         {
             return Err(problem(path, "unsafe owner/mode/link/type"));
         }
+        #[cfg(target_os = "linux")]
+        reject_stored_posix_acls(file, path, directory)?;
         Ok(())
     }
     pub(super) fn validate_volume(file: &File, path: &Path) -> Result<(), String> {
@@ -759,6 +801,9 @@ mod platform {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "portable_linux_acl_tests.rs"]
+mod linux_acl_tests;
 #[cfg(test)]
 #[path = "trusted_portable_root_tests.rs"]
 mod tests;
