@@ -678,3 +678,43 @@ permission rule or lease/P2 protocol changes. These native/sudo/ACL fixtures
 remain unexecuted locally. Target CI must prove them; source guards and parsers
 are not substitutes. Independent security/test review and all other gates,
 including open Windows availability P2, still precede acceptance.
+
+### Complete isolated-child assertion capture
+
+CI53022480816 proved Windows production root and state admission now pass,
+but the child failed within later pre-account setup. No source-established
+cause distinguishes secret/control setup, ACL helpers, symlink prerequisite,
+new ancestor regression or failed NetUserAdd. The parent approved one complete
+localization channel instead of more generic phase markers.
+
+Only the explicitly opted-in isolated acceptance child installs a panic hook,
+after preopening a new actual-user private CREATE_NEW child-failure.json.
+The hook never inspects or formats panic payloads or invokes another hook.
+It records fixed numeric source category/line/column, stage, operation, status
+kind/status and lastNativeErrorHintNotCause. Fixed u32 formatting writes
+straight to the held file with no panic-message/JSON payload allocation and
+less than512 bytes. A first-failure atomic guard and try_lock prevent recursive
+hook writes/deadlock; all hook IO is fallible best effort. It does not modify
+the production process hook or ordinary test-suite hooks.
+
+Every assertion/unwrap after installation has a static location, including
+nested pre-account prerequisites and later account/denial/cleanup code. Stage
+codes identify admission/state, secret/profile/control/ACL setup, reparse,
+ancestor regressions, password generation, account creation/logon, impersonated
+denial, owner preservation, account deletion and final path oracles. Exact
+Win32 boolean and status-return APIs in test helpers record numeric results
+immediately; Set/GetSecurityInfo and account APIs do not mislabel stale
+GetLastError as their returned status. Success0 is not an error cause. For
+unwrapped Rust assertions or IO, the location remains authoritative and the
+separate last-native-error field is explicitly only a possibly stale hint.
+No arbitrary raw error, path, SID, token, password, descriptor or data appears.
+
+The parent reads the new file using the existing16KiB cap after its original
+child stop/account cleanup, then includes it in the already failing exit
+assertion. Pure formatter and source guards check numeric schema, bounds,
+first-failure/no-payload hook and channel wiring; native hook execution remains
+pending CI. RevertToSelf abort/OS process termination are not converted into
+panic success; absent diagnostic is still failure. Deadlines, symlink/account
+prerequisites, production security policy, lease/P2 protocol and all old
+oracles remain unchanged. If the next actual result identifies an unsupported
+prerequisite, stop diagnostic looping for the explicit fixture/policy choice.

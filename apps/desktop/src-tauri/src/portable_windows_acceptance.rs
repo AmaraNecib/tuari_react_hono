@@ -13,6 +13,117 @@ use windows_sys::Win32::System::Threading::*;
 const CHILD_NAME: &str =
     "trusted_portable_root::windows_acceptance::required_windows_acceptance_child";
 const OPT_IN: &str = "TUARI_DISPOSABLE_WINDOWS_ACCEPTANCE";
+
+// Only the isolated opted-in helper installs the hook. Numeric codes are
+// immutable call-site categories, never application or panic-message data.
+static FAILURE_STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static FAILURE_OPERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static FAILURE_STATUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static FAILURE_STATUS_KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn stage(code: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    FAILURE_STAGE.store(code, Relaxed);
+    FAILURE_OPERATION.store(0, Relaxed);
+    FAILURE_STATUS_KIND.store(0, Relaxed);
+    FAILURE_STATUS.store(0, Relaxed);
+}
+fn native_bool(operation: u32, result: i32) -> i32 {
+    let code = if result == 0 {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
+    } else {
+        0
+    };
+    native_status(operation, code);
+    FAILURE_STATUS_KIND.store(1, std::sync::atomic::Ordering::Relaxed);
+    result
+}
+fn native_status(operation: u32, result: u32) -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    FAILURE_OPERATION.store(operation, Relaxed);
+    FAILURE_STATUS.store(result, Relaxed);
+    FAILURE_STATUS_KIND.store(2, Relaxed);
+    result
+}
+fn native_handle(
+    operation: u32,
+    result: windows_sys::Win32::Foundation::HANDLE,
+) -> windows_sys::Win32::Foundation::HANDLE {
+    let _ = native_bool(
+        operation,
+        if result == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            0
+        } else {
+            1
+        },
+    );
+    result
+}
+fn source_category(file: &str) -> u32 {
+    if file.ends_with("portable_windows_acceptance.rs") {
+        1
+    } else if file.ends_with("trusted_portable_root.rs") {
+        2
+    } else {
+        0
+    }
+}
+fn write_failure(
+    output: &mut impl Write,
+    category: u32,
+    line: u32,
+    column: u32,
+    hint: u32,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    // At most ten u32 decimal fields: fixed <512-byte output; formatting writes
+    // directly to the preopened file, without JSON values or payload allocation.
+    write!(output, "{{\"category\":1,\"sourceCategory\":{category},\"line\":{line},\"column\":{column},\"stage\":{},\"operation\":{},\"statusKind\":{},\"status\":{},\"lastNativeErrorHintNotCause\":{hint}}}", FAILURE_STAGE.load(Relaxed), FAILURE_OPERATION.load(Relaxed), FAILURE_STATUS_KIND.load(Relaxed), FAILURE_STATUS.load(Relaxed))
+}
+fn install_child_failure_capture(file: File) {
+    let file = std::sync::Arc::new(std::sync::Mutex::new(file));
+    let claimed = std::sync::atomic::AtomicBool::new(false);
+    std::panic::set_hook(Box::new(move |information| {
+        if claimed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let hint = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+        let (category, line, column) = information
+            .location()
+            .map(|location| {
+                (
+                    source_category(location.file()),
+                    location.line(),
+                    location.column(),
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        // Never inspect the panic payload or chain an arbitrary production hook.
+        // try_lock and fallible IO avoid recursive panic during cleanup unwinding.
+        if let Ok(mut output) = file.try_lock() {
+            let _ = write_failure(&mut *output, category, line, column, hint);
+            let _ = output.flush();
+            let _ = output.sync_all();
+        }
+    }));
+}
+
+#[test]
+fn failure_capture_formats_only_bounded_numeric_metadata() {
+    let mut output = Vec::new();
+    write_failure(&mut output, 1, u32::MAX, u32::MAX, u32::MAX).unwrap();
+    assert!(output.len() < 512);
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(value
+        .as_object()
+        .unwrap()
+        .values()
+        .all(serde_json::Value::is_u64));
+    assert_eq!(
+        source_category(r"arbitrary/private/path/portable_windows_acceptance.rs"),
+        1
+    );
+    assert_eq!(source_category("unknown/private/path"), 0);
+}
 fn enabled() -> bool {
     std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
         && std::env::var("RUNNER_OS").as_deref() == Ok("Windows")
@@ -39,31 +150,40 @@ fn last_error(operation: &str) -> String {
 fn token_user(token: &OwnedHandle) -> (Vec<u64>, String) {
     let mut size = 0;
     unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            std::ptr::null_mut(),
-            0,
-            &mut size,
+        native_bool(
+            104,
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                std::ptr::null_mut(),
+                0,
+                &mut size,
+            ),
         );
     }
     assert!(size > 0 && size <= 65536);
     let mut bytes = vec![0_u64; (size as usize + 7) / 8];
     assert_ne!(
         unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                bytes.as_mut_ptr().cast(),
-                size,
-                &mut size,
+            native_bool(
+                104,
+                GetTokenInformation(
+                    token.as_raw_handle(),
+                    TokenUser,
+                    bytes.as_mut_ptr().cast(),
+                    size,
+                    &mut size,
+                ),
             )
         },
         0
     );
     let sid = unsafe { (*bytes.as_ptr().cast::<TOKEN_USER>()).User.Sid };
     let mut text = std::ptr::null_mut();
-    assert_ne!(unsafe { ConvertSidToStringSidW(sid, &mut text) }, 0);
+    assert_ne!(
+        unsafe { native_bool(103, ConvertSidToStringSidW(sid, &mut text)) },
+        0
+    );
     let memory = Local(text.cast());
     let mut length = 0;
     while unsafe { *text.add(length) } != 0 {
@@ -76,7 +196,7 @@ fn token_user(token: &OwnedHandle) -> (Vec<u64>, String) {
 fn process_token(rights: u32) -> OwnedHandle {
     let mut raw = std::ptr::null_mut();
     assert_ne!(
-        unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut raw) },
+        unsafe { native_bool(105, OpenProcessToken(GetCurrentProcess(), rights, &mut raw)) },
         0,
         "{}",
         last_error("OpenProcessToken")
@@ -89,11 +209,14 @@ fn security(path: &Path, user: &str, extra: &str) {
     let mut raw = std::ptr::null_mut();
     assert_ne!(
         unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text.as_ptr(),
-                1,
-                &mut raw,
-                std::ptr::null_mut(),
+            native_bool(
+                106,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    text.as_ptr(),
+                    1,
+                    &mut raw,
+                    std::ptr::null_mut(),
+                ),
             )
         },
         0
@@ -103,43 +226,59 @@ fn security(path: &Path, user: &str, extra: &str) {
     let mut present = 0;
     let mut defaulted = 0;
     assert_ne!(
-        unsafe { GetSecurityDescriptorDacl(raw, &mut present, &mut acl, &mut defaulted) },
+        unsafe {
+            native_bool(
+                107,
+                GetSecurityDescriptorDacl(raw, &mut present, &mut acl, &mut defaulted),
+            )
+        },
         0
     );
     assert_ne!(present, 0);
     assert!(!acl.is_null());
     let mut owner = std::ptr::null_mut();
     assert_ne!(
-        unsafe { GetSecurityDescriptorOwner(raw, &mut owner, &mut defaulted) },
+        unsafe {
+            native_bool(
+                108,
+                GetSecurityDescriptorOwner(raw, &mut owner, &mut defaulted),
+            )
+        },
         0
     );
     assert!(!owner.is_null());
     // Open specifically for the test-owned security update, never production repair.
     let handle = unsafe {
-        CreateFileW(
-            wide(path).as_ptr(),
-            WRITE_DAC | WRITE_OWNER | READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
+        native_handle(
+            120,
+            CreateFileW(
+                wide(path).as_ptr(),
+                WRITE_DAC | WRITE_OWNER | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            ),
         )
     };
     assert_ne!(handle, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE);
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     assert_eq!(
         unsafe {
-            SetSecurityInfo(
-                handle.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                owner,
-                std::ptr::null_mut(),
-                acl,
-                std::ptr::null(),
+            native_status(
+                101,
+                SetSecurityInfo(
+                    handle.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION
+                        | DACL_SECURITY_INFORMATION
+                        | PROTECTED_DACL_SECURITY_INFORMATION,
+                    owner,
+                    std::ptr::null_mut(),
+                    acl,
+                    std::ptr::null(),
+                ),
             )
         },
         0
@@ -151,15 +290,18 @@ fn descriptor_bytes(path: &Path) -> Vec<u8> {
     let mut raw = std::ptr::null_mut();
     assert_eq!(
         unsafe {
-            GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut raw,
+            native_status(
+                100,
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut raw,
+                ),
             )
         },
         0
@@ -198,7 +340,8 @@ struct AttemptAccount {
 impl AttemptAccount {
     fn delete(&mut self) {
         if self.created {
-            let status = unsafe { NetUserDel(std::ptr::null(), self.name.as_ptr()) };
+            let status =
+                unsafe { native_status(121, NetUserDel(std::ptr::null(), self.name.as_ptr())) };
             assert!(
                 status == 0 || status == NERR_UserNotFound,
                 "attempt-owned account cleanup failed: {status}"
@@ -210,7 +353,8 @@ impl AttemptAccount {
 impl Drop for AttemptAccount {
     fn drop(&mut self) {
         if self.created {
-            let status = unsafe { NetUserDel(std::ptr::null(), self.name.as_ptr()) };
+            let status =
+                unsafe { native_status(121, NetUserDel(std::ptr::null(), self.name.as_ptr())) };
             if status != 0 && status != NERR_UserNotFound {
                 eprintln!("attempt-owned account cleanup native status={status}");
             }
@@ -230,7 +374,10 @@ impl Drop for Password {
 struct Impersonation;
 impl Impersonation {
     fn enter(token: &OwnedHandle) -> Self {
-        assert_ne!(unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) }, 0);
+        assert_ne!(
+            unsafe { native_bool(110, ImpersonateLoggedOnUser(token.as_raw_handle())) },
+            0
+        );
         Self
     }
 }
@@ -395,10 +542,11 @@ fn required_windows_native_acceptance() {
     let base = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(format!("{attempt}-portable-proof"));
     let phase = bounded_diagnostic(&base.join("phase.txt"));
+    let child_failure = bounded_diagnostic(&base.join("child-failure.json"));
     let prepare_error = bounded_diagnostic(&base.join("prepare-error.json"));
     assert_eq!(
         code, 0,
-        "required Windows native acceptance child failed at {phase}; prepare diagnostic={prepare_error}"
+        "required Windows native acceptance child failed at {phase}; prepare diagnostic={prepare_error}; child failure={child_failure}"
     );
     let completed = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(format!("{attempt}-portable-proof/complete.txt"));
@@ -428,6 +576,10 @@ fn required_windows_acceptance_child() {
     let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system directory"));
     let base = system.join(format!("{attempt}-portable-proof"));
     platform::create_dir(&base, &user).expect("create only attempt-owned trusted parent");
+    let failure_file = platform::create_file(&base.join("child-failure.json"), &user)
+        .expect("create only owned private panic diagnostic");
+    install_child_failure_capture(failure_file);
+    stage(1);
     std::fs::write(
         base.join("phase.txt"),
         b"actual-user-token-admitted; before-production-ancestor-admission",
@@ -457,6 +609,7 @@ fn required_windows_acceptance_child() {
             );
         }
     };
+    stage(2);
     root.prepare_state()
         .expect("production full-state audit/preparation");
     std::fs::write(
@@ -464,16 +617,20 @@ fn required_windows_acceptance_child() {
         b"production-root-and-state-admitted; before-account-creation",
     )
     .unwrap();
+    stage(3);
     root.write_secret("app-db.key", "fixture-private-secret")
         .unwrap();
+    stage(4);
     let profile = root.path().join("webview/session.txt");
     let mut file = platform::create_file(&profile, &user).unwrap();
     file.write_all(b"fixture-private-profile").unwrap();
     drop(file);
+    stage(5);
     let control = base.join("public-control.txt");
     let mut file = platform::create_file(&control, &user).unwrap();
     file.write_all(b"ordinary-account-control").unwrap();
     drop(file);
+    stage(6);
     security(&base, &user, "(A;;GRGX;;;WD)");
     security(&control, &user, "(A;;GR;;;WD)");
     let secret = root.path().join("runtime/secrets/app-db.key");
@@ -481,9 +638,12 @@ fn required_windows_acceptance_child() {
     let profile_sd = descriptor_bytes(&profile);
 
     // Privilege-dependent native setup must fail before account mutation.
+    stage(8);
     let reparse = prepare_reparse_fixture(&base, &user);
+    stage(9);
     let create_only_parent = ancestor_create_only_regressions(&base, &user);
     let attacker_component = create_only_parent.join("attacker-precreated");
+    stage(10);
     let mut password = Password(wide(format!("Aa!9{}", crate::generate_secret(24))));
     let name = wide(&attempt);
     let mut account = AttemptAccount {
@@ -498,14 +658,19 @@ fn required_windows_acceptance_child() {
         ..Default::default()
     };
     let mut parameter = 0;
+    stage(11);
     let status = unsafe {
-        NetUserAdd(
-            std::ptr::null(),
-            1,
-            (&info as *const USER_INFO_1).cast(),
-            &mut parameter,
+        native_status(
+            102,
+            NetUserAdd(
+                std::ptr::null(),
+                1,
+                (&info as *const USER_INFO_1).cast(),
+                &mut parameter,
+            ),
         )
     };
+    native_status(11, status);
     assert_eq!(
         status, 0,
         "ordinary attempt account creation failed native={status} parameter={parameter}"
@@ -517,16 +682,21 @@ fn required_windows_acceptance_child() {
     )
     .unwrap();
     let mut raw = std::ptr::null_mut();
+    stage(12);
     let logged_on = unsafe {
-        LogonUserW(
-            name.as_ptr(),
-            wide(".").as_ptr(),
-            password.0.as_ptr(),
-            LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut raw,
+        native_bool(
+            114,
+            LogonUserW(
+                name.as_ptr(),
+                wide(".").as_ptr(),
+                password.0.as_ptr(),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut raw,
+            ),
         )
     };
+    native_bool(12, logged_on);
     drop(password);
     assert_ne!(
         logged_on,
@@ -541,20 +711,29 @@ fn required_windows_acceptance_child() {
     let mut sid_size = std::mem::size_of_val(&admin_sid) as u32;
     assert_ne!(
         unsafe {
-            CreateWellKnownSid(
-                WinBuiltinAdministratorsSid,
-                std::ptr::null_mut(),
-                admin_sid.as_mut_ptr().cast(),
-                &mut sid_size,
+            native_bool(
+                113,
+                CreateWellKnownSid(
+                    WinBuiltinAdministratorsSid,
+                    std::ptr::null_mut(),
+                    admin_sid.as_mut_ptr().cast(),
+                    &mut sid_size,
+                ),
             )
         },
         0
     );
     {
+        stage(13);
         let _impersonation = Impersonation::enter(&attacker);
         let mut raw = std::ptr::null_mut();
         assert_ne!(
-            unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) },
+            unsafe {
+                native_bool(
+                    111,
+                    OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw),
+                )
+            },
             0
         );
         let effective = unsafe { OwnedHandle::from_raw_handle(raw) };
@@ -566,10 +745,13 @@ fn required_windows_acceptance_child() {
         let mut admin = 1;
         assert_ne!(
             unsafe {
-                CheckTokenMembership(
-                    std::ptr::null_mut(),
-                    admin_sid.as_mut_ptr().cast(),
-                    &mut admin,
+                native_bool(
+                    112,
+                    CheckTokenMembership(
+                        std::ptr::null_mut(),
+                        admin_sid.as_mut_ptr().cast(),
+                        &mut admin,
+                    ),
                 )
             },
             0
@@ -619,6 +801,7 @@ fn required_windows_acceptance_child() {
     );
     assert_eq!(descriptor_bytes(&secret), secret_sd);
     assert_eq!(descriptor_bytes(&profile), profile_sd);
+    stage(14);
     let attacker_sd = descriptor_bytes(&attacker_component);
     let attacker_handle = platform::open(&attacker_component, false, false, false).unwrap();
     let attacker_id = platform::identity(&attacker_handle).unwrap();
@@ -636,8 +819,10 @@ fn required_windows_acceptance_child() {
         std::fs::read(attacker_component.join("sentinel")).unwrap(),
         b"attacker-owned-original"
     );
+    stage(15);
     account.delete();
     std::fs::write(base.join("phase.txt"), b"cross-account-open-denial-control-and-preservation-passed; account-deleted; before-path-oracles").unwrap();
+    stage(16);
     path_oracles(&base, &user, &root, &reparse);
     assert!(started.elapsed() < Duration::from_secs(40));
     std::fs::write(
@@ -731,15 +916,18 @@ fn assert_new_private_descriptor(path: &Path, user: &str) {
     let mut raw = std::ptr::null_mut();
     assert_eq!(
         unsafe {
-            GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut raw,
+            native_status(
+                100,
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut raw,
+                ),
             )
         },
         0
@@ -748,7 +936,12 @@ fn assert_new_private_descriptor(path: &Path, user: &str) {
     let mut control = 0;
     let mut revision = 0;
     assert_ne!(
-        unsafe { GetSecurityDescriptorControl(raw, &mut control, &mut revision) },
+        unsafe {
+            native_bool(
+                109,
+                GetSecurityDescriptorControl(raw, &mut control, &mut revision),
+            )
+        },
         0
     );
     assert_ne!(
@@ -864,11 +1057,18 @@ fn prepare_reparse_fixture(base: &Path, user: &str) -> ReparseFixture {
     let redirect = base.join("redirect");
     assert!(
         unsafe {
-            CreateSymbolicLinkW(
-                wide(&redirect).as_ptr(),
-                wide(&outside).as_ptr(),
-                SYMBOLIC_LINK_FLAG_DIRECTORY,
-            )
+            native_bool(
+                115,
+                if CreateSymbolicLinkW(
+                    wide(&redirect).as_ptr(),
+                    wide(&outside).as_ptr(),
+                    SYMBOLIC_LINK_FLAG_DIRECTORY,
+                ) {
+                    1
+                } else {
+                    0
+                },
+            ) != 0
         },
         "native reparse fixture prerequisite must pass before account creation"
     );

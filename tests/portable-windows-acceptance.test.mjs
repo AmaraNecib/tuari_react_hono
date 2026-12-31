@@ -78,6 +78,18 @@ test("Linux ACL baseline requires isolated CI provisioning without changing HOME
   assert.match(linux, /TrustedPortableRoot::prepare\(&baseline\)/);
 });
 
+test("only the acceptance child installs a numeric-only first-failure hook", () => {
+  const hook = source.slice(source.indexOf("fn install_child_failure_capture"), source.indexOf("fn failure_capture_formats_only_bounded_numeric_metadata"));
+  assert.match(hook, /information\s*\.location\(\)/);
+  assert.doesNotMatch(hook, /\.payload\(|take_hook|format!|to_string/);
+  assert.match(hook, /claimed.swap\(true/);
+  assert.match(hook, /try_lock\(\)/);
+  assert.match(source, /lastNativeErrorHintNotCause/);
+  assert.match(source, /native_status\(\s*101,/);
+  assert.match(source, /child-failure.json/);
+  assert.match(source, /let child_failure = bounded_diagnostic/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);
