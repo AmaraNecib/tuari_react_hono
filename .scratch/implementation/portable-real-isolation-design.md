@@ -549,3 +549,23 @@ dependency identity, Windows account-fixture change, CI change or production
 Windows behavior is included. Parent independently reviews the narrow delta
 before publication. P2 and all other native/volume/packaged gates remain open
 unless their own evidence establishes acceptance.
+
+### Windows prerequisite failure diagnostics
+
+CI53014979847 compiled the account helpers and passed187 normal Windows tests,
+but the required child exited101 after the pre-prepare phase marker. Its exact
+prepare Result was missing: the child already requests libtest --nocapture,
+but CreateProcessWithTokenW uses CREATE_NO_WINDOW with default STARTUPINFOW,
+without configured stdout/stderr handles. Disabling libtest capture does not
+create a reliable output channel to the parent's CI log.
+
+The test-only child now handles the actual production prepare Err explicitly
+and writes a private owned diagnostic before failing. It contains only stage,
+relative ancestor depth and an allowlisted policy reason or numeric OS error;
+raw paths, tokens, passwords and ACL/security payloads are withheld. Unknown
+reasons remain withheld rather than dumping arbitrary errors. The parent reads
+phase/error files with a16KiB cap and includes the sanitized prepare diagnostic
+in its existing failure assertion after normal account cleanup. No production
+admission, ACL grammar, root location, lease, CI retry or test prerequisite is
+changed. The real offending component/reason is still unproven until this
+changed diagnostic executes; no safe alternate runner volume is established.

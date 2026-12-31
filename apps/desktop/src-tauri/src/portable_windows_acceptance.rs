@@ -394,11 +394,11 @@ fn required_windows_native_acceptance() {
     assert_ne!(queried, 0);
     let base = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(format!("{attempt}-portable-proof"));
-    let phase = std::fs::read_to_string(base.join("phase.txt"))
-        .unwrap_or_else(|_| "before owned phase marker".into());
+    let phase = bounded_diagnostic(&base.join("phase.txt"));
+    let prepare_error = bounded_diagnostic(&base.join("prepare-error.json"));
     assert_eq!(
         code, 0,
-        "required Windows native acceptance child failed at {phase}"
+        "required Windows native acceptance child failed at {phase}; prepare diagnostic={prepare_error}"
     );
     let completed = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(format!("{attempt}-portable-proof/complete.txt"));
@@ -434,8 +434,20 @@ fn required_windows_acceptance_child() {
     )
     .unwrap();
     let data = base.join("data");
-    let root = TrustedPortableRoot::prepare(&data)
-        .expect("production ancestor/root admission prerequisite; do not weaken shared ancestors");
+    let root = match TrustedPortableRoot::prepare(&data) {
+        Ok(root) => root,
+        Err(error) => {
+            let diagnostic = prepare_diagnostic(&data, &error);
+            let mut file = platform::create_file(&base.join("prepare-error.json"), &user)
+                .expect("create owned private prerequisite diagnostic");
+            file.write_all(diagnostic.as_bytes())
+                .expect("write prerequisite diagnostic");
+            file.sync_all().expect("flush prerequisite diagnostic");
+            panic!(
+                "production ancestor/root admission failed; bounded private diagnostic recorded"
+            );
+        }
+    };
     root.prepare_state()
         .expect("production full-state audit/preparation");
     std::fs::write(
@@ -592,6 +604,83 @@ fn required_windows_acceptance_child() {
     )
     .unwrap();
     println!("WINDOWS_NATIVE_ACCEPTANCE_COMPLETE cross-account-control=passed private-read-write=denied owner-bytes-security=unchanged");
+}
+
+fn bounded_diagnostic(path: &Path) -> String {
+    let Ok(file) = File::open(path) else {
+        return "unavailable".into();
+    };
+    let mut bytes = Vec::new();
+    if file.take(16 * 1024 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > 16 * 1024 {
+        return "unreadable-or-over-budget".into();
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| "invalid-utf8".into())
+}
+
+fn prepare_diagnostic(target: &Path, error: &str) -> String {
+    // Never persist raw error/path/security payload. Report only relative
+    // ancestor depth and recognized policy reasons or a numeric native error.
+    let (component, reason) = if let Some((path, reason)) = error
+        .strip_prefix("Portable storage rejected '")
+        .and_then(|value| value.rsplit_once("': "))
+    {
+        let path = Path::new(path);
+        let component = if target.starts_with(path) {
+            format!(
+                "root-ancestor-depth-{}",
+                target.components().count() - path.components().count()
+            )
+        } else {
+            "unclassified-component".into()
+        };
+        (component, reason)
+    } else {
+        ("root-admission".into(), error)
+    };
+    let known = [
+        "cannot query file type/identity",
+        "reparse point, hardlink or unsupported object type",
+        "only local persistent-ACL NTFS Portable storage is supported",
+        "invalid owner/ACE SID",
+        "cannot encode owner SID",
+        "missing/query-failed DACL",
+        "untrusted actual object owner",
+        "cannot read DACL ACE",
+        "unsupported DACL ACE shape",
+        "malformed DACL SID",
+        "untrusted ACL read or replacement rights",
+        "cannot query persistent ACL support",
+        "cannot query stable PortableRootId",
+        "cannot obtain handle-derived Portable operational path",
+    ];
+    let safe_reason = if known.contains(&reason) {
+        reason.to_string()
+    } else if let Some(code) = reason
+        .rsplit_once("(os error ")
+        .and_then(|(_, tail)| tail.strip_suffix(')'))
+        .and_then(|code| code.parse::<u32>().ok())
+    {
+        format!("native-os-error-{code}")
+    } else {
+        "unrecognized-prepare-reason-withheld".into()
+    };
+    serde_json::json!({"stage":"production-prepare", "component":component, "reason":safe_reason})
+        .to_string()
+}
+
+#[test]
+fn prepare_error_diagnostic_keeps_reason_without_paths_or_security_payload() {
+    let target = Path::new(r"C:\Windows\attempt\data");
+    let diagnostic = prepare_diagnostic(
+        target,
+        r"Portable storage rejected 'C:\Windows': unsupported DACL ACE shape",
+    );
+    assert!(diagnostic.contains("root-ancestor-depth-2"));
+    assert!(diagnostic.contains("unsupported DACL ACE shape"));
+    assert!(!diagnostic.contains("Windows"));
+    let diagnostic = prepare_diagnostic(target, "unexpected secret-token-security-payload");
+    assert!(!diagnostic.contains("secret-token-security-payload"));
+    assert!(diagnostic.contains("withheld"));
 }
 
 struct ReparseFixture {

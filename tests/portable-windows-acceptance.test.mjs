@@ -31,6 +31,15 @@ test("native symlink prerequisite is prepared and verified before password gener
   assert.match(source, /path_oracles\(&base, &user, &root, &reparse\)/);
 });
 
+test("prepare failure reaches parent through a bounded sanitized private diagnostic", () => {
+  assert.match(source, /let prepare_error = bounded_diagnostic\(&base.join\("prepare-error.json"\)\)/);
+  assert.match(source, /let diagnostic = prepare_diagnostic\(&data, &error\)/);
+  assert.match(source, /file.take\(16 \* 1024 \+ 1\)/);
+  assert.match(source, /bytes.len\(\) > 16 \* 1024/);
+  assert.match(source, /unrecognized-prepare-reason-withheld/);
+  assert.match(source, /root-ancestor-depth-/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);
