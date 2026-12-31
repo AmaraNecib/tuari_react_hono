@@ -24,17 +24,86 @@ const API_STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+pub(super) struct PortableChildJob {
+    #[cfg(target_os = "windows")]
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+impl PortableChildJob {
+    fn new() -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+            use windows_sys::Win32::System::JobObjects::{
+                CreateJobObjectW, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectExtendedLimitInformation,
+            };
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(format!("Failed to create Portable API job: {}", std::io::Error::last_os_error()));
+            }
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = unsafe {
+                SetInformationJobObject(
+                    handle.as_raw_handle() as _,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if configured == 0 {
+                return Err(format!("Failed to configure Portable API job lifetime: {}", std::io::Error::last_os_error()));
+            }
+            return Ok(Self { handle });
+        }
+        #[cfg(not(target_os = "windows"))]
+        Ok(Self {})
+    }
+
+    fn assign(&self, child: &Child) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+            if unsafe { AssignProcessToJobObject(self.handle.as_raw_handle() as _, child.as_raw_handle() as _) } == 0 {
+                return Err(format!("Failed to contain Portable API in its parent-lifetime job: {}", std::io::Error::last_os_error()));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = child;
+        Ok(())
+    }
+}
+
 pub(super) struct PortableStartupGuard {
     child: Option<Child>,
+    job: Option<PortableChildJob>,
     lock: Option<std::fs::File>,
 }
 
 impl PortableStartupGuard {
     pub(super) fn new(child: Child, lock: Option<std::fs::File>) -> Self {
+        Self::with_job(child, lock, None)
+    }
+
+    pub(super) fn with_job(
+        child: Child,
+        lock: Option<std::fs::File>,
+        job: Option<PortableChildJob>,
+    ) -> Self {
         Self {
             child: Some(child),
+            job,
             lock,
         }
+    }
+
+    fn contain_child(&mut self, job: PortableChildJob) -> Result<(), String> {
+        job.assign(self.child.as_ref().expect("startup guard owns its child"))?;
+        self.job = Some(job);
+        Ok(())
     }
 
     pub(super) fn abort(&mut self) {
@@ -47,8 +116,11 @@ impl PortableStartupGuard {
         self.child.as_mut().expect("startup guard owns its child")
     }
 
-    fn release_child(mut self) -> Child {
-        self.child.take().expect("startup guard owns its child")
+    fn release_child(mut self) -> (Child, Option<PortableChildJob>) {
+        (
+            self.child.take().expect("startup guard owns its child"),
+            self.job.take(),
+        )
     }
 
     #[cfg(test)]
@@ -59,14 +131,15 @@ impl PortableStartupGuard {
             .is_some()
     }
 
-    fn into_parts(mut self) -> (Option<Child>, Option<std::fs::File>) {
-        (self.child.take(), self.lock.take())
+    fn into_parts(mut self) -> (Option<Child>, Option<PortableChildJob>, Option<std::fs::File>) {
+        (self.child.take(), self.job.take(), self.lock.take())
     }
 }
 
 impl Drop for PortableStartupGuard {
     fn drop(&mut self) {
         self.abort();
+        self.job.take();
         self.lock.take();
     }
 }
@@ -74,14 +147,16 @@ impl Drop for PortableStartupGuard {
 #[derive(Default)]
 pub(super) struct ApiRuntime {
     child: Mutex<Option<Child>>,
+    _portable_job: Option<PortableChildJob>,
     _portable_lock: Option<std::fs::File>,
 }
 
 impl ApiRuntime {
     pub(super) fn with_portable_guard(guard: Option<PortableStartupGuard>) -> Self {
-        let (child, lock) = guard.map_or((None, None), PortableStartupGuard::into_parts);
+        let (child, job, lock) = guard.map_or((None, None, None), PortableStartupGuard::into_parts);
         Self {
             child: Mutex::new(child),
+            _portable_job: job,
             _portable_lock: lock,
         }
     }
@@ -382,7 +457,7 @@ fn parse_portable_bound_announcement(line: &str, expected_token: &str) -> Option
 pub(super) fn spawn_portable_api_process(
     executable_dir: &Path,
     data_dir: &Path,
-) -> Result<(Child, u16), String> {
+) -> Result<(Child, Option<PortableChildJob>, u16), String> {
     let license = initialize_license_for_api(data_dir);
     let encrypted_database = license
         .as_ref()
@@ -416,6 +491,8 @@ pub(super) fn spawn_portable_api_process(
     command.creation_flags(CREATE_NO_WINDOW);
     configure_api_child_environment(&mut command, false, &temp_dir);
     let startup_token = super::generate_secret(16);
+    command.stdin(Stdio::piped());
+    let lifetime_job = PortableChildJob::new()?;
     command
         .env("API_HOST", API_HOST)
         .env("API_PORT", "0")
@@ -454,6 +531,14 @@ pub(super) fn spawn_portable_api_process(
         .spawn()
         .map_err(|error| format!("Failed to launch Portable API process: {error}"))?;
     let mut startup = PortableStartupGuard::new(child, None);
+    startup.contain_child(lifetime_job)?;
+    startup
+        .child_mut()
+        .stdin
+        .take()
+        .ok_or("Portable API stdin was not piped")?
+        .write_all(&[1])
+        .map_err(|error| format!("Failed to release Portable API startup gate: {error}"))?;
     let stdout = startup
         .child_mut()
         .stdout
@@ -494,7 +579,8 @@ pub(super) fn spawn_portable_api_process(
     ensure_ready(startup.child_mut(), |child| {
         wait_for_api_ready(child, &log_path, port)
     })?;
-    Ok((startup.release_child(), port))
+    let (child, job) = startup.release_child();
+    Ok((child, job, port))
 }
 
 fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
@@ -689,7 +775,7 @@ mod tests {
     }
     fn child() -> Child {
         Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "api_runtime::tests::sleeping_child", "--nocapture"])
+            .args(["--exact", "commands::api_runtime::tests::sleeping_child", "--nocapture"])
             .env("TUARI_LIFECYCLE_TEST_CHILD", "1")
             .stdout(Stdio::piped())
             .spawn()
@@ -719,6 +805,119 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sleeping_inherited_lock_owner() {
+        let Some(root) = std::env::var_os("TUARI_LOCK_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let pid_file = PathBuf::from(std::env::var_os("TUARI_LOCK_TEST_PID_FILE").unwrap());
+        let _lock = crate::acquire_portable_instance_lock(&root).expect("helper owns root lock");
+        let child = child();
+        std::fs::write(pid_file, child.id().to_string()).expect("publish inherited-lock child pid");
+        sleep(Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn abrupt_parent_death_keeps_root_locked_until_api_child_exits() {
+        let root = std::env::temp_dir().join(format!("tuari-lock-owner-{}", rand::random::<u64>()));
+        let pid_file = root.join("owned-child.pid");
+        create_dir_all(&root).unwrap();
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "commands::api_runtime::tests::sleeping_inherited_lock_owner", "--nocapture"])
+            .env("TUARI_LOCK_TEST_ROOT", &root)
+            .env("TUARI_LOCK_TEST_PID_FILE", &pid_file)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn isolated lock owner");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && owner.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        assert!(pid_file.exists(), "lock owner did not publish its owned child");
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        owner.kill().expect("terminate exact helper parent");
+        owner.wait().expect("reap helper parent");
+        assert!(
+            crate::acquire_portable_instance_lock(&root).is_err(),
+            "inherited API lock must block a second instance after parent death"
+        );
+        let _ = Command::new("kill").args(["-9", pid.trim()]).status();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(lock) = crate::acquire_portable_instance_lock(&root) {
+                drop(lock);
+                break;
+            }
+            assert!(Instant::now() < deadline, "root lock stayed held after helper child death");
+            sleep(Duration::from_millis(10));
+        }
+        remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn sleeping_job_owner() {
+        let Some(root) = std::env::var_os("TUARI_JOB_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let pid_file = PathBuf::from(std::env::var_os("TUARI_JOB_TEST_PID_FILE").unwrap());
+        let _lock = crate::acquire_portable_instance_lock(&root).expect("helper owns root lock");
+        let mut child = child();
+        let job = PortableChildJob::new().expect("create kill-on-close job");
+        job.assign(&child).expect("assign exact helper child to job");
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut started = String::new();
+        reader.read_line(&mut started).expect("read child startup");
+        assert!(started.contains("TUARI_CHILD_STARTED"));
+        std::fs::write(pid_file, child.id().to_string()).expect("publish owned child pid");
+        sleep(Duration::from_secs(30));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn abrupt_parent_death_kills_api_child_before_root_relaunch() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+        let root = unique_temp_dir();
+        let pid_file = root.join("owned-child.pid");
+        create_dir_all(&root).unwrap();
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "commands::api_runtime::tests::sleeping_job_owner", "--nocapture"])
+            .env("TUARI_JOB_TEST_ROOT", &root)
+            .env("TUARI_JOB_TEST_PID_FILE", &pid_file)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn isolated job owner");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && owner.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        assert!(pid_file.exists(), "job owner did not publish its owned child");
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+        assert!(acquire_portable_instance_lock(&root).is_err(), "root lock must stay held while parent lives");
+        owner.kill().expect("terminate exact helper parent");
+        owner.wait().expect("reap helper parent");
+        let _reopened_lock = acquire_portable_instance_lock(&root)
+            .expect("relaunch should acquire the released root lock");
+
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if !process.is_null() {
+            let wait = unsafe { WaitForSingleObject(process, 5_000) };
+            unsafe { CloseHandle(process); }
+            assert_eq!(wait, WAIT_OBJECT_0, "orphaned API helper survived parent death");
+            assert_ne!(wait, WAIT_TIMEOUT);
+        }
+        remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn readiness_success_keeps_child_running_until_stop() {
         let mut child = child();
@@ -731,7 +930,7 @@ mod tests {
     #[test]
     fn exited_child_is_not_ready_even_when_health_succeeds() {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "api_runtime::tests::sleeping_child"])
+            .args(["--exact", "commands::api_runtime::tests::sleeping_child"])
             .env_remove("TUARI_LIFECYCLE_TEST_CHILD")
             .stdout(Stdio::null())
             .spawn().unwrap();
@@ -785,6 +984,7 @@ mod tests {
         });
         let runtime = ApiRuntime {
             child: Mutex::new(Some(child)),
+            _portable_job: None,
             _portable_lock: None,
         };
         let started = rx.recv_timeout(Duration::from_secs(5));

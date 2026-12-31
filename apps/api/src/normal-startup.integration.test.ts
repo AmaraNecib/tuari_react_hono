@@ -46,8 +46,9 @@ async function launch(directory: string, key = "", adapter = "sqlite", keySource
     ? [process.env.TUARI_STARTUP_BUNDLE]
     : ["--import", pathToFileURL(require.resolve("tsx")).href, resolve("src/index.ts")], {
     cwd: resolve("."), env: environment,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
+  if (portable) child.stdin?.end(Buffer.from([1]));
   children.push(child);
   let output = "";
   child.stdout!.on("data", data => {
@@ -172,7 +173,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
 
     const crossRootLogin = await signIn(first, "0612345602", "password123");
     expect(crossRootLogin.status).toBe(401);
-    expect(crossRootLogin.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
+    expect(crossRootLogin.body.code).toBe("INVALID_PHONE_NUMBER_OR_PASSWORD");
 
     await stop(first);
     first = await launch(firstDirectory, "", "sqlite", "env", true);
@@ -182,7 +183,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     expect(reopenedLogin.body.user).toMatchObject({ id: firstUser.id, name: "Portable root one" });
     const stillMissingOtherRootUser = await signIn(first, "0612345602", "password123");
     expect(stillMissingOtherRootUser.status).toBe(401);
-    expect(stillMissingOtherRootUser.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
+    expect(stillMissingOtherRootUser.body.code).toBe("INVALID_PHONE_NUMBER_OR_PASSWORD");
   });
 
   it("binds an OS-selected Portable loopback port and reaches the wrong-password handler", async () => {
@@ -192,7 +193,7 @@ describe("normal API entry", { timeout: 60_000 }, () => {
     await bootstrapUser(run, "Portable auth owner", "0612345603");
     const response = await signIn(run, "0612345603", "wrong-password");
     expect(response.status).toBe(401);
-    expect(response.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
+    expect(response.body.code).toBe("INVALID_PHONE_NUMBER_OR_PASSWORD");
   });
   it.each([["", "env"], ["normal-key-558", "env"], ["config-only-key-558", "file"]] as const)("boots empty file, authenticates HTTP and reopens exact state (%s, %s)", async (key, keySource) => {
     const directory = workspace();

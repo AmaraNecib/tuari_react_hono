@@ -280,6 +280,8 @@ pub mod trust;
 
 #[path = "commands/api_runtime.rs"]
 mod api_runtime;
+#[cfg(target_os = "windows")]
+mod portable_acl;
 #[cfg(test)]
 use api_runtime::{configure_api_child_environment, prepare_api_temp_directory};
 use api_runtime::{ApiRuntime, PortableStartupGuard};
@@ -1579,6 +1581,7 @@ fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
         .open(&lock_path)
         .map_err(|error| format!("Failed to open Portable instance lock: {error}"))?;
 
+
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -1591,6 +1594,12 @@ fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
             return Err(
                 "This Portable data folder is already open in another process.".to_string(),
             );
+        }
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+            return Err(format!(
+                "Failed to retain Portable root lock in its API child: {}",
+                std::io::Error::last_os_error()
+            ));
         }
     }
     #[cfg(windows)]
@@ -1720,21 +1729,38 @@ fn portable_csp_for_port(csp: &str, port: u16) -> Result<String, String> {
     let loopback_name = format!("http://localhost:{API_PORT}");
     let mut found_ip = false;
     let mut found_name = false;
-    let selected = csp
-        .split_whitespace()
-        .map(|source| match source {
-            source if source == loopback_ip => {
+    let mut selected = String::with_capacity(csp.len());
+
+    for directive in csp.split_inclusive(';') {
+        let (body, delimiter) = directive
+            .strip_suffix(';')
+            .map_or((directive, ""), |body| (body, ";"));
+        let mut sources = body.split_whitespace();
+        let Some(name) = sources.next() else {
+            selected.push_str(directive);
+            continue;
+        };
+        if name != "connect-src" {
+            selected.push_str(directive);
+            continue;
+        }
+        selected.push_str(name);
+        for source in sources {
+            let replacement = if source == loopback_ip {
                 found_ip = true;
                 format!("http://127.0.0.1:{port}")
-            }
-            source if source == loopback_name => {
+            } else if source == loopback_name {
                 found_name = true;
                 format!("http://localhost:{port}")
-            }
-            _ => source.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+            } else {
+                source.to_string()
+            };
+            selected.push(' ');
+            selected.push_str(&replacement);
+        }
+        selected.push_str(delimiter);
+    }
+
     if !found_ip || !found_name {
         return Err("Portable CSP is missing the expected loopback API sources.".to_string());
     }
@@ -1743,7 +1769,10 @@ fn portable_csp_for_port(csp: &str, port: u16) -> Result<String, String> {
 
 fn portable_webview_store_id(data_dir: &Path) -> Result<[u8; 16], String> {
     let secret_dir = data_dir.join("runtime").join("secrets");
+    #[cfg(unix)]
     create_dir_all(&secret_dir).map_err(|error| error.to_string())?;
+    #[cfg(any(unix, windows))]
+    restrict_dir_to_owner(&secret_dir)?;
     let path = secret_dir.join("webview-store-id");
     let value = load_or_create_secret_file(&path, 16)?;
     let mut identifier = [0_u8; 16];
@@ -1879,6 +1908,10 @@ impl SecretStore {
 }
 
 fn write_secret_file(path: &Path, secret: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    return portable_acl::write_secret_file(path, secret);
+
+    #[cfg(not(windows))]
     write(path, format!("{secret}\n"))
         .map_err(|error| format!("Failed to write secret file '{}': {error}", path.display()))?;
     #[cfg(unix)]
@@ -1903,6 +1936,11 @@ fn restrict_dir_to_owner(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("Failed to restrict secrets directory permissions: {error}"))
+}
+
+#[cfg(target_os = "windows")]
+fn restrict_dir_to_owner(dir: &Path) -> Result<(), String> {
+    portable_acl::restrict_dir_to_owner(dir)
 }
 
 fn load_or_create_secret_file(file_path: &Path, byte_len: usize) -> Result<String, String> {
@@ -2026,10 +2064,17 @@ fn resolve_secret_store(app: &AppHandle) -> Result<SecretStore, String> {
     // Decide Portable mode before creating or probing any OS credential entry.
     let portable_data_dir = resolve_portable_data_dir()?;
     let secrets_dir = resolve_secrets_dir(app)?;
-    create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
-    // The plaintext store must never be world-readable.
+    // Only Portable file secrets require a protected filesystem DACL on Windows;
+    // installed mode continues to use its existing keyring-first selection.
     #[cfg(unix)]
-    restrict_dir_to_owner(&secrets_dir)?;
+    {
+        create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
+        restrict_dir_to_owner(&secrets_dir)?;
+    }
+    #[cfg(windows)]
+    if portable_data_dir.is_some() {
+        restrict_dir_to_owner(&secrets_dir)?;
+    }
 
     Ok(select_secret_store(portable_data_dir, secrets_dir, || {
         SecretStore::keyring(SECRETS_KEYRING_SERVICE).is_usable()
@@ -2070,8 +2115,12 @@ fn load_portable_runtime_secrets(
     encrypted_database: bool,
 ) -> Result<RuntimeSecrets, String> {
     let secrets_dir = data_dir.join("runtime").join("secrets");
-    create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
     #[cfg(unix)]
+    {
+        create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
+        restrict_dir_to_owner(&secrets_dir)?;
+    }
+    #[cfg(windows)]
     restrict_dir_to_owner(&secrets_dir)?;
 
     let store = SecretStore::file(secrets_dir.clone());
@@ -2304,10 +2353,15 @@ pub fn run() {
                 .expect("Portable data folder is already active or cannot be locked"),
         );
         let profile_dir = portable_profile_dir(&data_dir);
-        create_dir_all(&profile_dir).expect("Portable WebView profile directory is not writable");
         #[cfg(unix)]
+        {
+            create_dir_all(&profile_dir).expect("Portable WebView profile directory is not writable");
+            restrict_dir_to_owner(&profile_dir)
+                .expect("Portable WebView profile permissions could not be restricted");
+        }
+        #[cfg(windows)]
         restrict_dir_to_owner(&profile_dir)
-            .expect("Portable WebView profile permissions could not be restricted");
+            .expect("Portable WebView profile ACL could not be secured");
         #[cfg(target_os = "macos")]
         PORTABLE_WEBVIEW_STORE_ID
             .set(
@@ -2319,9 +2373,10 @@ pub fn run() {
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .expect("portable executable directory is unavailable");
-        let (child, port) = api_runtime::spawn_portable_api_process(&executable_dir, &data_dir)
+        let (child, job, port) = api_runtime::spawn_portable_api_process(&executable_dir, &data_dir)
             .expect("Portable API failed to start safely");
-        let mut startup = PortableStartupGuard::new(child, portable_instance_lock.take());
+        let mut startup =
+            PortableStartupGuard::with_job(child, portable_instance_lock.take(), job);
         RUNTIME_API_PORT
             .set(port)
             .expect("Portable API port was initialized more than once");
@@ -2463,17 +2518,22 @@ mod tests {
         assert!(events.iter().any(|e| e["message"] == "update check failed" && e["severity"] == "error"));
     }
     use super::{
-        api_sidecar_entry_path, clear_app_ready, complete_db_key_rotation_in_store,
-        configure_api_child_environment, copy_allowlisted_legacy_runtime_files_if_missing,
+        acquire_portable_instance_lock, api_sidecar_entry_path, clear_app_ready,
+        complete_db_key_rotation_in_store, configure_api_child_environment,
+        configure_portable_context, copy_allowlisted_legacy_runtime_files_if_missing,
         encode_secret, has_portable_runtime_layout, is_allowed_desktop_bridge_path,
         is_api_sidecar_command_line, is_sensitive_command_window_allowed, is_valid_secret,
         license_failure_env_map, license_status_for_error, load_or_create_secret,
+        load_portable_runtime_secrets,
         mark_app_ready_if_first, matches_inventory_attachment_download_path,
         matches_inventory_attachment_upload_path, migrate_legacy_secret_file, normalize_token,
-        restore_db_key_in_store, rotate_db_key_in_store, should_force_reveal_main_window,
+        portable_csp_for_port, portable_profile_dir, reject_existing_portable_database_without_local_key,
+        restore_db_key_in_store, rotate_db_key_in_store, runtime_api_base_url,
+        select_secret_store, should_force_reveal_main_window,
         strip_windows_extended_path_prefix, AppReadyState, DesktopApiBridgeError, SecretStore,
         APP_DB_KEY_ACCOUNT, BETTER_AUTH_SECRET_ACCOUNT, BETTER_AUTH_SECRET_BYTES,
-        DESKTOP_API_BRIDGE_ERROR_KIND, SPLASHSCREEN_FALLBACK_REVEAL_DELAY,
+        APP_DB_KEY_BYTES, DESKTOP_API_BRIDGE_ERROR_KIND, DESKTOP_AUTH_ACCOUNT,
+        SPLASHSCREEN_FALLBACK_REVEAL_DELAY,
     };
     use std::fs::{create_dir_all, remove_dir_all};
     use std::path::PathBuf;
@@ -2904,7 +2964,7 @@ mod tests {
 
     #[test]
     fn portable_context_sets_exact_csp_before_any_window_is_created() {
-        let mut context = tauri::generate_context!();
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
         configure_portable_context(&mut context, 49321).expect("configure Portable context");
 
         let csp = context
@@ -2931,11 +2991,11 @@ mod tests {
         let root = PathBuf::from("portable-root/data");
         assert_eq!(portable_profile_dir(&root), root.join("webview"));
         assert_eq!(runtime_api_base_url(49321), "http://127.0.0.1:49321");
-        let csp = "default-src 'self'; connect-src 'self' http://127.0.0.1:4318 http://localhost:4318; img-src data:; object-src 'none'";
+        let csp = "default-src 'self'; connect-src 'self' http://127.0.0.1:4318 http://localhost:4318; img-src data: http://localhost:4318; object-src 'none'";
         let selected = portable_csp_for_port(csp, 49321).expect("replace API listener source");
         assert_eq!(
             selected,
-            "default-src 'self'; connect-src 'self' http://127.0.0.1:49321 http://localhost:49321; img-src data:; object-src 'none'"
+            "default-src 'self'; connect-src 'self' http://127.0.0.1:49321 http://localhost:49321; img-src data: http://localhost:4318; object-src 'none'"
         );
         assert!(portable_csp_for_port(csp, 0).is_err());
         assert!(portable_csp_for_port(
@@ -3022,6 +3082,34 @@ mod tests {
         remove_dir_all(second_root).expect("remove second portable root");
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn portable_acl_secures_existing_files_and_rejects_inherited_acl() {
+        let root = unique_temp_dir();
+        create_dir_all(&root).expect("create insecure fixture directory");
+        let secret = root.join("app-db.key");
+        std::fs::write(&secret, "secret\n").expect("write existing secret fixture");
+        assert!(super::portable_acl::verify_owner_only_dacl(&root, true).is_err());
+
+        super::restrict_dir_to_owner(&root).expect("secure Portable directory tree");
+        super::portable_acl::verify_owner_only_dacl(&root, true)
+            .expect("directory DACL must be protected and owner-only");
+        super::portable_acl::verify_owner_only_dacl(&secret, false)
+            .expect("existing secret file DACL must be protected and owner-only");
+        remove_dir_all(root).expect("remove ACL fixture");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn portable_acl_refuses_a_path_when_secure_creation_is_unavailable() {
+        let root = unique_temp_dir();
+        std::fs::write(&root, "not a directory").expect("create blocking file");
+        let result = super::restrict_dir_to_owner(&root.join("secrets"));
+        assert!(result.is_err(), "an unavailable secure directory must fail closed");
+        assert!(root.is_file());
+        std::fs::remove_file(root).expect("remove ACL fixture");
+    }
+
     #[test]
     fn portable_auth_token_is_stored_under_its_own_root() {
         let root = unique_temp_dir();
@@ -3032,8 +3120,11 @@ mod tests {
             .write(DESKTOP_AUTH_ACCOUNT, "portable-session-token")
             .expect("persist token locally");
         assert_eq!(
-            store.read(DESKTOP_AUTH_ACCOUNT).expect("read local token"),
-            Some("portable-session-token\n".to_string())
+            store
+                .read(DESKTOP_AUTH_ACCOUNT)
+                .expect("read local token")
+                .map(|token| token.trim().to_string()),
+            Some("portable-session-token".to_string())
         );
         assert!(!root.join("installed-keyring-marker").exists());
         remove_dir_all(root).expect("remove Portable root");

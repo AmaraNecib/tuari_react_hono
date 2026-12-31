@@ -17,7 +17,17 @@ const eventSink = createRuntimeSink();
 installRuntimeEvents(eventSink);
 let portableListener: PortableListener | undefined;
 
+async function waitForPortableStartupGate() {
+  if (process.env.TUARI_PORTABLE_RUNTIME !== "1") return;
+  for await (const chunk of process.stdin) {
+    if (chunk.length > 0 && chunk[0] === 1) return;
+    throw new Error("Portable API startup gate received an invalid signal");
+  }
+  throw new Error("Portable API parent exited before releasing the startup gate");
+}
+
 async function main() {
+  await waitForPortableStartupGate();
   eventSink.emit({ severity: "info", source: "api", message: "startup", lifecycle: true });
   // Portable reserves an OS-selected loopback socket before building auth or
   // database dependencies. The same bound socket is handed to Hono below.
