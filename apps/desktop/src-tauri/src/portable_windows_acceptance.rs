@@ -482,6 +482,8 @@ fn required_windows_acceptance_child() {
 
     // Privilege-dependent native setup must fail before account mutation.
     let reparse = prepare_reparse_fixture(&base, &user);
+    let create_only_parent = ancestor_create_only_regressions(&base, &user);
+    let attacker_component = create_only_parent.join("attacker-precreated");
     let mut password = Password(wide(format!("Aa!9{}", crate::generate_secret(24))));
     let name = wide(&attempt);
     let mut account = AttemptAccount {
@@ -580,6 +582,20 @@ fn required_windows_acceptance_child() {
             std::fs::read(&control).unwrap(),
             b"ordinary-account-control"
         );
+        // Real ordinary-account precreation is permitted only in this owned
+        // nonprivate ancestor. It must never make the resulting object trusted.
+        platform::create_dir(&attacker_component, &attacker_sid)
+            .expect("ordinary account can create a distinct directory child with its own private descriptor");
+        security(
+            &attacker_component,
+            &attacker_sid,
+            &format!("(A;OICI;FA;;;{user})"),
+        );
+        std::fs::write(
+            attacker_component.join("sentinel"),
+            b"attacker-owned-original",
+        )
+        .unwrap();
         for target in [&secret, &profile] {
             let read = std::fs::File::open(target)
                 .err()
@@ -603,6 +619,23 @@ fn required_windows_acceptance_child() {
     );
     assert_eq!(descriptor_bytes(&secret), secret_sd);
     assert_eq!(descriptor_bytes(&profile), profile_sd);
+    let attacker_sd = descriptor_bytes(&attacker_component);
+    let attacker_handle = platform::open(&attacker_component, false, false, false).unwrap();
+    let attacker_id = platform::identity(&attacker_handle).unwrap();
+    assert!(
+        platform::create_dir(&attacker_component, &user).is_err(),
+        "atomic directory creation must not adopt a competitor's existing object"
+    );
+    assert!(TrustedPortableRoot::prepare(&attacker_component).is_err());
+    assert!(TrustedPortableRoot::prepare(&attacker_component.join("data")).is_err());
+    assert!(!attacker_component.join("runtime").exists());
+    assert!(!attacker_component.join("data").exists());
+    assert_eq!(descriptor_bytes(&attacker_component), attacker_sd);
+    assert_eq!(platform::identity(&attacker_handle).unwrap(), attacker_id);
+    assert_eq!(
+        std::fs::read(attacker_component.join("sentinel")).unwrap(),
+        b"attacker-owned-original"
+    );
     account.delete();
     std::fs::write(base.join("phase.txt"), b"cross-account-open-denial-control-and-preservation-passed; account-deleted; before-path-oracles").unwrap();
     path_oracles(&base, &user, &root, &reparse);
@@ -690,6 +723,128 @@ fn prepare_error_diagnostic_keeps_reason_without_paths_or_security_payload() {
     let diagnostic = prepare_diagnostic(target, "unexpected secret-token-security-payload");
     assert!(!diagnostic.contains("secret-token-security-payload"));
     assert!(diagnostic.contains("withheld"));
+}
+
+fn assert_new_private_descriptor(path: &Path, user: &str) {
+    let file = platform::open(path, false, false, false).unwrap();
+    platform::validate(&file, path, user, true, file.metadata().unwrap().is_dir()).unwrap();
+    let mut raw = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut raw,
+            )
+        },
+        0
+    );
+    let _memory = Local(raw);
+    let mut control = 0;
+    let mut revision = 0;
+    assert_ne!(
+        unsafe { GetSecurityDescriptorControl(raw, &mut control, &mut revision) },
+        0
+    );
+    assert_ne!(
+        control & SE_DACL_PROTECTED as u16,
+        0,
+        "new private objects must suppress inherited ancestor grants"
+    );
+}
+
+fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
+    let parent = base.join("create-only-ancestor");
+    platform::create_dir(&parent, user).unwrap();
+    security(&parent, user, "(A;;GRGX;;;WD)(A;;0x4;;;WD)");
+    let existing = parent.join("existing-private");
+    platform::create_dir(&existing, user).unwrap();
+    let root = TrustedPortableRoot::prepare(&existing)
+        .expect("directory-create-only ancestor permits existing safe child");
+    let identity = root.id().to_string();
+    assert_eq!(
+        TrustedPortableRoot::prepare(&existing).unwrap().id(),
+        identity
+    );
+    assert!(
+        std::fs::rename(&existing, parent.join("renamed-existing")).is_err(),
+        "accepted root stays pinned"
+    );
+    root.prepare_state().unwrap();
+    root.audit_existing().unwrap();
+    assert_new_private_descriptor(root.path(), user);
+    assert_new_private_descriptor(&root.path().join("runtime"), user);
+    let created = TrustedPortableRoot::prepare(&parent.join("new-private"))
+        .expect("atomic production creation below directory-create-only ancestor");
+    assert_new_private_descriptor(created.path(), user);
+    created.prepare_state().unwrap();
+    created.audit_existing().unwrap();
+    let sentinel = parent.join("outside-sentinel");
+    let mut file = platform::create_file(&sentinel, user).unwrap();
+    file.write_all(b"ancestor-original").unwrap();
+    drop(file);
+    let original_sd = descriptor_bytes(&sentinel);
+    // Existing-component adoption must fail unchanged, including an actual-user
+    // leaf whose DACL is unsafe. FILE_ADD_FILE is deliberately not accepted.
+    for (index, mask) in [
+        2u32, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000, 0x40000000, 0x10000000, 0x02000000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let unsafe_parent = base.join(format!("forbidden-ancestor-{index}"));
+        platform::create_dir(&unsafe_parent, user).unwrap();
+        security(
+            &unsafe_parent,
+            user,
+            &format!("(A;;GRGX;;;WD)(A;;0x{:x};;;WD)", mask | 4),
+        );
+        let before = descriptor_bytes(&unsafe_parent);
+        assert!(
+            TrustedPortableRoot::prepare(&unsafe_parent.join("data")).is_err(),
+            "forbidden ancestor grant must not admit a root"
+        );
+        assert!(!unsafe_parent.join("data").exists());
+        assert_eq!(descriptor_bytes(&unsafe_parent), before);
+    }
+    let file_only = base.join("file-create-only-ancestor");
+    platform::create_dir(&file_only, user).unwrap();
+    security(&file_only, user, "(A;;GRGX;;;WD)(A;;0x2;;;WD)");
+    assert!(TrustedPortableRoot::prepare(&file_only.join("data")).is_err());
+    assert!(!file_only.join("data").exists());
+    let deny_parent = base.join("unsupported-deny-ancestor");
+    platform::create_dir(&deny_parent, user).unwrap();
+    security(&deny_parent, user, "(D;;0x4;;;WD)");
+    assert!(TrustedPortableRoot::prepare(&deny_parent.join("data")).is_err());
+    let private = parent.join("unsafe-private-root");
+    platform::create_dir(&private, user).unwrap();
+    security(&private, user, "(A;;0x4;;;WD)");
+    let private_sd = descriptor_bytes(&private);
+    assert!(TrustedPortableRoot::prepare(&private).is_err());
+    assert!(!private.join("runtime").exists());
+    assert_eq!(descriptor_bytes(&private), private_sd);
+    let state = root.path().join("webview");
+    security(&state, user, "(A;;0x4;;;WD)");
+    let state_sd = descriptor_bytes(&state);
+    assert!(root.audit_existing().is_err());
+    assert_eq!(descriptor_bytes(&state), state_sd);
+    root.write_secret("append-alias", "private-original")
+        .unwrap();
+    let secret = root.path().join("runtime/secrets/append-alias");
+    security(&secret, user, "(A;;0x4;;;WD)");
+    let secret_sd = descriptor_bytes(&secret);
+    assert!(root.read_secret("append-alias").is_err());
+    assert!(root.write_secret("append-alias", "never").is_err());
+    assert_eq!(std::fs::read(&secret).unwrap(), b"private-original\n");
+    assert_eq!(descriptor_bytes(&secret), secret_sd);
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"ancestor-original");
+    assert_eq!(descriptor_bytes(&sentinel), original_sd);
+    parent
 }
 
 struct ReparseFixture {

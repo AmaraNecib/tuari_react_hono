@@ -54,6 +54,30 @@ test("prerequisite observations stay test-only, bounded and payload-free", () =>
   assert.doesNotMatch(diagnostic, /"(?:sid|mask|path|descriptor|payload)"\s*:/i);
 });
 
+test("only nonprivate directory ancestors permit the named directory-creation right", () => {
+  const root = readFileSync(new URL("../apps/desktop/src-tauri/src/trusted_portable_root.rs", import.meta.url), "utf8");
+  assert.match(root, /if !private && directory\s*\{\s*FILE_ADD_SUBDIRECTORY/);
+  assert.doesNotMatch(root, /SAFE_READ[^;]*FILE_ADD_FILE/);
+  assert.match(source, /ancestor_create_only_regressions\(&base, &user\)/);
+  assert.match(source, /attacker-precreated/);
+  assert.match(source, /SE_DACL_PROTECTED/);
+});
+
+test("Linux ACL baseline requires isolated CI provisioning without changing HOME or shared ACLs", () => {
+  const helper = readFileSync(new URL("../scripts/ci/linux-acl-fixture.py", import.meta.url), "utf8");
+  const linux = readFileSync(new URL("../apps/desktop/src-tauri/src/portable_linux_acl_tests.rs", import.meta.url), "utf8");
+  assert.match(workflow, /python3 scripts\/ci\/linux-acl-fixture.py setup/);
+  assert.match(workflow, /always\(\).*TUARI_LINUX_ACL_FIXTURE_STATE/);
+  assert.match(workflow, /python3 scripts\/ci\/linux-acl-fixture.py cleanup/);
+  assert.match(helper, /"sudo", "-n"/);
+  assert.match(helper, /sudo\("\/usr\/bin\/rmdir", "--", path\)/);
+  assert.doesNotMatch(helper, /sudo\([^\n]*(?:rm"|chmod|setfacl)/);
+  assert.match(helper, /os.O_NOFOLLOW/);
+  assert.match(helper, /saved\["inode"\]/);
+  assert.match(linux, /TUARI_LINUX_ACL_FIXTURE_BASE/);
+  assert.match(linux, /TrustedPortableRoot::prepare\(&baseline\)/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);

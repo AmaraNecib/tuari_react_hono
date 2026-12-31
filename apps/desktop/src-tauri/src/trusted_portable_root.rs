@@ -554,10 +554,19 @@ mod platform {
                 continue;
             }
             if !trusted(&principal, user) {
-                // Only safe read/traverse rights are accepted on ancestors.
-                // All write/delete-child/DACL/owner/generic-write rights fail.
+                // Ancestors permit read/traverse and the narrow directory
+                // creation exception below, never replacement/security writes.
                 const SAFE_READ: u32 = 0x0012_00a9 | 0x8000_0000 | 0x2000_0000;
-                if (private && ace.Mask != 0) || ace.Mask & !SAFE_READ != 0 {
+                // Creating a distinct child directory is not replacement of
+                // an existing pinned component. Never allow its append-data
+                // alias on files or any untrusted right on private objects.
+                let allowed = SAFE_READ
+                    | if !private && directory {
+                        FILE_ADD_SUBDIRECTORY
+                    } else {
+                        0
+                    };
+                if (private && ace.Mask != 0) || ace.Mask & !allowed != 0 {
                     #[cfg(test)]
                     super::prerequisite_diagnostics::windows_rejected_ace(
                         path,

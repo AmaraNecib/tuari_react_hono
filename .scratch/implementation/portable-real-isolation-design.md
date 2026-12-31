@@ -615,3 +615,66 @@ requires an explicit policy or legitimate fixture-provision decision, not more
 diagnostic loops, shared ACL repair, guessed fixture relocation or synthetic
 admission. The Windows availability P2 and owner compatibility decision remain
 open. Actual detailed native rights/query-size causes remain pending CI.
+
+## Approved ancestor-policy and isolated Linux fixture decision
+
+Base is bb82210d. The parent approved the full ancestor-policy-decision.md
+reassessment after CI53018935849 proved the rejected Windows ancestor ACE
+contained directory-create only, while Linux /home had default ACL size44
+and / had absent access/default ACLs. This is the explicit policy/fixture
+decision after bounded observation, not another metadata-only CI retry.
+
+Windows's existing validator now adds only the named FILE_ADD_SUBDIRECTORY
+right when the actual object is a nonprivate directory ancestor. SAFE_READ
+itself is unchanged. FILE_ADD_FILE remains rejected; the0x4 append-data alias
+on regular files and every untrusted nonzero private-object grant still fail.
+DELETE_CHILD/DELETE, security/owner/metadata writes, generic-write/all and
+unknown bits remain excluded. The ordinary allow-ACE grammar, actual owner,
+SID bounds, inherit-only handling, reparse/type/link/volume and no-share-delete
+pins remain unchanged. Missing private roots still use atomic CreateDirectoryW
+with explicit actual-user protected DACL and are opened/validated before
+runtime or consumers. Existing objects are never repaired or adopted on a
+creation collision. This admits creation of a different child, not replacement
+of an existing pinned component; deliberate precreation can still deny startup.
+
+The existing opted-in Windows native fixture now runs owned ancestor native
+regressions before account creation: safe existing and missing production
+roots beneath read/traverse+directory-create-only grants, stable identity,
+retained-root rename refusal, prepare_state/audit and new-object protected
+actual-user descriptor validation. Forbidden mutation bits and FILE_ADD_FILE
+remain negatives; unsupported deny ACE shape also rejects. Private root/state
+and regular-file append aliases reject unchanged; secret/outside bytes and
+security remain preserved. Within the existing ordinary-account impersonation,
+the attacker really creates a private owned child under that creation-only
+ancestor. After reverting, production root admission and traversal through it
+must fail owner checks; atomic creation of the already-occupied name must fail
+without adoption, runtime creation or descriptor/byte/identity changes. This
+is not an executed race proof or availability guarantee. No local ACL/account
+operation ran on this Windows machine.
+
+Linux production ACL policy is unchanged. A saved CI-only Python standard-
+library helper requires disposable hosted Linux/nonroot identity and existing
+sudo -n. It chooses a never-existing /tuari-acl-<uuid> single-component root,
+uses nonrecursive mkdir0700 then exact chown only on that new directory, and
+passes a dedicated test environment variable rather than changing HOME.
+Tests require this variable on hosted Linux, validate absolute/direct-root
+shape, owner/type/private mode, then still use actual production prepare/state
+and the same ACL absence/volume baseline before any fsetxattr fixture setup.
+Missing setup, unsafe root or inherited ACL is failure, not skip or repair.
+The ordinary full Rust command remains unchanged and required.
+
+The parent separately authorized final sudo -n rmdir of only the recorded
+exact empty attempt root. The helper records device/inode/uid/gid in a new
+private state file. An always-run cleanup verifies path shape, state file,
+root identity/owner/mode/non-symlink/non-mount/emptiness. It removes only owned
+contents unprivileged through no-follow directory descriptors with depth64,
+10000-entry and5-second bounds; foreign owners/devices/mounts or identity
+changes fail. Only then may sudo rmdir -- exact-empty-root run, never recursive
+privileged deletion or permission broadening. Cleanup errors retain the record
+and remaining fixture for disposable-runner disposal and fail the step. Partial
+setup failure also leaves its unique owned directory for runner disposal.
+No shared ancestor ACL, volume mount/format, dependency, account policy, Linux
+permission rule or lease/P2 protocol changes. These native/sudo/ACL fixtures
+remain unexecuted locally. Target CI must prove them; source guards and parsers
+are not substitutes. Independent security/test review and all other gates,
+including open Windows availability P2, still precede acceptance.

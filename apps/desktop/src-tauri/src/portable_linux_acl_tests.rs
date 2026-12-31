@@ -65,9 +65,34 @@ fn fixture() -> (PathBuf, TrustedPortableRoot) {
     // /tmp is normally1777 and is correctly rejected by ancestor admission.
     // Use only a fresh owned HOME child and prove real production admission
     // before installing any ACL. Never change HOME or its ancestors.
-    let home =
-        PathBuf::from(std::env::var_os("HOME").expect("owned Linux HOME fixture prerequisite"));
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    let home = if hosted {
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Linux"));
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        PathBuf::from(
+            std::env::var_os("TUARI_LINUX_ACL_FIXTURE_BASE")
+                .expect("required provisioned private Linux ACL fixture"),
+        )
+    } else {
+        PathBuf::from(std::env::var_os("HOME").expect("owned Linux HOME fixture prerequisite"))
+    };
     assert!(home.is_absolute());
+    let info = std::fs::symlink_metadata(&home).unwrap();
+    assert!(info.is_dir() && !info.file_type().is_symlink());
+    assert_eq!(info.uid(), unsafe { libc::getuid() });
+    if hosted {
+        assert_eq!(info.mode() & 0o7777, 0o700);
+        assert_eq!(home.parent(), Some(Path::new("/")));
+        let name = home.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with("tuari-acl-")
+                && name.len() == 42
+                && name[10..].bytes().all(|b| b.is_ascii_hexdigit())
+        );
+    }
     let base = home.join(format!("tuari-posix-acl-{}", crate::generate_secret(12)));
     let user = platform::current_user().unwrap();
     platform::create_dir(&base, &user).unwrap();
