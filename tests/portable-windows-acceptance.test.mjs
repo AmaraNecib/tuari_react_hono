@@ -33,11 +33,25 @@ test("native symlink prerequisite is prepared and verified before password gener
 
 test("prepare failure reaches parent through a bounded sanitized private diagnostic", () => {
   assert.match(source, /let prepare_error = bounded_diagnostic\(&base.join\("prepare-error.json"\)\)/);
-  assert.match(source, /let diagnostic = prepare_diagnostic\(&data, &error\)/);
+  assert.match(source, /prepare_diagnostic\(&data, &error\)/);
+  assert.match(source, /prerequisite_diagnostics::begin\(\)/);
+  assert.match(source, /prerequisite_diagnostics::finish\(&data\)/);
+  assert.match(source, /diagnostic\["metadata"\]/);
   assert.match(source, /file.take\(16 \* 1024 \+ 1\)/);
   assert.match(source, /bytes.len\(\) > 16 \* 1024/);
   assert.match(source, /unrecognized-prepare-reason-withheld/);
   assert.match(source, /root-ancestor-depth-/);
+});
+
+test("prerequisite observations stay test-only, bounded and payload-free", () => {
+  const diagnostic = readFileSync(new URL("../apps/desktop/src-tauri/src/portable_prerequisite_diagnostics.rs", import.meta.url), "utf8");
+  const root = readFileSync(new URL("../apps/desktop/src-tauri/src/trusted_portable_root.rs", import.meta.url), "utf8");
+  assert.match(root, /#\[cfg\(test\)\]\s*#\[path = "portable_prerequisite_diagnostics.rs"\]/);
+  assert.match(diagnostic, /rows.len\(\) < 32/);
+  assert.match(diagnostic, /text.len\(\) > 16 \* 1024/);
+  assert.match(diagnostic, /"createFile"/);
+  assert.match(diagnostic, /"deleteChild"/);
+  assert.doesNotMatch(diagnostic, /"(?:sid|mask|path|descriptor|payload)"\s*:/i);
 });
 
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {

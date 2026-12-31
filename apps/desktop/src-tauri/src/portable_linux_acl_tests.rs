@@ -72,8 +72,19 @@ fn fixture() -> (PathBuf, TrustedPortableRoot) {
     let user = platform::current_user().unwrap();
     platform::create_dir(&base, &user).unwrap();
     let baseline = base.join("baseline");
-    let root = TrustedPortableRoot::prepare(&baseline)
-        .expect("no-ACL production prepare baseline must pass on the required local filesystem");
+    prerequisite_diagnostics::begin();
+    let prepared = TrustedPortableRoot::prepare(&baseline);
+    let diagnostic = prerequisite_diagnostics::finish(&baseline);
+    let root = match prepared {
+        Ok(root) => root,
+        Err(_) => {
+            let mut file = platform::create_file(&base.join("baseline-metadata.json"), &user)
+                .expect("create only owned private baseline metadata log");
+            file.write_all(diagnostic.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+            panic!("no-ACL production prepare baseline failed; metadata={diagnostic}");
+        }
+    };
     root.prepare_state().unwrap();
     let mut outside = platform::create_file(&base.join("outside-sentinel"), &user).unwrap();
     outside.write_all(b"outside-original").unwrap();

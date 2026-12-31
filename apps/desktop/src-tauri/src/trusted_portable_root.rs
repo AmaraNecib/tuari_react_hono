@@ -558,6 +558,13 @@ mod platform {
                 // All write/delete-child/DACL/owner/generic-write rights fail.
                 const SAFE_READ: u32 = 0x0012_00a9 | 0x8000_0000 | 0x2000_0000;
                 if (private && ace.Mask != 0) || ace.Mask & !SAFE_READ != 0 {
+                    #[cfg(test)]
+                    super::prerequisite_diagnostics::windows_rejected_ace(
+                        path,
+                        ace.Mask,
+                        header.AceFlags,
+                        directory,
+                    );
                     return Err(problem(path, "untrusted ACL read or replacement rights"));
                 }
             }
@@ -723,13 +730,21 @@ mod platform {
                     0,
                 )
             };
+            let error = std::io::Error::last_os_error();
+            #[cfg(test)]
+            super::prerequisite_diagnostics::record(
+                path,
+                serde_json::json!({
+                    "platform":"linux", "aclKind":kind, "size":size,
+                    "errno":if size == -1 { error.raw_os_error() } else { None }
+                }),
+            );
             if size >= 0 {
                 return Err(problem(
                     path,
                     format!("unsupported stored {kind} POSIX ACL"),
                 ));
             }
-            let error = std::io::Error::last_os_error();
             if size != -1 || error.raw_os_error() != Some(libc::ENODATA) {
                 // EINTR, EOPNOTSUPP, permission errors and all other failures
                 // are not evidence of absence. No retry or pathname fallback.
@@ -804,6 +819,9 @@ mod platform {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "portable_linux_acl_tests.rs"]
 mod linux_acl_tests;
+#[cfg(test)]
+#[path = "portable_prerequisite_diagnostics.rs"]
+mod prerequisite_diagnostics;
 #[cfg(test)]
 #[path = "trusted_portable_root_tests.rs"]
 mod tests;

@@ -434,10 +434,19 @@ fn required_windows_acceptance_child() {
     )
     .unwrap();
     let data = base.join("data");
-    let root = match TrustedPortableRoot::prepare(&data) {
+    // This exact helper already checked disposable-runner opt-in. Only this
+    // thread captures the validator's same-open-object rejected ACE metadata.
+    prerequisite_diagnostics::begin();
+    let prepared = TrustedPortableRoot::prepare(&data);
+    let observations = prerequisite_diagnostics::finish(&data);
+    let root = match prepared {
         Ok(root) => root,
         Err(error) => {
-            let diagnostic = prepare_diagnostic(&data, &error);
+            let mut diagnostic: serde_json::Value =
+                serde_json::from_str(&prepare_diagnostic(&data, &error)).unwrap();
+            diagnostic["metadata"] = serde_json::from_str(&observations).unwrap();
+            let diagnostic = diagnostic.to_string();
+            assert!(diagnostic.len() <= 16 * 1024);
             let mut file = platform::create_file(&base.join("prepare-error.json"), &user)
                 .expect("create owned private prerequisite diagnostic");
             file.write_all(diagnostic.as_bytes())

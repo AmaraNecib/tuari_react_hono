@@ -569,3 +569,49 @@ in its existing failure assertion after normal account cleanup. No production
 admission, ACL grammar, root location, lease, CI retry or test prerequisite is
 changed. The real offending component/reason is still unproven until this
 changed diagnostic executes; no safe alternate runner volume is established.
+
+### One combined runner-prerequisite metadata observation
+
+CI53016756582 answered the first diagnostic: Windows root-ancestor-depth3
+fails the existing untrusted-rights rule before any account/password. With the
+standard fixture layout that is the volume root, not the newly owned leaf.
+The same CI's three Linux ACL tests fail their production baseline on a stored
+default-ACL query at a HOME ancestor, before their real fsetxattr negatives.
+The query size is absent. Neither platform established the required denial or
+ACL-negative proof. No safe alternative volume/path is established.
+
+The parent authorized one combined test-only metadata correction before an
+architectural/fixture-policy decision, not another policy relaxation. A small
+thread-local test collector is enabled only around the actual fixture prepare
+call. Windows instruments the existing rejected ordinary-allow ACE branch
+using the already queried same-open-object DACL. It records only the rejected
+ACE's principal category UNTRUSTED, supported kind, inheritOnly and fixed
+rights booleans: create-file/directory, delete-child/object, content/metadata
+write, write-DAC/owner, generic-write/all and unknown bits. No SID, raw mask,
+ACL payload or path is retained. It distinguishes a create-files-only grant
+from DELETE_CHILD; it is not an effective-rights solver or whole-DACL report.
+The actual production rejection is unchanged. Capture is begun only in the
+already opted-in Windows fixture, before account creation.
+
+Linux's existing same-fd production size queries have a cfg(test) observation
+hook recording access/default kind, numeric size and errno only for return-1.
+No extra native query, payload read or path is added. The fixture enables
+capture only around baseline prepare, writes the failure metadata to a new
+owned private log, then still fails. This answers whether the already checked
+ancestor query was positive, zero or an error. Kernel/VFS documentation says
+normal ACL absence is ENODATA; no unsupported-zero-as-absence rule is added.
+
+The test collector stores component counts only, converts them to relative
+ancestor depths and caps output at32 rows/16KiB. CREATE_NEW private fixture
+files refuse overwrite; the existing Windows parent16KiB read cap remains.
+Pure tests check output bounds and create-file versus delete-child categories;
+they are native-test source only until target execution. Local Node source
+guards and parser checks do not prove their runtime behavior. No consumer
+state, fixture assertion, skip, account cleanup, dependency/CI identity, Linux
+acceptance predicate or Windows lease/P2 protocol is changed.
+
+After this changed-head observation, an unacceptable stock-runner ancestor
+requires an explicit policy or legitimate fixture-provision decision, not more
+diagnostic loops, shared ACL repair, guessed fixture relocation or synthetic
+admission. The Windows availability P2 and owner compatibility decision remain
+open. Actual detailed native rights/query-size causes remain pending CI.
