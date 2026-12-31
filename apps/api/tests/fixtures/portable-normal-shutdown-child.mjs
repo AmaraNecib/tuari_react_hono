@@ -1,3 +1,5 @@
+import process from "node:process";
+import { setTimeout } from "node:timers";
 import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";

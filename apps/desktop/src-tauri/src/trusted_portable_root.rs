@@ -541,7 +541,7 @@ mod platform {
                 return Err(problem(path, "unsupported DACL ACE shape"));
             }
             let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
-            let sid = (&ace.SidStart as *const u32).cast_mut().cast();
+            let sid: PSID = (&ace.SidStart as *const u32).cast_mut().cast();
             let subauthorities = unsafe { *sid.cast::<u8>().add(1) } as u32;
             if 8 + subauthorities * 4 > header.AceSize as u32 - 8
                 || unsafe { IsValidSid(sid) } == 0
@@ -550,7 +550,7 @@ mod platform {
                 return Err(problem(path, "malformed DACL SID"));
             }
             let principal = sid_string(sid)?;
-            if !private && header.AceFlags & INHERIT_ONLY_ACE != 0 {
+            if !private && u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
                 continue;
             }
             if !trusted(&principal, user) {

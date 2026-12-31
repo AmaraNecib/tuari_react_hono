@@ -1,3 +1,5 @@
+import process from "node:process";
+import { setTimeout, clearTimeout } from "node:timers";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -5,7 +7,7 @@ import { mkdtempSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { test } from "node:test";
 import { provisionPortableEntry } from "../src/testing/portable-entry-control.ts";
 
@@ -83,6 +85,27 @@ for (const [field, value] of [["version", 2], ["token", "wrong"], ["rootId", "wr
     assert.equal(touched, false);
   });
 }
+
+test("Unix Portable default-022 writers remain private across a real logging restart; installed mask stays unchanged", { skip: process.platform === "win32", timeout: 5000 }, async t => {
+  const fixture = fileURLToPath(new URL("./fixtures/portable-permissions-child.mjs", import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), "tuari-permission-restart-"));
+  const run = async (directory, mode) => {
+    const child = spawn(process.execPath, ["--experimental-transform-types", fixture, directory, mode], { stdio: ["ignore", "pipe", "pipe"] });
+    const exit = once(child, "exit");
+    let output = "";
+    child.stdout.on("data", chunk => { output += String(chunk); });
+    child.stderr.on("data", chunk => { output += String(chunk); });
+    const timer = setTimeout(() => child.kill(), 2000);
+    t.after(async () => { clearTimeout(timer); if (child.exitCode === null && child.signalCode === null) child.kill(); await exit; });
+    const [code] = await exit;
+    clearTimeout(timer);
+    assert.equal(code, 0, output);
+    assert.match(output, /PERMISSIONS_CHECKED/);
+  };
+  await run(root, "portable");
+  await run(root, "portable-restart");
+  await run(mkdtempSync(join(tmpdir(), "tuari-installed-mask-")), "installed");
+});
 
 test("launcher fails on EOF before any provisioning", { timeout: 5000 }, async t => {
   const id = identity();

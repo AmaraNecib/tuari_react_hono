@@ -869,7 +869,7 @@ mod tests {
             child(),
             Some(crate::acquire_portable_instance_lock(&root).unwrap()),
         );
-        let mut context = tauri::generate_context!();
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
         context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(
             "default-src 'self'".to_string(),
         ));

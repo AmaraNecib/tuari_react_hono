@@ -241,3 +241,62 @@ Both findings have source corrections and focused feasible proof, not target
 acceptance. Parent owns a fresh combined-delta review/test audit, native Rust
 matched-test execution, actual production-entry durable HTTP integration,
 shipped Node22/bundle ordering, platform fixtures and packaged/WebView gates.
+
+## Corrections from CI run 52973250602 and current hosted findings
+
+Correction base is `c6e63670894c8e9288dc70d9102b231d663f0f15`. CI exposed
+47 API lint errors, native type inference errors and two Node test files
+incorrectly collected by Vitest. These are concrete failures, not blocked
+checks or successful target proof. The saved raw diagnostics remain local.
+
+Explicit node: builtin imports replace undeclared Node globals in all new
+MJS fixtures/tests. The worker exit promise is const. No lint rule or global
+no-undef suppression changed. The final affected lint includes all 17 relevant
+API source/fixture/test files and passes with native exit 0, 20.04 seconds.
+
+Native corrections annotate the generated test context as Context<Wry>, the
+ACE SID pointer as windows-sys PSID, and widen the u8 ACE flags before masking
+the u32 INHERIT_ONLY_ACE constant. These match the inspected locked declarations.
+Rustfmt parses all four changed native files. Compilation remains CI-owned.
+
+The Node suites now use `.node.mjs` names outside Vitest's test/spec discovery.
+Both existing API test and test:coverage scripts explicitly run test:node with
+`&&` before their unchanged Vitest commands. Node failure therefore blocks API
+acceptance and coverage consumption. The coverage validator, coverage scope,
+workflow and dependency identities are unchanged. A Linux pass with Windows
+cases skipped is not native Windows lease proof.
+
+The existing bundled Node v22.14.0, libuv 1.49.2, accepts the exact strip-types,
+test-concurrency and test-timeout flags. Its first group executed 29 cases with
+27 passes, one failure and one skip, native exit 1. Churn had left the owner
+waiting for START while another child was spawned, exceeding the fixture's
+1.5-second provisioning deadline. Starting the owner before churn/collision
+preserves the same no-data/exclusion oracle without widening that deadline.
+The next group hit the 60-second outer timeout while worker/drain fixtures
+also exceeded their startup/test deadlines. That attempt has no observed
+native exit and wrapper status 124. Both failure logs are preserved. There
+was no blind timeout retry or claim that Node22 proof passed.
+
+Hosted findings PRRT_kwDORksw9M7KrVm3 and PRRT_kwDORksw9M7K3B7r were read
+verbatim. The remaining raw saved-key restart assertion now trims its read
+value, preserving independent root keys and persistence comparisons. Both
+Portable desktop and API set Unix umask 077 before application writers/imports
+or threads. Installed entry/mask behavior is unchanged. No existing unsafe
+object is chmod-repaired or accepted by a relaxed trust checker.
+
+New Unix fixtures start from default 022, invoke the production creation-mask
+helper, write through the real API/desktop logging adapters and repeat the
+restart audit. API also checks default config/profile fixture output and an
+installed control retaining 022 behavior. Desktop checks its actual retained
+root audit and uses an explicit child completion marker to prevent zero-test
+success. Unix execution is unavailable on this Windows host, so these are
+pending CI cases, not effective-permission proof. New API files/log directories
+use creation modes filtered by the process mask; Portable attachment/backup
+copies have already-audited private sources. The active update downloader
+streams into a newly created file rather than copying public source modes.
+WebView vendor explicit-mode/profile behavior still needs its runtime gate.
+
+The parent owns the separate ws advisory correction. This lane changes no
+workspace override, lockfile, dependency expectation or dependency design note.
+All native/platform, real DB, bundled-entry and packaged acceptance gates
+remain separate from these source corrections.

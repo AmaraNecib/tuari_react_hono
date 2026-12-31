@@ -1,3 +1,4 @@
+import process from "node:process";
 import { writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";

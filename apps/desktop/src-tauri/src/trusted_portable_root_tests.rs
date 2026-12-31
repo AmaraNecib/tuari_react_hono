@@ -2,6 +2,89 @@
 //! the ancestor policy or effective denial to another account.
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn portable_log_permission_child() {
+    if std::env::var_os("TUARI_PERMISSION_CHILD").is_none() {
+        return;
+    }
+    unsafe {
+        libc::umask(0o022);
+    }
+    crate::install_portable_creation_mask(false);
+    assert_eq!(
+        unsafe { libc::umask(0o022) },
+        0o022,
+        "installed mask is unchanged"
+    );
+    crate::install_portable_creation_mask(true);
+    assert_eq!(unsafe { libc::umask(0o077) }, 0o077);
+    let root = private_file_adapter_fixture();
+    let logs = root.path.join("logs");
+    let mut sink = crate::event_sink::EventSink::new(logs.clone());
+    sink.emit(
+        "info",
+        "permission fixture",
+        None,
+        chrono::Local::now().fixed_offset(),
+    )
+    .unwrap();
+    root.audit_existing()
+        .expect("app-created log descendants are private on restart audit");
+    drop(sink);
+    let mut reopened = crate::event_sink::EventSink::new(logs);
+    reopened
+        .emit(
+            "info",
+            "permission restart",
+            None,
+            chrono::Local::now().fixed_offset(),
+        )
+        .unwrap();
+    root.audit_existing()
+        .expect("reopened desktop logger preserves private output");
+    let marker = std::env::var_os("TUARI_PERMISSION_MARKER").expect("owned parent supplied marker");
+    std::fs::write(marker, "PRIVATE_LOG_RESTART_CHECKED").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_default_022_logging_restart_uses_private_creation_mask() {
+    use std::process::{Command, Stdio};
+    let marker =
+        std::env::temp_dir().join(format!("tuari-permission-marker-{}", rand::random::<u64>()));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "trusted_portable_root::tests::portable_log_permission_child",
+            "--nocapture",
+        ])
+        .env("TUARI_PERMISSION_CHILD", "1")
+        .env("TUARI_PERMISSION_MARKER", &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn isolated process-wide mask fixture");
+    let deadline = Instant::now() + Duration::from_millis(4500);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                assert!(status.success());
+                break;
+            }
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            None => {
+                let _ = child.kill();
+                panic!("isolated permission fixture exceeded deadline");
+            }
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(marker).expect("exact child ran its fixture"),
+        "PRIVATE_LOG_RESTART_CHECKED"
+    );
+}
+
 fn private_file_adapter_fixture() -> TrustedPortableRoot {
     let user = platform::current_user().expect("actual fixture user");
     let path =

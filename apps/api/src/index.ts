@@ -7,6 +7,8 @@ async function start() {
     await import("./installed-entry");
     return;
   }
+  const { installPortableCreationMask } = await import("./portable-permissions");
+  installPortableCreationMask();
   const { startPortableBootstrap } = await import("./portable-lease");
   const session = await startPortableBootstrap({
     identity: {

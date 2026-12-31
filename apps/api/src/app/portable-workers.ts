@@ -10,8 +10,7 @@ export function assertPortableWorkerAdmission(): void {
 }
 
 export function retainPortableWorker(worker: Worker): void {
-  let exited: Promise<void>;
-  exited = new Promise<void>((resolve) => {
+  const exited = new Promise<void>((resolve) => {
     worker.once("exit", () => { exits.delete(exited); resolve(); });
   });
   exits.add(exited);

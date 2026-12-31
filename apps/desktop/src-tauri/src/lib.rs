@@ -2327,14 +2327,24 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 
 
+fn install_portable_creation_mask(portable: bool) {
+    #[cfg(unix)]
+    if portable { unsafe { libc::umask(0o077); } }
+    #[cfg(not(unix))]
+    let _ = portable;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let portable_data_dir = resolve_portable_data_dir()
+        .expect("Failed to determine Portable storage context");
+    // Set once before Tauri/app writers or threads start. New private output
+    // stays acceptable to the next read-only audit; never repair existing data.
+    install_portable_creation_mask(portable_data_dir.is_some());
     let mut context = tauri::generate_context!();
     let mut prestarted_portable_guard = None;
     let mut portable_instance_lock = None;
-    if let Some(data_dir) = resolve_portable_data_dir()
-        .expect("Failed to determine Portable storage context")
-    {
+    if let Some(data_dir) = portable_data_dir {
         let root = Arc::new(trusted_portable_root::TrustedPortableRoot::prepare(&data_dir)
             .expect("Portable storage is not a trusted local private root"));
         portable_instance_lock = Some(root.desktop_lock().expect("Portable desktop/API root is already active"));
@@ -3052,7 +3062,8 @@ mod tests {
         assert_eq!(
             restarted
                 .read(APP_DB_KEY_ACCOUNT)
-                .expect("read first local key"),
+                .expect("read first local key")
+                .map(|value| value.trim().to_string()),
             Some(first_secret)
         );
 

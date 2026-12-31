@@ -1,3 +1,6 @@
+import process from "node:process";
+import console from "node:console";
+import { setTimeout, clearTimeout } from "node:timers";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -6,7 +9,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { test } from "node:test";
 
 const fixture = fileURLToPath(new URL("./fixtures/portable-bootstrap-child.mjs", import.meta.url));
@@ -106,6 +109,7 @@ test("an occupied endpoint is never connected to, adopted or bypassed", windowsO
 test("lease connection churn sends no data and never permits another owner", windowsOnly, async (t) => {
   const owner = child(t);
   await owner.leased();
+  await owner.start();
   for (let n = 0; n < 4; n++) {
     const socket = connect(leaseName(owner.rootId));
     let bytes = 0;
@@ -118,7 +122,6 @@ test("lease connection churn sends no data and never permits another owner", win
   replacement.send("GATE");
   assert.equal((await replacement.exited)[0], 1);
   assert.equal(existsSync(replacement.sentinel), false);
-  await owner.start();
 });
 
 for (const [name, patch] of [
