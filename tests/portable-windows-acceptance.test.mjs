@@ -21,6 +21,16 @@ test("required Windows acceptance keeps normal Rust execution and a separate exp
   assert.doesNotMatch(step, /continue-on-error|\|\| true/);
 });
 
+test("native symlink prerequisite is prepared and verified before password generation or account mutation", () => {
+  const child = source.slice(source.indexOf("fn required_windows_acceptance_child()"), source.indexOf("fn path_oracles("));
+  const prepared = child.indexOf("let reparse = prepare_reparse_fixture(&base, &user);");
+  assert.ok(prepared >= 0, "child must prepare the actual native prerequisite");
+  assert.ok(prepared < child.indexOf("let mut password ="));
+  assert.ok(prepared < child.indexOf("NetUserAdd("));
+  assert.match(source, /fn prepare_reparse_fixture[\s\S]*?CreateSymbolicLinkW/);
+  assert.match(source, /path_oracles\(&base, &user, &root, &reparse\)/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);

@@ -459,6 +459,8 @@ fn required_windows_acceptance_child() {
     let secret_sd = descriptor_bytes(&secret);
     let profile_sd = descriptor_bytes(&profile);
 
+    // Privilege-dependent native setup must fail before account mutation.
+    let reparse = prepare_reparse_fixture(&base, &user);
     let mut password = Password(wide(format!("Aa!9{}", crate::generate_secret(24))));
     let name = wide(&attempt);
     let mut account = AttemptAccount {
@@ -582,7 +584,7 @@ fn required_windows_acceptance_child() {
     assert_eq!(descriptor_bytes(&profile), profile_sd);
     account.delete();
     std::fs::write(base.join("phase.txt"), b"cross-account-open-denial-control-and-preservation-passed; account-deleted; before-path-oracles").unwrap();
-    path_oracles(&base, &user, &root);
+    path_oracles(&base, &user, &root, &reparse);
     assert!(started.elapsed() < Duration::from_secs(40));
     std::fs::write(
         base.join("complete.txt"),
@@ -592,12 +594,13 @@ fn required_windows_acceptance_child() {
     println!("WINDOWS_NATIVE_ACCEPTANCE_COMPLETE cross-account-control=passed private-read-write=denied owner-bytes-security=unchanged");
 }
 
-fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot) {
-    // Accepted case spelling aliases must identify the same pinned object.
-    let alias = PathBuf::from(root.path().to_string_lossy().to_uppercase());
-    let alias = TrustedPortableRoot::prepare(&alias).expect("accepted case alias");
-    assert_eq!(alias.id(), root.id());
-    drop(alias);
+struct ReparseFixture {
+    sentinel: PathBuf,
+    redirect: PathBuf,
+    original_sd: Vec<u8>,
+}
+
+fn prepare_reparse_fixture(base: &Path, user: &str) -> ReparseFixture {
     let outside = base.join("outside");
     platform::create_dir(&outside, user).unwrap();
     let sentinel = outside.join("sentinel");
@@ -605,12 +608,6 @@ fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot) {
     file.write_all(b"outside-original").unwrap();
     drop(file);
     let original_sd = descriptor_bytes(&sentinel);
-    let link = root.path().join("linked-file");
-    std::fs::hard_link(&sentinel, &link).unwrap();
-    assert!(root.audit_existing().is_err());
-    assert_eq!(std::fs::read(&sentinel).unwrap(), b"outside-original");
-    assert_eq!(descriptor_bytes(&sentinel), original_sd);
-    std::fs::remove_file(&link).unwrap();
     let redirect = base.join("redirect");
     assert!(
         unsafe {
@@ -620,8 +617,39 @@ fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot) {
                 SYMBOLIC_LINK_FLAG_DIRECTORY,
             )
         },
-        "native reparse fixture prerequisite"
+        "native reparse fixture prerequisite must pass before account creation"
     );
+    assert!(std::fs::symlink_metadata(&redirect)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read(redirect.join("sentinel")).unwrap(),
+        b"outside-original"
+    );
+    assert_eq!(descriptor_bytes(&sentinel), original_sd);
+    ReparseFixture {
+        sentinel,
+        redirect,
+        original_sd,
+    }
+}
+
+fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot, reparse: &ReparseFixture) {
+    // Accepted case spelling aliases must identify the same pinned object.
+    let alias = PathBuf::from(root.path().to_string_lossy().to_uppercase());
+    let alias = TrustedPortableRoot::prepare(&alias).expect("accepted case alias");
+    assert_eq!(alias.id(), root.id());
+    drop(alias);
+    let sentinel = &reparse.sentinel;
+    let redirect = &reparse.redirect;
+    let original_sd = reparse.original_sd.clone();
+    let link = root.path().join("linked-file");
+    std::fs::hard_link(sentinel, &link).unwrap();
+    assert!(root.audit_existing().is_err());
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"outside-original");
+    assert_eq!(descriptor_bytes(sentinel), original_sd);
+    std::fs::remove_file(&link).unwrap();
     assert!(TrustedPortableRoot::prepare(&redirect.join("data")).is_err());
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"outside-original");
     assert_eq!(descriptor_bytes(&sentinel), original_sd);

@@ -481,3 +481,16 @@ Node tests; parser and offline no-dependency Cargo metadata checks do not
 execute Windows APIs, create accounts, prove denial or compile the native
 fixture. This commit requires independent review and actual required hosted
 Windows execution before any cross-account or filesystem acceptance claim.
+
+### Pre-account native prerequisite correction
+
+The independent b040f1ec safety review found one P2: native symlink creation
+was first attempted after the account lifecycle. The fixture now creates and
+verifies its real owned directory symlink, target sentinel bytes and target
+security after production admission but before password generation/NetUserAdd.
+It passes that retained fixture into the later path oracles rather than
+creating it after account mutation. Missing symlink capability therefore fails
+before account creation. No privilege, production policy, cleanup path or
+existing denial/preservation assertion changed. A red-first source-order guard
+protects the call-before-account contract; it is not native execution proof.
+UNSUPPORTED_VOLUME_UNPROVEN and all target acceptance gates remain unchanged.
