@@ -943,7 +943,7 @@ fn installed_world_allow_mask(file: &File) -> u32 {
                 131,
                 CreateWellKnownSid(
                     WinWorldSid,
-                    std::ptr::null(),
+                    std::ptr::null_mut(),
                     world.as_mut_ptr().cast(),
                     &mut size,
                 ),
