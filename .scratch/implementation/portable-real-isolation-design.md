@@ -1,5 +1,10 @@
 # Portable storage isolation
 
+## Latest ws audit correction
+
+CI run 52973250602 reported GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 against ws 8.23.2. The compatible override now selects 8.23.4; no audit policy changes. Parent checked official websockets/ws identity, registry integrity, release history and exact-version advisories through OSV, deps.dev and GitHub. Version 8.23.4 was published December 18, 2026, with no registry attestation and one listed maintainer. Weekly downloads were 404,357,848. No install lifecycle hooks were listed; all three advisory queries returned no findings for this exact version. These signals are not proof of safety. Offline lock-only regeneration with scripts disabled changed only the ws identity and references. Security regression tests passed 6/6. Current-head CI remains required; the separate Node22 process timeout is not resolved by this dependency correction.
+
+
 ## CI dependency correction
 
 PR 693's first audit failed on three high-severity advisories in existing lock branches: ws GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, and js-yaml GHSA-2xrw-5p2q-h55j. Preserve the audit gate. Update only the affected compatible major lines to ws 8.23.2 and js-yaml 4.3.3, with matching lock and regression expectations. Other low/moderate advisory branches are not silently represented as fixed.
