@@ -305,3 +305,46 @@ The parent owns the separate ws advisory correction. This lane changes no
 workspace override, lockfile, dependency expectation or dependency design note.
 All native/platform, real DB, bundled-entry and packaged acceptance gates
 remain separate from these source corrections.
+
+## Native fixture correction after CI run 52977397138
+
+Base is `44563dd6c68abd1ee9970b04f3fcc54d402ff9b6`. Both native platforms
+now compile in the supplied CI evidence. Ubuntu's unit/integration execution
+passed, but Clippy failed seven warning diagnostics. Windows executed 186
+unit tests with 181 passes and five failures. These are historical results
+at that base, not current-head acceptance.
+
+The obsolete pathname lock helper and its FFI are test-only, with explicit
+truncate(false). BufRead is imported only for native tests. The WebKit store
+identifier is macOS-only. Startup moves a locally owned lock directly into its
+guard instead of overwriting an unused None. Window construction uses immutable
+builder shadowing for macOS configuration. No warning suppression or storage
+policy change is involved.
+
+The four Windows file-adapter fixtures must not call production root admission
+under an elevated CI token whose default owner is Administrators. They now
+query actual TokenUser and create new fixture objects with the existing explicit
+actual-user owner/DACL adapter. Each object still passes the normal handle
+security validator before file or link assertions. This controlled adapter
+fixture does not claim the process could admit a production Portable root.
+No process/thread token, registry or account is changed. A separate Windows
+test queries TokenOwner and asserts production current_user rejects a different
+group default owner, while accepting a matching owner. Production admission
+and its fail-closed elevated-token rule remain unchanged.
+
+The normal shutdown test's discarded stderr made its Windows CI handshake
+failure undiagnosable. Keep the same two-second READY deadline and real
+ApiRuntime::stop cleanup oracle. Verify the fixture exists and retain up to
+16 KiB of stderr, the chosen Node/path and native exit status before/after
+bounded owned-child cleanup in the assertion. No timeout is widened and no
+HTTP/worker/DB-close ordering assertion is removed.
+
+One newly instrumented diagnostic ran the same raw fixture path and strip-types
+arguments with the local bundled Windows Node v22.14.0. It reached READY and
+recorded HTTP close, worker exit, DB-close callback and exit, native 0, 1.729
+seconds. This establishes local import/path correctness only. It does not
+identify why the CI child missed READY, reproduce the CI runtime, or execute
+the Rust parent caller. The fifth Windows failure remains an explicit evidence
+gap pending its instrumented native execution, not a guessed load explanation.
+The four file-adapter corrections and Clippy cleanup also need current-head
+native CI. No local Rust/dependency compilation or full Node group was run.

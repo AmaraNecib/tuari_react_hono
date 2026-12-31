@@ -85,7 +85,61 @@ fn portable_default_022_logging_restart_uses_private_creation_mask() {
     );
 }
 
+// This fixture tests same-handle file operations, not production root/token
+// admission. Explicit owner+DACL creation is valid for the actual TokenUser
+// even when this CI process's default object owner is Administrators.
+#[cfg(windows)]
+fn fixture_user_and_default_owner() -> (String, String) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenOwner, TokenUser, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    struct LocalSid(*mut u16);
+    impl Drop for LocalSid {
+        fn drop(&mut self) { unsafe { LocalFree(self.0.cast()); } }
+    }
+    let mut raw = std::ptr::null_mut();
+    assert_ne!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }, 0);
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let query = |class| {
+        let mut size = 0;
+        unsafe { GetTokenInformation(token.as_raw_handle(), class, std::ptr::null_mut(), 0, &mut size); }
+        assert!(size > 0 && size <= 65536, "bounded token fixture query");
+        let mut buffer = vec![0_u64; (size as usize + 7) / 8];
+        assert_ne!(unsafe { GetTokenInformation(token.as_raw_handle(), class, buffer.as_mut_ptr().cast(), size, &mut size) }, 0);
+        let sid = if class == TokenUser {
+            unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        } else {
+            assert_eq!(class, TokenOwner);
+            unsafe { (*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner }
+        };
+        let mut text = std::ptr::null_mut();
+        assert_ne!(unsafe { ConvertSidToStringSidW(sid, &mut text) }, 0);
+        assert!(!text.is_null());
+        let text = LocalSid(text);
+        let mut length = 0;
+        while unsafe { *text.0.add(length) } != 0 { length += 1; }
+        String::from_utf16(unsafe { std::slice::from_raw_parts(text.0, length) }).unwrap()
+    };
+    (query(TokenUser), query(TokenOwner))
+}
+
+#[cfg(windows)]
+#[test]
+fn production_token_admission_keeps_rejecting_a_group_default_owner() {
+    let (user, owner) = fixture_user_and_default_owner();
+    if owner != user {
+        assert!(platform::current_user().unwrap_err().contains("actual-user default owner"));
+    } else {
+        assert_eq!(platform::current_user().unwrap(), user);
+    }
+}
+
 fn private_file_adapter_fixture() -> TrustedPortableRoot {
+    #[cfg(windows)]
+    let user = fixture_user_and_default_owner().0;
+    #[cfg(not(windows))]
     let user = platform::current_user().expect("actual fixture user");
     let path =
         std::env::temp_dir().join(format!("tuari-private-adapter-{}", rand::random::<u64>()));

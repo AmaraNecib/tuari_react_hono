@@ -1570,6 +1570,7 @@ fn resolve_legacy_tuari_dir(app: &AppHandle) -> Result<Option<PathBuf>, String> 
     }
 }
 
+#[cfg(test)]
 fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
     let runtime_dir = data_dir.join("runtime");
     create_dir_all(&runtime_dir).map_err(|error| error.to_string())?;
@@ -1578,6 +1579,7 @@ fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&lock_path)
         .map_err(|error| format!("Failed to open Portable instance lock: {error}"))?;
 
@@ -1762,6 +1764,7 @@ fn portable_csp_for_port(csp: &str, port: u16) -> Result<String, String> {
     Ok(selected)
 }
 
+#[cfg(target_os = "macos")]
 fn portable_webview_store_id(data_dir: &Path) -> Result<[u8; 16], String> {
     let secret_dir = data_dir.join("runtime").join("secrets");
     #[cfg(unix)]
@@ -2343,19 +2346,18 @@ pub fn run() {
     install_portable_creation_mask(portable_data_dir.is_some());
     let mut context = tauri::generate_context!();
     let mut prestarted_portable_guard = None;
-    let mut portable_instance_lock = None;
     if let Some(data_dir) = portable_data_dir {
         let root = Arc::new(trusted_portable_root::TrustedPortableRoot::prepare(&data_dir)
             .expect("Portable storage is not a trusted local private root"));
-        portable_instance_lock = Some(root.desktop_lock().expect("Portable desktop/API root is already active"));
+        let portable_instance_lock = root.desktop_lock().expect("Portable desktop/API root is already active");
         let executable_dir = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .expect("portable executable directory is unavailable");
-        let (child, job, port) = api_runtime::spawn_portable_api_process(&executable_dir, &root, portable_instance_lock.as_ref().expect("desktop lock is owned"))
+        let (child, job, port) = api_runtime::spawn_portable_api_process(&executable_dir, &root, &portable_instance_lock)
             .expect("Portable API failed to start safely");
         let mut startup =
-            PortableStartupGuard::with_job(child, portable_instance_lock.take(), job);
+            PortableStartupGuard::with_job(child, Some(portable_instance_lock), job);
         #[cfg(target_os = "macos")]
         PORTABLE_WEBVIEW_STORE_ID
             .set(
@@ -2404,16 +2406,16 @@ pub fn run() {
                 let profile_dir = portable_profile_dir(&data_dir);
                 for window_config in &app.config().app.windows {
                     app.state::<ApiRuntime>().require_portable_child_alive()?;
-                    let mut builder =
+                    let builder =
                         tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
                             .data_directory(profile_dir.clone());
                     #[cfg(target_os = "macos")]
-                    {
+                    let builder = {
                         let store_id = PORTABLE_WEBVIEW_STORE_ID
                             .get()
                             .ok_or("Portable WebView store identifier is missing")?;
-                        builder = builder.data_store_identifier(*store_id);
-                    }
+                        builder.data_store_identifier(*store_id)
+                    };
                     builder.build()?;
                 }
             }

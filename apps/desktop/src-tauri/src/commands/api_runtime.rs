@@ -1,6 +1,8 @@
 //! Owns API process construction, readiness, failed-start cleanup and shutdown.
 use std::fs::{create_dir_all, remove_file, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
+#[cfg(test)]
+use std::io::BufRead;
 use std::net::TcpStream;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -811,10 +813,25 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("tuari-normal-stop-{}.json", rand::random::<u64>()));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../apps/api/tests/fixtures/portable-normal-shutdown-child.mjs");
+        assert!(fixture.is_file(), "normal-shutdown fixture is missing: {}", fixture.display());
         let node = std::env::var_os("TUARI_TEST_NODE").unwrap_or_else(|| "node".into());
-        let mut child = Command::new(node).args(["--experimental-strip-types"])
+        let mut child = Command::new(&node).args(["--experimental-strip-types"])
             .arg(&fixture).arg(&marker).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().expect("spawn owned production-shutdown fixture");
+        let stderr_capture = std::sync::Arc::new(Mutex::new(Vec::<u8>::new()));
+        let captured = std::sync::Arc::clone(&stderr_capture);
+        let (stderr_done, stderr_drained) = mpsc::channel();
+        let mut stderr = child.stderr.take().expect("fixture stderr is piped");
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(size) = stderr.read(&mut chunk) {
+                if size == 0 { break; }
+                let mut bytes = captured.lock().unwrap();
+                let available = (16 * 1024usize).saturating_sub(bytes.len());
+                bytes.extend_from_slice(&chunk[..size.min(available)]);
+            }
+            let _ = stderr_done.send(());
+        });
         let stdout = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -823,8 +840,17 @@ mod tests {
             }
         });
         if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            let before = child.try_wait();
             let _ = child.kill();
-            panic!("normal-shutdown fixture did not acknowledge real HTTP/worker startup");
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut after = child.try_wait();
+            while matches!(after, Ok(None)) && Instant::now() < deadline {
+                sleep(Duration::from_millis(10));
+                after = child.try_wait();
+            }
+            let _ = stderr_drained.recv_timeout(Duration::from_millis(100));
+            let stderr = String::from_utf8_lossy(&stderr_capture.lock().unwrap()).into_owned();
+            panic!("normal-shutdown fixture did not acknowledge real HTTP/worker startup; node={node:?}; fixture={}; native_before={before:?}; native_after={after:?}; stderr={stderr}", fixture.display());
         }
         let lock_path = std::env::temp_dir().join(format!("tuari-stop-lock-{}", rand::random::<u64>()));
         let lock = OpenOptions::new().write(true).create_new(true).open(lock_path).unwrap();
