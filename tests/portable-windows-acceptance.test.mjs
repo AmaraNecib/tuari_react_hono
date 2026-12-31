@@ -90,6 +90,18 @@ test("only the acceptance child installs a numeric-only first-failure hook", () 
   assert.match(source, /let child_failure = bounded_diagnostic/);
 });
 
+test("forbidden ancestor oracle verifies installed World grants before claiming production rejection", () => {
+  const loop = source.slice(source.indexOf("for (index, mask)"), source.indexOf('let file_only ='));
+  assert.match(loop, /stage\(900 \+ index as u32\)/);
+  assert.ok(loop.indexOf("installed_world_allow_mask(&handle)") < loop.indexOf("TrustedPortableRoot::prepare"));
+  assert.match(loop, /assert!\(\s*retained,/);
+  assert.match(loop, /platform::identity\(&handle\)/);
+  assert.match(source, /EqualSid\(sid, world.as_mut_ptr\(\).cast\(\)\)/);
+  assert.match(source, /installed \|= ace.Mask/);
+  assert.match(source, /FILE_GENERIC_WRITE/);
+  assert.match(source, /fixtureGrantRetention/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);

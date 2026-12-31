@@ -20,12 +20,15 @@ static FAILURE_STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 static FAILURE_OPERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static FAILURE_STATUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static FAILURE_STATUS_KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// 0=not observed, 1=fixture grant absent, 2=fixture grant retained.
+static FIXTURE_GRANT_RETENTION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn stage(code: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     FAILURE_STAGE.store(code, Relaxed);
     FAILURE_OPERATION.store(0, Relaxed);
     FAILURE_STATUS_KIND.store(0, Relaxed);
     FAILURE_STATUS.store(0, Relaxed);
+    FIXTURE_GRANT_RETENTION.store(0, Relaxed);
 }
 fn native_bool(operation: u32, result: i32) -> i32 {
     let code = if result == 0 {
@@ -77,7 +80,7 @@ fn write_failure(
     use std::sync::atomic::Ordering::Relaxed;
     // At most ten u32 decimal fields: fixed <512-byte output; formatting writes
     // directly to the preopened file, without JSON values or payload allocation.
-    write!(output, "{{\"category\":1,\"sourceCategory\":{category},\"line\":{line},\"column\":{column},\"stage\":{},\"operation\":{},\"statusKind\":{},\"status\":{},\"lastNativeErrorHintNotCause\":{hint}}}", FAILURE_STAGE.load(Relaxed), FAILURE_OPERATION.load(Relaxed), FAILURE_STATUS_KIND.load(Relaxed), FAILURE_STATUS.load(Relaxed))
+    write!(output, "{{\"category\":1,\"sourceCategory\":{category},\"line\":{line},\"column\":{column},\"stage\":{},\"operation\":{},\"statusKind\":{},\"status\":{},\"lastNativeErrorHintNotCause\":{hint},\"fixtureGrantRetention\":{}}}", FAILURE_STAGE.load(Relaxed), FAILURE_OPERATION.load(Relaxed), FAILURE_STATUS_KIND.load(Relaxed), FAILURE_STATUS.load(Relaxed), FIXTURE_GRANT_RETENTION.load(Relaxed))
 }
 fn install_child_failure_capture(file: File) {
     let file = std::sync::Arc::new(std::sync::Mutex::new(file));
@@ -910,6 +913,93 @@ fn prepare_error_diagnostic_keeps_reason_without_paths_or_security_payload() {
     assert!(diagnostic.contains("withheld"));
 }
 
+fn installed_world_allow_mask(file: &File) -> u32 {
+    // Independent fixture oracle: inspect the actual installed DACL, not the
+    // SDDL input or SetSecurityInfo's successful status. Never log raw masks.
+    let mut descriptor = std::ptr::null_mut();
+    let mut acl = std::ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut acl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    native_status(130, status);
+    assert_eq!(status, 0);
+    let _memory = Local(descriptor);
+    assert!(!acl.is_null());
+    assert!(unsafe { (*acl).AceCount } <= 64);
+    let mut world = [0_u64; 9];
+    let mut size = std::mem::size_of_val(&world) as u32;
+    assert_ne!(
+        unsafe {
+            native_bool(
+                131,
+                CreateWellKnownSid(
+                    WinWorldSid,
+                    std::ptr::null(),
+                    world.as_mut_ptr().cast(),
+                    &mut size,
+                ),
+            )
+        },
+        0
+    );
+    let mut installed = 0;
+    for index in 0..unsafe { (*acl).AceCount } {
+        let mut raw = std::ptr::null_mut();
+        assert_ne!(
+            unsafe { native_bool(132, GetAce(acl, index as u32, &mut raw)) },
+            0
+        );
+        assert!(!raw.is_null());
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        assert!(header.AceSize >= 16 && header.AceType == 0 && header.AceFlags & !0x1f == 0);
+        if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
+        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        let sid = (&ace.SidStart as *const u32).cast_mut().cast();
+        assert_ne!(unsafe { IsValidSid(sid) }, 0);
+        assert!(unsafe { GetLengthSid(sid) } <= u32::from(header.AceSize) - 8);
+        if unsafe { EqualSid(sid, world.as_mut_ptr().cast()) } != 0 {
+            installed |= ace.Mask;
+        }
+    }
+    installed
+}
+
+fn expected_file_grant_retained(installed: u32, requested: u32) -> bool {
+    // Generic flags may become concrete file rights during installation.
+    let mapped = match requested {
+        0x40000000 => FILE_GENERIC_WRITE,
+        0x10000000 => FILE_ALL_ACCESS,
+        other => other,
+    };
+    installed & requested == requested || installed & mapped == mapped
+}
+
+#[test]
+fn fixture_grant_oracle_requires_real_rights_not_directory_create_only() {
+    for right in [
+        2u32, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000, 0x40000000, 0x10000000, 0x02000000,
+    ] {
+        assert!(!expected_file_grant_retained(4, right));
+        assert!(expected_file_grant_retained(right | 4, right));
+    }
+    assert!(expected_file_grant_retained(
+        FILE_GENERIC_WRITE | 4,
+        0x40000000
+    ));
+    assert!(expected_file_grant_retained(FILE_ALL_ACCESS, 0x10000000));
+}
+
 fn assert_new_private_descriptor(path: &Path, user: &str) {
     let file = platform::open(path, false, false, false).unwrap();
     platform::validate(&file, path, user, true, file.metadata().unwrap().is_dir()).unwrap();
@@ -984,12 +1074,15 @@ fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
     let original_sd = descriptor_bytes(&sentinel);
     // Existing-component adoption must fail unchanged, including an actual-user
     // leaf whose DACL is unsafe. FILE_ADD_FILE is deliberately not accepted.
+    // The final MAXIMUM_ALLOWED case is a distinct request-flag retention
+    // boundary, not a claim that it is an ordinary grantable file permission.
     for (index, mask) in [
         2u32, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000, 0x40000000, 0x10000000, 0x02000000,
     ]
     .into_iter()
     .enumerate()
     {
+        stage(900 + index as u32);
         let unsafe_parent = base.join(format!("forbidden-ancestor-{index}"));
         platform::create_dir(&unsafe_parent, user).unwrap();
         security(
@@ -997,6 +1090,15 @@ fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
             user,
             &format!("(A;;GRGX;;;WD)(A;;0x{:x};;;WD)", mask | 4),
         );
+        let handle = platform::open(&unsafe_parent, false, false, false).unwrap();
+        let identity = platform::identity(&handle).unwrap();
+        let installed = installed_world_allow_mask(&handle);
+        let retained = expected_file_grant_retained(installed, mask);
+        FIXTURE_GRANT_RETENTION.store(
+            if retained { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        assert!(retained, "fixture did not retain the requested forbidden grant; no production-rejection claim is valid");
         let before = descriptor_bytes(&unsafe_parent);
         assert!(
             TrustedPortableRoot::prepare(&unsafe_parent.join("data")).is_err(),
@@ -1004,7 +1106,9 @@ fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
         );
         assert!(!unsafe_parent.join("data").exists());
         assert_eq!(descriptor_bytes(&unsafe_parent), before);
+        assert_eq!(platform::identity(&handle).unwrap(), identity);
     }
+    stage(910);
     let file_only = base.join("file-create-only-ancestor");
     platform::create_dir(&file_only, user).unwrap();
     security(&file_only, user, "(A;;GRGX;;;WD)(A;;0x2;;;WD)");

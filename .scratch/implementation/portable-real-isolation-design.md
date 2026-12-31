@@ -718,3 +718,36 @@ panic success; absent diagnostic is still failure. Deadlines, symlink/account
 prerequisites, production security policy, lease/P2 protocol and all old
 oracles remain unchanged. If the next actual result identifies an unsupported
 prerequisite, stop diagnostic looping for the explicit fixture/policy choice.
+
+### Verify installed negative-fixture rights before rejection claims
+
+CI53024613794 localized the child failure to the forbidden-ancestor loop's
+production-refusal assertion, stage9. Operation100/status0 means descriptor
+query succeeded, not an admission cause. It does not identify which loop case.
+A source-established fixture defect is the missing independent assertion that
+SetSecurityInfo actually retained the intended World grant before expecting
+production refusal. No production bypass or specific MAXIMUM_ALLOWED cause is
+established by that log.
+
+The parent approved a minimal actual-DACL readback oracle and per-case codes,
+not removal of a negative or a new security policy. Each case now has stage
+900+index, opens its owned ancestor once, queries that exact handle's installed
+DACL, validates ordinary supported active allow ACEs, identifies World through
+EqualSid and aggregates all active World masks. Inherit-only ACEs are excluded
+from an active-ancestor grant; malformed/unsupported fixture shapes fail.
+Generic-write/all input may be represented by documented FILE_GENERIC_WRITE
+or FILE_ALL_ACCESS concrete rights, not necessarily unchanged generic bits.
+Every genuine forbidden case and the separate MAXIMUM_ALLOWED request-flag
+boundary remain. There is no guessed replacement unknown bit or skipped case.
+
+Before production prepare, the oracle asserts the relevant installed grant
+was retained. Numeric fixtureGrantRetention reports0=not-observed,1=absent,
+2=retained within the existing bounded capture. A failed retention assertion
+is explicitly a fixture precondition failure, not a production-rejection or
+bypass claim. After the unchanged expected refusal, the held object identity
+and descriptor must remain unchanged. Raw masks/SIDs/security descriptors are
+never logged. Pure oracle/source guards are added; actual readback/negative
+execution remains pending CI, with installed windows-sys declarations checked
+but no local native compiler/security operation. Root cause stays unknown
+until a concrete case and installed-rights observation are available. P2 and
+all production predicates/prerequisites/account cleanup remain unchanged.
