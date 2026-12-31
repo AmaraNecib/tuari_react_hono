@@ -762,6 +762,9 @@ mod platform {
 #[cfg(test)]
 #[path = "trusted_portable_root_tests.rs"]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "portable_windows_acceptance.rs"]
+mod windows_acceptance;
 
 impl TrustedPortableRoot {
     pub(super) fn lease_user(&self) -> Result<String, String> {

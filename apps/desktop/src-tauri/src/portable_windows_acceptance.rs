@@ -1,0 +1,720 @@
+//! Opt-in disposable GitHub Windows runner only. Never invokes account APIs
+//! without both CI provenance and the explicit acceptance-test switch.
+use super::*;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ACCESS_DENIED, WAIT_OBJECT_0};
+use windows_sys::Win32::NetworkManagement::NetManagement::*;
+use windows_sys::Win32::Security::Authorization::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Threading::*;
+
+const CHILD_NAME: &str =
+    "trusted_portable_root::windows_acceptance::required_windows_acceptance_child";
+const OPT_IN: &str = "TUARI_DISPOSABLE_WINDOWS_ACCEPTANCE";
+fn enabled() -> bool {
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_OS").as_deref() == Ok("Windows")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && std::env::var(OPT_IN).as_deref() == Ok("1")
+}
+fn wide(value: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    value.as_ref().encode_wide().chain(Some(0)).collect()
+}
+struct Local(*mut std::ffi::c_void);
+impl Drop for Local {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.0);
+        }
+    }
+}
+fn last_error(operation: &str) -> String {
+    format!(
+        "{operation}: native error {}",
+        std::io::Error::last_os_error()
+    )
+}
+fn token_user(token: &OwnedHandle) -> (Vec<u64>, String) {
+    let mut size = 0;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut size,
+        );
+    }
+    assert!(size > 0 && size <= 65536);
+    let mut bytes = vec![0_u64; (size as usize + 7) / 8];
+    assert_ne!(
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                bytes.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            )
+        },
+        0
+    );
+    let sid = unsafe { (*bytes.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut text = std::ptr::null_mut();
+    assert_ne!(unsafe { ConvertSidToStringSidW(sid, &mut text) }, 0);
+    let memory = Local(text.cast());
+    let mut length = 0;
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    let name = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).unwrap();
+    drop(memory);
+    (bytes, name)
+}
+fn process_token(rights: u32) -> OwnedHandle {
+    let mut raw = std::ptr::null_mut();
+    assert_ne!(
+        unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut raw) },
+        0,
+        "{}",
+        last_error("OpenProcessToken")
+    );
+    unsafe { OwnedHandle::from_raw_handle(raw) }
+}
+fn security(path: &Path, user: &str, extra: &str) {
+    // Only newly created attempt-owned fixture objects may call this helper.
+    let text = wide(format!("O:{user}D:P(A;OICI;FA;;;{user}){extra}"));
+    let mut raw = std::ptr::null_mut();
+    assert_ne!(
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                1,
+                &mut raw,
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    let memory = Local(raw);
+    let mut acl = std::ptr::null_mut();
+    let mut present = 0;
+    let mut defaulted = 0;
+    assert_ne!(
+        unsafe { GetSecurityDescriptorDacl(raw, &mut present, &mut acl, &mut defaulted) },
+        0
+    );
+    assert_ne!(present, 0);
+    assert!(!acl.is_null());
+    let mut owner = std::ptr::null_mut();
+    assert_ne!(
+        unsafe { GetSecurityDescriptorOwner(raw, &mut owner, &mut defaulted) },
+        0
+    );
+    assert!(!owner.is_null());
+    // Open specifically for the test-owned security update, never production repair.
+    let handle = unsafe {
+        CreateFileW(
+            wide(path).as_ptr(),
+            WRITE_DAC | WRITE_OWNER | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(handle, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE);
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    assert_eq!(
+        unsafe {
+            SetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner,
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            )
+        },
+        0
+    );
+    drop(memory);
+}
+fn descriptor_bytes(path: &Path) -> Vec<u8> {
+    let file = platform::open(path, false, false, false).unwrap();
+    let mut raw = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut raw,
+            )
+        },
+        0
+    );
+    assert!(!raw.is_null());
+    let memory = Local(raw);
+    let bytes = unsafe {
+        std::slice::from_raw_parts(raw.cast::<u8>(), GetSecurityDescriptorLength(raw) as usize)
+    }
+    .to_vec();
+    drop(memory);
+    bytes
+}
+// Declared after the account cleanup guard, so unwinding terminates/reaps
+// the only possible account creator before final account deletion runs.
+struct OwnedChild(OwnedHandle);
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(self.0.as_raw_handle(), &mut code) } != 0 && code == 259 {
+            unsafe {
+                TerminateProcess(self.0.as_raw_handle(), 1);
+            }
+            if unsafe { WaitForSingleObject(self.0.as_raw_handle(), 5_000) } != WAIT_OBJECT_0 {
+                eprintln!(
+                    "owned acceptance child did not confirm termination; cleanup/acceptance failed"
+                );
+            }
+        }
+    }
+}
+struct AttemptAccount {
+    name: Vec<u16>,
+    created: bool,
+}
+impl AttemptAccount {
+    fn delete(&mut self) {
+        if self.created {
+            let status = unsafe { NetUserDel(std::ptr::null(), self.name.as_ptr()) };
+            assert!(
+                status == 0 || status == NERR_UserNotFound,
+                "attempt-owned account cleanup failed: {status}"
+            );
+            self.created = false;
+        }
+    }
+}
+impl Drop for AttemptAccount {
+    fn drop(&mut self) {
+        if self.created {
+            let status = unsafe { NetUserDel(std::ptr::null(), self.name.as_ptr()) };
+            if status != 0 && status != NERR_UserNotFound {
+                eprintln!("attempt-owned account cleanup native status={status}");
+            }
+        }
+    }
+}
+struct Password(Vec<u16>);
+impl Drop for Password {
+    fn drop(&mut self) {
+        for unit in &mut self.0 {
+            unsafe {
+                std::ptr::write_volatile(unit, 0);
+            }
+        }
+    }
+}
+struct Impersonation;
+impl Impersonation {
+    fn enter(token: &OwnedHandle) -> Self {
+        assert_ne!(unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) }, 0);
+        Self
+    }
+}
+impl Drop for Impersonation {
+    fn drop(&mut self) {
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires explicit disposable GitHub Windows runner account authorization"]
+fn required_windows_native_acceptance() {
+    assert!(
+        enabled(),
+        "required Windows acceptance needs explicit disposable github-hosted opt-in"
+    );
+    let started = Instant::now();
+    let attempt = format!("tuari{}", crate::generate_secret(6));
+    let mut cleanup = AttemptAccount {
+        name: wide(&attempt),
+        created: false,
+    };
+    let mut existing = std::ptr::null_mut();
+    let exists =
+        unsafe { NetUserGetInfo(std::ptr::null(), cleanup.name.as_ptr(), 0, &mut existing) };
+    if !existing.is_null() {
+        unsafe {
+            NetApiBufferFree(existing.cast());
+        }
+    }
+    assert_eq!(
+        exists, NERR_UserNotFound,
+        "refuse an existing or unverifiable account name before claiming cleanup ownership"
+    );
+    // Duplicate is scoped to this one child. Never alter the runner process
+    // token, registry, group membership or the production default-owner rule.
+    let original = process_token(TOKEN_QUERY | TOKEN_DUPLICATE);
+    let mut raw = std::ptr::null_mut();
+    assert_ne!(
+        unsafe {
+            DuplicateTokenEx(
+                original.as_raw_handle(),
+                TOKEN_ALL_ACCESS,
+                std::ptr::null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut raw,
+            )
+        },
+        0
+    );
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let (user_buffer, _) = token_user(&token);
+    let owner = TOKEN_OWNER {
+        Owner: unsafe { (*user_buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid },
+    };
+    assert_ne!(
+        unsafe {
+            SetTokenInformation(
+                token.as_raw_handle(),
+                TokenOwner,
+                (&owner as *const TOKEN_OWNER).cast(),
+                std::mem::size_of_val(&owner) as u32,
+            )
+        },
+        0,
+        "{}",
+        last_error("scoped duplicate TokenOwner")
+    );
+    // Explicit Unicode environment avoids implicit profile-environment rules
+    // in CreateProcessWithTokenW. It contains no generated password or runner
+    // credentials, and does not mutate the parent's global environment.
+    let mut variables = std::collections::BTreeMap::from([
+        ("GITHUB_ACTIONS", "true".to_string()),
+        ("RUNNER_OS", "Windows".to_string()),
+        ("RUNNER_ENVIRONMENT", "github-hosted".to_string()),
+        (OPT_IN, "1".to_string()),
+        ("TUARI_NATIVE_ACCOUNT_ATTEMPT", attempt.clone()),
+        (
+            "SystemRoot",
+            std::env::var("SystemRoot").expect("Windows system directory"),
+        ),
+    ]);
+    if let Ok(path) = std::env::var("TUARI_EXISTING_NON_NTFS_FIXTURE") {
+        variables.insert("TUARI_EXISTING_NON_NTFS_FIXTURE", path);
+    }
+    let mut environment = Vec::<u16>::new();
+    for (key, value) in variables {
+        assert!(!value.contains('\0'));
+        environment.extend(wide(format!("{key}={value}")));
+    }
+    environment.push(0);
+    let exe = std::env::current_exe().unwrap();
+    let mut command = wide(format!(
+        "\"{}\" --exact {CHILD_NAME} --ignored --nocapture",
+        exe.display()
+    ));
+    let mut startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    let launched = unsafe {
+        CreateProcessWithTokenW(
+            token.as_raw_handle(),
+            0,
+            wide(&exe).as_ptr(),
+            command.as_mut_ptr(),
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
+            std::ptr::null(),
+            &mut startup,
+            &mut info,
+        )
+    };
+    assert_ne!(
+        launched,
+        0,
+        "{}",
+        last_error("CreateProcessWithTokenW prerequisite")
+    );
+    let process = OwnedChild(unsafe { OwnedHandle::from_raw_handle(info.hProcess) });
+    let _thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+    // Parent cleanup also covers child abort/timeout. It owns this unpredictable
+    // account namespace exclusively; the child is the only possible creator.
+    cleanup.created = true;
+    let wait = unsafe { WaitForSingleObject(process.0.as_raw_handle(), 45_000) };
+    if wait != WAIT_OBJECT_0 {
+        assert_ne!(
+            unsafe { TerminateProcess(process.0.as_raw_handle(), 1) },
+            0,
+            "owned child termination failed"
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.0.as_raw_handle(), 5_000) },
+            WAIT_OBJECT_0,
+            "owned child must stop before final account deletion"
+        );
+    }
+    let mut code = 1;
+    let queried = unsafe { GetExitCodeProcess(process.0.as_raw_handle(), &mut code) };
+    cleanup.delete();
+    let mut remaining = std::ptr::null_mut();
+    let removed =
+        unsafe { NetUserGetInfo(std::ptr::null(), cleanup.name.as_ptr(), 0, &mut remaining) };
+    if !remaining.is_null() {
+        unsafe {
+            NetApiBufferFree(remaining.cast());
+        }
+    }
+    assert_eq!(
+        removed, NERR_UserNotFound,
+        "the attempt-owned account must be gone before acceptance"
+    );
+    assert_eq!(
+        wait, WAIT_OBJECT_0,
+        "owned acceptance child exceeded 45-second deadline"
+    );
+    assert_ne!(queried, 0);
+    let base = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(format!("{attempt}-portable-proof"));
+    let phase = std::fs::read_to_string(base.join("phase.txt"))
+        .unwrap_or_else(|_| "before owned phase marker".into());
+    assert_eq!(
+        code, 0,
+        "required Windows native acceptance child failed at {phase}"
+    );
+    let completed = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(format!("{attempt}-portable-proof/complete.txt"));
+    assert_eq!(
+        std::fs::read(completed).expect("exact child must publish its completion oracle"),
+        b"ADMITTED_CROSS_ACCOUNT_DENIAL_AND_PATH_ORACLES"
+    );
+    assert!(started.elapsed() < Duration::from_secs(60));
+    println!("WINDOWS_NATIVE_ACCEPTANCE_COMPLETE admitted-root cross-account-denial control-read owner-preservation path-oracles");
+    if std::env::var_os("TUARI_EXISTING_NON_NTFS_FIXTURE").is_none() {
+        println!("UNSUPPORTED_VOLUME_UNPROVEN no preprovisioned non-NTFS fixture; this green case cannot close that gate");
+    }
+}
+
+#[test]
+#[ignore = "Only the scoped required acceptance parent may launch this helper"]
+fn required_windows_acceptance_child() {
+    assert!(enabled());
+    let started = Instant::now();
+    let attempt = std::env::var("TUARI_NATIVE_ACCOUNT_ATTEMPT").expect("owned parent attempt");
+    assert!(
+        attempt.starts_with("tuari")
+            && attempt.len() == 17
+            && attempt[5..].bytes().all(|b| b.is_ascii_hexdigit())
+    );
+    let user = platform::current_user().expect("real production token/default-owner admission");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system directory"));
+    let base = system.join(format!("{attempt}-portable-proof"));
+    platform::create_dir(&base, &user).expect("create only attempt-owned trusted parent");
+    std::fs::write(
+        base.join("phase.txt"),
+        b"actual-user-token-admitted; before-production-ancestor-admission",
+    )
+    .unwrap();
+    let data = base.join("data");
+    let root = TrustedPortableRoot::prepare(&data)
+        .expect("production ancestor/root admission prerequisite; do not weaken shared ancestors");
+    root.prepare_state()
+        .expect("production full-state audit/preparation");
+    std::fs::write(
+        base.join("phase.txt"),
+        b"production-root-and-state-admitted; before-account-creation",
+    )
+    .unwrap();
+    root.write_secret("app-db.key", "fixture-private-secret")
+        .unwrap();
+    let profile = root.path().join("webview/session.txt");
+    let mut file = platform::create_file(&profile, &user).unwrap();
+    file.write_all(b"fixture-private-profile").unwrap();
+    drop(file);
+    let control = base.join("public-control.txt");
+    let mut file = platform::create_file(&control, &user).unwrap();
+    file.write_all(b"ordinary-account-control").unwrap();
+    drop(file);
+    security(&base, &user, "(A;;GRGX;;;WD)");
+    security(&control, &user, "(A;;GR;;;WD)");
+    let secret = root.path().join("runtime/secrets/app-db.key");
+    let secret_sd = descriptor_bytes(&secret);
+    let profile_sd = descriptor_bytes(&profile);
+
+    let mut password = Password(wide(format!("Aa!9{}", crate::generate_secret(24))));
+    let name = wide(&attempt);
+    let mut account = AttemptAccount {
+        name: name.clone(),
+        created: false,
+    };
+    let info = USER_INFO_1 {
+        usri1_name: name.as_ptr().cast_mut(),
+        usri1_password: password.0.as_mut_ptr(),
+        usri1_priv: USER_PRIV_USER,
+        usri1_flags: UF_SCRIPT | UF_NORMAL_ACCOUNT,
+        ..Default::default()
+    };
+    let mut parameter = 0;
+    let status = unsafe {
+        NetUserAdd(
+            std::ptr::null(),
+            1,
+            (&info as *const USER_INFO_1).cast(),
+            &mut parameter,
+        )
+    };
+    assert_eq!(
+        status, 0,
+        "ordinary attempt account creation failed native={status} parameter={parameter}"
+    );
+    account.created = true;
+    std::fs::write(
+        base.join("phase.txt"),
+        b"ordinary-account-created; before-logon-and-identity-check",
+    )
+    .unwrap();
+    let mut raw = std::ptr::null_mut();
+    let logged_on = unsafe {
+        LogonUserW(
+            name.as_ptr(),
+            wide(".").as_ptr(),
+            password.0.as_ptr(),
+            LOGON32_LOGON_INTERACTIVE,
+            LOGON32_PROVIDER_DEFAULT,
+            &mut raw,
+        )
+    };
+    drop(password);
+    assert_ne!(
+        logged_on,
+        0,
+        "{}",
+        last_error("disposable ordinary account logon")
+    );
+    let attacker = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let (_, attacker_sid) = token_user(&attacker);
+    assert_ne!(attacker_sid, user);
+    let mut admin_sid = [0_u64; 9];
+    let mut sid_size = std::mem::size_of_val(&admin_sid) as u32;
+    assert_ne!(
+        unsafe {
+            CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                std::ptr::null(),
+                admin_sid.as_mut_ptr().cast(),
+                &mut sid_size,
+            )
+        },
+        0
+    );
+    {
+        let _impersonation = Impersonation::enter(&attacker);
+        let mut raw = std::ptr::null_mut();
+        assert_ne!(
+            unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) },
+            0
+        );
+        let effective = unsafe { OwnedHandle::from_raw_handle(raw) };
+        assert_eq!(
+            token_user(&effective).1,
+            attacker_sid,
+            "kernel thread identity must actually change"
+        );
+        let mut admin = 1;
+        assert_ne!(
+            unsafe {
+                CheckTokenMembership(
+                    std::ptr::null_mut(),
+                    admin_sid.as_mut_ptr().cast(),
+                    &mut admin,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            admin, 0,
+            "attacker fixture must be an ordinary nonadministrator"
+        );
+        assert_eq!(
+            std::fs::read(&control).unwrap(),
+            b"ordinary-account-control"
+        );
+        for target in [&secret, &profile] {
+            let read = std::fs::File::open(target)
+                .err()
+                .expect("other account must not read private bytes");
+            assert_eq!(read.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+            let write = std::fs::OpenOptions::new()
+                .write(true)
+                .open(target)
+                .err()
+                .expect("other account must not write private bytes");
+            assert_eq!(write.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+        }
+    }
+    assert!(
+        root.read_secret("app-db.key").unwrap().as_deref() == Some("fixture-private-secret\n"),
+        "owner secret bytes changed"
+    );
+    assert!(
+        std::fs::read(&profile).unwrap() == b"fixture-private-profile",
+        "owner profile bytes changed"
+    );
+    assert_eq!(descriptor_bytes(&secret), secret_sd);
+    assert_eq!(descriptor_bytes(&profile), profile_sd);
+    account.delete();
+    std::fs::write(base.join("phase.txt"), b"cross-account-open-denial-control-and-preservation-passed; account-deleted; before-path-oracles").unwrap();
+    path_oracles(&base, &user, &root);
+    assert!(started.elapsed() < Duration::from_secs(40));
+    std::fs::write(
+        base.join("complete.txt"),
+        b"ADMITTED_CROSS_ACCOUNT_DENIAL_AND_PATH_ORACLES",
+    )
+    .unwrap();
+    println!("WINDOWS_NATIVE_ACCEPTANCE_COMPLETE cross-account-control=passed private-read-write=denied owner-bytes-security=unchanged");
+}
+
+fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot) {
+    // Accepted case spelling aliases must identify the same pinned object.
+    let alias = PathBuf::from(root.path().to_string_lossy().to_uppercase());
+    let alias = TrustedPortableRoot::prepare(&alias).expect("accepted case alias");
+    assert_eq!(alias.id(), root.id());
+    drop(alias);
+    let outside = base.join("outside");
+    platform::create_dir(&outside, user).unwrap();
+    let sentinel = outside.join("sentinel");
+    let mut file = platform::create_file(&sentinel, user).unwrap();
+    file.write_all(b"outside-original").unwrap();
+    drop(file);
+    let original_sd = descriptor_bytes(&sentinel);
+    let link = root.path().join("linked-file");
+    std::fs::hard_link(&sentinel, &link).unwrap();
+    assert!(root.audit_existing().is_err());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"outside-original");
+    assert_eq!(descriptor_bytes(&sentinel), original_sd);
+    std::fs::remove_file(&link).unwrap();
+    let redirect = base.join("redirect");
+    assert!(
+        unsafe {
+            CreateSymbolicLinkW(
+                wide(&redirect).as_ptr(),
+                wide(&outside).as_ptr(),
+                SYMBOLIC_LINK_FLAG_DIRECTORY,
+            )
+        },
+        "native reparse fixture prerequisite"
+    );
+    assert!(TrustedPortableRoot::prepare(&redirect.join("data")).is_err());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"outside-original");
+    assert_eq!(descriptor_bytes(&sentinel), original_sd);
+    // A deterministic opened-handle barrier, not a timing loop. The worker
+    // attempts replacing a pinned admitted root while its capability is live.
+    // This is a same-owner mechanical pin probe, not a guarantee against hostile
+    // same-user code. Different-account denial is established separately above.
+    let from = root.path().to_path_buf();
+    let to = base.join("renamed-data");
+    let (go, ready) = std::sync::mpsc::channel();
+    let replacement = std::thread::spawn(move || {
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("owner capability barrier");
+        std::fs::rename(from, to)
+    });
+    go.send(()).unwrap();
+    let error = replacement
+        .join()
+        .unwrap()
+        .expect_err("pinned root must refuse rename/replacement");
+    assert!(
+        matches!(error.raw_os_error(), Some(5 | 32)),
+        "unexpected rename denial: {error}"
+    );
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"outside-original");
+    assert_eq!(descriptor_bytes(&sentinel), original_sd);
+    let unsafe_parent = base.join("unsafe-parent");
+    platform::create_dir(&unsafe_parent, user).unwrap();
+    security(&unsafe_parent, user, "(A;;DC;;;WD)");
+    let before = descriptor_bytes(&unsafe_parent);
+    assert!(TrustedPortableRoot::prepare(&unsafe_parent.join("data")).is_err());
+    assert_eq!(descriptor_bytes(&unsafe_parent), before);
+    assert!(!unsafe_parent.join("data").exists());
+    let permissive = root.path().join("unsafe-existing-secret");
+    let mut file = platform::create_file(&permissive, user).unwrap();
+    file.write_all(b"unchanged-permissive-fixture").unwrap();
+    drop(file);
+    security(&permissive, user, "(A;;GR;;;WD)");
+    let permissive_before = descriptor_bytes(&permissive);
+    assert!(root.audit_existing().is_err());
+    assert_eq!(
+        std::fs::read(&permissive).unwrap(),
+        b"unchanged-permissive-fixture"
+    );
+    assert_eq!(descriptor_bytes(&permissive), permissive_before);
+    // No fabricated filesystem response is reported as exFAT proof.
+    if let Some(path) = std::env::var_os("TUARI_EXISTING_NON_NTFS_FIXTURE") {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_dir(),
+            "preprovisioned non-NTFS fixture directory is required"
+        );
+        let handle = platform::open(&path, false, false, false).unwrap();
+        let mut filesystem = [0u16; 32];
+        assert_ne!(
+            unsafe {
+                GetVolumeInformationByHandleW(
+                    handle.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    filesystem.as_mut_ptr(),
+                    filesystem.len() as u32,
+                )
+            },
+            0
+        );
+        let end = filesystem
+            .iter()
+            .position(|v| *v == 0)
+            .unwrap_or(filesystem.len());
+        assert_ne!(
+            String::from_utf16_lossy(&filesystem[..end]),
+            "NTFS",
+            "a pathname blocker is not unsupported-volume proof"
+        );
+        let before: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(TrustedPortableRoot::prepare(&path).is_err());
+        let after: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            before, after,
+            "unsupported existing root must not gain runtime/state children"
+        );
+    } else {
+        println!("UNSUPPORTED_VOLUME_UNPROVEN no preprovisioned non-NTFS fixture; no device was mounted or formatted");
+    }
+}

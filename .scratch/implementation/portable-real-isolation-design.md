@@ -401,3 +401,83 @@ budget does not establish why CI v22.24.0 missed READY or prove a load cause.
 Only parser/lint checks follow the approved change; the one authorized targeted
 case is not rerun to obtain a green result. Current-head native CI must pass
 before the Windows failure can be called fixed.
+
+## Owner-authorized disposable Windows acceptance fixtures
+
+Base is `2e9be4a270be7034e82eed5c86352174af324957`. The owner explicitly
+authorized one temporary ordinary account on a disposable GitHub Windows
+runner and finishing the existing PR693 when all gates pass. This supersedes
+the older acceptance-path note's separate-PR/account-consent proposal. It does
+not authorize local account creation, credentials, publication by this worker,
+policy relaxation or missing native proof. Mode remains High-assurance,
+focused-local / CI-final-enforced from historical strict-rule evidence; new
+head CI and protection are parent-owned gates.
+
+The new native module is compiled only for Windows tests. Its two helpers are
+ignored during ordinary crate tests, then one exact required CI invocation
+runs the parent explicitly. Both parent and child require the explicit opt-in,
+GITHUB_ACTIONS=true, RUNNER_OS=Windows and RUNNER_ENVIRONMENT=github-hosted.
+No local invocation or token/account API execution was performed by this lane.
+The existing full Rust test command stays intact. A separate one-minute
+Windows step invokes a saved PowerShell runner, preserves cargo's native exit,
+and requires exactly one passing test plus its completion oracle. Zero matched
+tests or a missing prerequisite fails rather than silently passing.
+
+The runner process may have an elevated group default owner, intentionally
+rejected by production. The fixture duplicates its primary token and changes
+TokenOwner only on that new token to its actual TokenUser. It launches one
+isolated native test process with CreateProcessWithTokenW. The runner's token,
+users, groups, registry and privileges are not changed. An explicit minimal
+Unicode environment carries opt-in/attempt metadata and SystemRoot, never
+credentials. The child must pass unchanged production current_user and full
+TrustedPortableRoot::prepare plus state audit. A new fixture directory under
+SystemRoot is the only path whose ACLs it creates or adjusts. If any shared
+ancestor is rejected, the required test fails before account creation. No
+shared ancestor is rewritten and no fabricated root admission is substituted.
+
+One unique account name is reserved after confirming it does not exist. The
+child creates an ordinary USER_PRIV_USER/UF_NORMAL_ACCOUNT identity with a
+cryptographically random password held only in memory. It logs on that account,
+erases the UTF-16 password buffer and scopes impersonation to a RAII guard.
+Actual OpenThreadToken TokenUser must match the new account SID and differ from
+the owner; CheckTokenMembership must show it is not an administrator. A control
+file outside the private data root deliberately grants read/traverse rights and
+must be readable under that identity. Kernel read and write opens of admitted
+secret/profile files must each fail with ERROR_ACCESS_DENIED. After reverting,
+the owner checks original secret/profile bytes and security descriptors.
+No password or secret bytes are included in diagnostics or environment.
+
+Account cleanup is attempted by the child's guard on unwind and explicitly
+checked on success. The parent also owns final deletion of only this verified
+unique attempt namespace after its child exits or is terminated. Child work
+has a 45-second deadline and a five-second forced-reap cap, inside the
+60-second CI step. Account APIs are synchronous native calls; the outer step
+is the independent wall-clock boundary, not a claim that a kernel call is
+preemptible. Cleanup failure is a test failure, never successful acceptance.
+No existing account, shared group, machine policy or profile is modified or
+deleted. Profile loading is not requested.
+
+Owned path oracles require accepted case aliases to retain RootId, reject a
+hardlinked file without changing outside bytes/security, reject a native
+directory symlink/reparse ancestor, reject unsafe DELETE_CHILD ancestors and
+reject permissive existing descendants unchanged. A deterministic barrier
+attempts renaming the already-pinned admitted root and requires native denial.
+That same-owner mechanical pin test is not confidentiality against hostile
+same-user code. The cross-account oracle is separate. Only the supported
+symbolic-link tag is exercised here, not every Windows reparse tag or all
+possible replacement interleavings.
+
+Real unsupported-volume proof remains a prerequisite boundary. If CI already
+supplies TUARI_EXISTING_NON_NTFS_FIXTURE, the module independently queries its
+filesystem name, requires it is not NTFS, then asserts production refusal and
+no added state children. It never mounts, formats or creates a volume. When
+no such path exists, the parent prints UNSUPPORTED_VOLUME_UNPROVEN explicitly.
+A green account/path case does not close the real exFAT/FAT gate or authorize
+merge by itself. WebView/process-profile, packaged startup and real DB/crash
+lifetime gates also remain separate.
+
+Permitted local proof is static only. Workflow/runner guards have source-backed
+Node tests; parser and offline no-dependency Cargo metadata checks do not
+execute Windows APIs, create accounts, prove denial or compile the native
+fixture. This commit requires independent review and actual required hosted
+Windows execution before any cross-account or filesystem acceptance claim.

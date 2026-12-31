@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { URL } from "node:url";
+
+const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+const runner = readFileSync(new URL("../scripts/ci/windows-portable-acceptance.ps1", import.meta.url), "utf8");
+const source = readFileSync(new URL("../apps/desktop/src-tauri/src/portable_windows_acceptance.rs", import.meta.url), "utf8");
+
+test("required Windows acceptance keeps normal Rust execution and a separate explicit hosted-only invocation", () => {
+  assert.match(workflow, /name: Test Rust Core[\s\S]*?run: cargo test --manifest-path apps\/desktop\/src-tauri\/Cargo\.toml\n/);
+  const step = workflow.slice(workflow.indexOf("      - name: Required disposable Windows Portable acceptance"), workflow.indexOf("      - name: Lint Rust Core"));
+  assert.match(step, /if: runner.os == 'Windows'/);
+  assert.match(step, /timeout-minutes: 1/);
+  assert.match(step, /TUARI_DISPOSABLE_WINDOWS_ACCEPTANCE: "1"/);
+  assert.match(step, /run: \.\/scripts\/ci\/windows-portable-acceptance\.ps1/);
+  assert.match(runner, /required_windows_native_acceptance -- --exact --ignored --nocapture/);
+  assert.match(runner, /\$nativeExit = \$LASTEXITCODE/);
+  assert.match(runner, /if \(\$nativeExit -ne 0\) \{ exit \$nativeExit \}/);
+  assert.match(runner, /1 passed; 0 failed; 0 ignored/);
+  assert.doesNotMatch(step, /continue-on-error|\|\| true/);
+});
+
+test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
+  assert.match(source, /GITHUB_ACTIONS/);
+  assert.match(source, /RUNNER_ENVIRONMENT/);
+  assert.match(source, /github-hosted/);
+  assert.match(source, /assert!\(enabled\(\)/);
+  assert.match(source, /NetUserAdd/);
+  assert.match(source, /NetUserDel/);
+  assert.match(source, /struct OwnedChild/);
+  assert.match(source, /struct Password/);
+  assert.match(source, /write_volatile/);
+  assert.doesNotMatch(source, /std::env::set_var|std::env::remove_var/);
+  assert.match(source, /OpenThreadToken/);
+  assert.match(source, /ERROR_ACCESS_DENIED/);
+  assert.match(source, /ordinary-account-control/);
+  assert.match(source, /ADMITTED_CROSS_ACCOUNT_DENIAL_AND_PATH_ORACLES/);
+  assert.match(source, /UNSUPPORTED_VOLUME_UNPROVEN/);
+});
