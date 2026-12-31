@@ -177,7 +177,11 @@ impl ApiRuntime {
     pub(super) fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                stop_child_process(&mut child);
+                if self._portable_lock.is_some() {
+                    stop_normal_portable_child(&mut child);
+                } else {
+                    stop_child_process(&mut child);
+                }
             }
         }
     }
@@ -190,7 +194,11 @@ impl Drop for ApiRuntime {
             .get_mut()
             .unwrap_or_else(|error| error.into_inner());
         if let Some(mut child) = child.take() {
-            stop_child_process(&mut child);
+            if self._portable_lock.is_some() {
+                stop_normal_portable_child(&mut child);
+            } else {
+                stop_child_process(&mut child);
+            }
         }
     }
 }
@@ -318,6 +326,40 @@ fn ensure_ready(
         return Err(error);
     }
     Ok(())
+}
+
+/// Normal Portable exit first requests the API's HTTP/worker/DB drain via EOF.
+/// The caller still owns its desktop lock, cleanup job and root capability.
+/// Startup abort retains the separate immediate force-cleanup path below.
+fn stop_normal_portable_child(child: &mut Child) -> bool {
+    stop_normal_portable_child_with_timeout(child, Duration::from_millis(3500))
+}
+
+fn stop_normal_portable_child_with_timeout(child: &mut Child, grace: Duration) -> bool {
+    drop(child.stdin.take());
+    let graceful_deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Err(_) => break,
+            Ok(None) if Instant::now() < graceful_deadline => sleep(Duration::from_millis(10)),
+            Ok(None) => break,
+        }
+    }
+    // Kill only the process handle owned by this Child, never a guessed PID.
+    // Its in-process workers terminate with it; the retained job contains its
+    // Windows subprocesses. Neither pipe nor desktop lock is released early.
+    let _ = child.kill();
+    let reap_deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < reap_deadline {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return false,
+            Ok(None) => sleep(Duration::from_millis(10)),
+        }
+    }
+    // No unbounded wait after an OS termination failure. The runtime still
+    // owns the Job Object until its fields drop; the API lease fails closed.
+    false
 }
 
 fn stop_child_process(child: &mut Child) {
@@ -763,6 +805,49 @@ fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
 mod tests {
     use super::*;
     use std::fs::remove_dir_all;
+
+    #[test]
+    fn normal_portable_runtime_stop_observes_http_worker_and_db_cleanup_before_exit() {
+        let marker = std::env::temp_dir().join(format!("tuari-normal-stop-{}.json", rand::random::<u64>()));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../apps/api/tests/fixtures/portable-normal-shutdown-child.mjs");
+        let node = std::env::var_os("TUARI_TEST_NODE").unwrap_or_else(|| "node".into());
+        let mut child = Command::new(node).args(["--experimental-strip-types"])
+            .arg(&fixture).arg(&marker).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("spawn owned production-shutdown fixture");
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if matches!(line.as_deref(), Ok("TUARI_NORMAL_SHUTDOWN_READY")) { let _ = tx.send(()); break; }
+            }
+        });
+        if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            let _ = child.kill();
+            panic!("normal-shutdown fixture did not acknowledge real HTTP/worker startup");
+        }
+        let lock_path = std::env::temp_dir().join(format!("tuari-stop-lock-{}", rand::random::<u64>()));
+        let lock = OpenOptions::new().write(true).create_new(true).open(lock_path).unwrap();
+        let runtime = ApiRuntime {
+            child: Mutex::new(Some(child)), _portable_job: None, _portable_lock: Some(lock),
+        };
+        // Exercise the same ApiRuntime::stop reached by ExitRequested/Exit,
+        // not a test's direct stdin.close impersonation of the desktop caller.
+        runtime.stop();
+        assert!(runtime.child.lock().unwrap().is_none());
+        let phases: Vec<String> = serde_json::from_slice(&std::fs::read(marker).expect("cleanup marker before exit")).unwrap();
+        assert_eq!(phases, ["HTTP_CLOSED", "WORKER_DRAIN_STARTED", "WORKER_EXIT_OBSERVED", "DB_CLOSE_CALLBACK", "EXIT"]);
+        runtime.stop();
+    }
+
+    #[test]
+    fn portable_normal_shutdown_has_a_bounded_force_fallback() {
+        let mut child = child();
+        let started = Instant::now();
+        assert!(!stop_normal_portable_child_with_timeout(&mut child, Duration::ZERO));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(child.try_wait().unwrap().is_some(), "owned noncooperative child must be reaped");
+    }
 
     #[test]
     fn portable_announcements_require_exact_root_token_version_and_nonzero_port() {

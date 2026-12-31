@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { provisionPortableEntry, type PortableFixtureIdentity } from "./testing/portable-entry-control";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,8 +15,20 @@ import { ensureFreshExactApplicationSchema } from "./infrastructure/database/fre
 
 const require = createRequire(import.meta.url);
 const children: ChildProcess[] = [];
+const portableChildren = new Set<ChildProcess>();
 const origin = "http://localhost:3000";
-afterEach(async () => { for (const child of children.splice(0)) if (child.exitCode === null && child.signalCode === null) { child.kill(); await once(child, "exit"); } });
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, "exit");
+      if (portableChildren.has(child)) child.stdin?.end();
+      else child.kill();
+      const force = setTimeout(() => child.kill(), 4500);
+      try { await exit; } finally { clearTimeout(force); }
+    }
+    portableChildren.delete(child);
+  }
+});
 async function freePort() {
   const server = createServer();
   server.listen(0, "127.0.0.1");
@@ -24,42 +38,73 @@ async function freePort() {
   return port;
 }
 function workspace() { return mkdtempSync(join(tmpdir(), "tuari-normal-startup-")); }
+// Stable per disposable root across restart. These synthetic IDs are protocol
+// fixtures, not TrustedPortableRoot or actual-account/ACL security evidence.
+const portableFixtureRoots = new Map<string, PortableFixtureIdentity>();
 async function launch(directory: string, key = "", adapter = "sqlite", keySource: "env" | "file" = "env", portable = false) {
   let port = portable ? 0 : await freePort();
   const databasePath = join(directory, "application.sqlite");
-  // Exercise config-file loading as the desktop does. Explicit env values
-  // isolate the child from developer configuration and credentials.
   const configFile = join(directory, "config.json");
-  writeFileSync(configFile, JSON.stringify(key ? { db_key: keySource === "file" ? key : "different-file-key-558" } : {}));
+  const config = () => writeFileSync(configFile, JSON.stringify(key ? { db_key: keySource === "file" ? key : "different-file-key-558" } : {}));
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "development", TUARI_CONFIG_FILE: configFile,
     APP_DB_PATH: databasePath, AUTH_DB_PATH: databasePath, DATABASE_URL: `file:${databasePath.replaceAll("\\", "/")}`,
     APP_DB_KEY: key, APP_BACKUPS_ROOT: join(directory, "backups"), DB_ADAPTER: adapter,
     BETTER_AUTH_SECRET: "kV8xQ2mR9fT3zLpW6nY4aB7cD0eF1gH2jK5sA8dN3uM", BOOTSTRAP_SETUP_KEY: "",
     API_PORT: String(port), API_HOST: "127.0.0.1", WEB_PORT: "3000", TUARI_LICENSE_STATUS: "trial" };
-  if (portable) {
-    environment.TUARI_PORTABLE_RUNTIME = "1";
-    environment.TUARI_PORTABLE_STARTUP_TOKEN = "8b26a1d5c0e7493fa2e1c6d7049b358f";
-    environment.BETTER_AUTH_URL = "http://127.0.0.1";
-  }
   if (keySource === "file") delete environment.APP_DB_KEY;
+  let identity: PortableFixtureIdentity | undefined;
+  let lockFd: number | undefined;
+  let childEnvironment = environment;
+  if (portable) {
+    identity = portableFixtureRoots.get(directory) ?? {
+      userSidHex: process.platform === "win32" ? "010100000000000515000000" : `unix-${process.getuid?.()}`,
+      rootId: `0000000000000001-${randomBytes(16).toString("hex")}`,
+      token: randomBytes(16).toString("hex"),
+    };
+    portableFixtureRoots.set(directory, identity);
+    identity = { ...identity, token: randomBytes(16).toString("hex") };
+    // No state-bearing env enters the child before LEASED.
+    childEnvironment = {
+      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, NODE_ENV: "development",
+      TUARI_PORTABLE_RUNTIME: "1", TUARI_PORTABLE_USER: identity.userSidHex,
+      TUARI_PORTABLE_ROOT_ID: identity.rootId, TUARI_PORTABLE_STARTUP_TOKEN: identity.token,
+    };
+    if (process.platform !== "win32") {
+      // A pre-lease control file is an allowed fixture exception. This inherited
+      // descriptor exercises bootstrap wiring only; Node does not acquire flock.
+      lockFd = openSync(join(directory, "fixture-control.lock"), "a+", 0o600);
+      childEnvironment.TUARI_PORTABLE_LOCK_FD = "3";
+    }
+  } else config();
   const child = spawn(process.env.TUARI_STARTUP_NODE ?? process.execPath, process.env.TUARI_STARTUP_BUNDLE
     ? [process.env.TUARI_STARTUP_BUNDLE]
     : ["--import", pathToFileURL(require.resolve("tsx")).href, resolve("src/index.ts")], {
-    cwd: resolve("."), env: environment,
-    stdio: ["pipe", "pipe", "pipe"],
+    cwd: resolve("."), env: childEnvironment,
+    stdio: lockFd === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", lockFd],
   });
-  if (portable) child.stdin?.end(Buffer.from([1]));
+  if (lockFd !== undefined) closeSync(lockFd);
   children.push(child);
+  if (portable) portableChildren.add(child);
+  child.stdin?.on("error", () => {});
   let output = "";
-  child.stdout!.on("data", data => {
-    const chunk = String(data);
-    output += chunk;
-    const announced = output.match(/TUARI_PORTABLE_BOUND_PORT=(\d+):[a-fA-F0-9]{32}/)?.[1];
-    if (announced) port = Number(announced);
-  });
-  child.stderr!.on("data", data => { output += String(data); });
+  const append = (data: Buffer) => { output = (output + String(data)).slice(-64 * 1024); };
+  child.stdout!.on("data", append);
+  child.stderr!.on("data", append);
   const exit = once(child, "exit");
-  return { child, exit, databasePath, get base() { return `http://127.0.0.1:${port}`; }, get port() { return port; }, output: () => output };
+  if (identity) {
+    port = await provisionPortableEntry(child, identity, async () => {
+      config();
+      return {
+        API_HOST: "127.0.0.1", API_PORT: "0", ALLOWED_ORIGINS: origin + ",https://tauri.localhost",
+        BETTER_AUTH_URL: "http://127.0.0.1", BETTER_AUTH_SECRET: environment.BETTER_AUTH_SECRET!,
+        AUTH_DB_PATH: databasePath, APP_DB_PATH: databasePath, DATABASE_URL: environment.DATABASE_URL!,
+        APP_DB_KEY: key, APP_BACKUPS_ROOT: join(directory, "backups"),
+        APP_ATTACHMENTS_ROOT: join(directory, "attachments"), TUARI_CONFIG_FILE: configFile,
+        TUARI_LOGS_DIR: join(directory, "logs"), TUARI_LICENSE_STATUS: "trial",
+      };
+    }, 5000);
+  }
+  return { child, exit, portable, databasePath, get base() { return `http://127.0.0.1:${port}`; }, get port() { return port; }, output: () => output };
 }
 type Running = Awaited<ReturnType<typeof launch>>;
 async function ready(run: Running) {
@@ -75,8 +120,10 @@ async function ready(run: Running) {
   throw new Error(`Normal entry did not become ready: ${run.output()}`);
 }
 async function stop(run: Running) {
-  run.child.kill("SIGTERM");
-  await run.exit;
+  if (run.portable) run.child.stdin?.end();
+  else run.child.kill("SIGTERM");
+  const force = setTimeout(() => run.child.kill(), 4500);
+  try { await run.exit; } finally { clearTimeout(force); }
 }
 async function rpc(run: Running, path: string, input: unknown = null, token = "") {
   const response = await fetch(run.base + "/rpc/" + path, { method: "POST", headers: { origin, "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ json: input }) });

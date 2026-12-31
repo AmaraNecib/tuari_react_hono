@@ -191,3 +191,53 @@ fixtures, shipped Node22 execution, real backup-worker crash nonoverlap, and
 bounded packaged/WebView2 rapid-relaunch proof. Packaging must also establish
 that dynamic-import bundling preserves sterile evaluation. No acceptance gate
 is waived by this source handoff.
+
+## Bounded correction after the 93bd8d83 security review
+
+Correction base is `93bd8d839171c7c6f5c7362f01409677b968ccb2`. The parent
+accepted two P2 findings from the independent review. The handle capability,
+lease identity, storage policy and provisioning architecture remain unchanged.
+
+The existing normal-startup integration launcher now supplies platform fixture
+identity and keeps the private stdin channel alive. Its shared test helper
+validates exact version/token/root and phase on owned stdout, bounds frames,
+total output and startup duration, and provisions config/secrets only after
+LEASED. It sends CONFIG and START, then requires BOUND before HTTP readiness.
+Portable test cleanup deliberately closes stdin instead of immediately killing.
+Durable users, independent roots, restart and both phone-specific HTTP 401
+assertions are unchanged. Synthetic SID/root metadata and Unix control-file
+inheritance are bootstrap fixtures, not filesystem trust or flock proof.
+
+Normal Portable ApiRuntime stop and Drop now take/drop ChildStdin first, poll
+for process exit for 3.5 seconds, and force the exact owned process handle only
+after failure/deadline. The final reap poll is capped at 500 ms, never an
+unbounded wait. The runtime retains desktop lock/job/root capability throughout
+that operation. Failed OS termination is not certified as reaped: API-owned
+exclusion still fails closed. Startup abort and installed shutdown keep their
+separate immediate cleanup behavior. No global PID discovery/kill was added.
+
+A native Rust test drives the real ApiRuntime::stop caller against a disposable
+Node fixture using the production shutdown and worker-lifetime modules. It
+asserts ordered HTTP close, actual worker-exit observation, DB-close callback
+and exit. Another native case exercises the force fallback with zero injected
+grace, without a scheduling race against the helper's five-second safety exit.
+These Rust cases are added but not executed under the no-build boundary. The
+DB-close callback marker is not SQLite/WAL or real database proof.
+
+Dependency-free process proof exercises the same integration-launcher helper
+and shutdown fixture, including forged stdout version/token/root and EOF.
+Final group: Windows Node v26.13.1/libuv 1.52.1, eight passed, native exit 0,
+11.69 seconds. Strict noEmit checks for the shared launcher helper passed,
+7.10 seconds; focused ESLint for the helper and existing integration file
+passed, native 0, 61.40 seconds. Rustfmt parsed the changed native caller,
+native 0; this is not Rust compilation. The affected real-DB integration
+attempt failed before collection because this isolated tree has no Vitest
+configuration dependencies. Its earlier wrong-tool-path attempt is preserved
+separately. No dependency installation or retry past the diagnosed missing
+prerequisite occurred. The original 20-pass/one-skip lease group was not rerun
+or relabeled as native/database proof.
+
+Both findings have source corrections and focused feasible proof, not target
+acceptance. Parent owns a fresh combined-delta review/test audit, native Rust
+matched-test execution, actual production-entry durable HTTP integration,
+shipped Node22/bundle ordering, platform fixtures and packaged/WebView gates.
