@@ -1,5 +1,13 @@
 # Portable storage isolation
 
+## CI dependency correction
+
+PR 693's first audit failed on three high-severity advisories in existing lock branches: ws GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, and js-yaml GHSA-2xrw-5p2q-h55j. Preserve the audit gate. Update only the affected compatible major lines to ws 8.23.2 and js-yaml 4.3.3, with matching lock and regression expectations. Other low/moderate advisory branches are not silently represented as fixed.
+
+The parent vetted both exact versions against official registry identity, integrity, release history, maintainers, weekly downloads, OSV, deps.dev and GitHub advisory queries. Both have long upstream release histories, one listed maintainer and no registry provenance attestation. ws 8.23.2 was published December 9, 2026; js-yaml 4.3.3 on December 6. Weekly downloads were 416,264,943 and 374,487,446 respectively. All three advisory sources returned no advisories for the selected exact versions. Neither manifest has install/postinstall hooks. These signals do not prove safety. No new tool/package family is introduced. The parent regenerated the lock offline with scripts disabled; only these two package identities and their references changed.
+
+The security regression first failed on the old js-yaml version, then passed 6/6 after the lock correction. A fresh independent combined-delta review and current-head CI remain required before publication/merge.
+
 ## Scope
 
 Base: `0a3b85eb67f1ecdc5627239503c928e7e91fffb9` (cached approved source; remote freshness was not confirmed). Verification mode: `focused-local / CI-final-pending`. Tier: High-assurance because the change selects authentication and database keys and affects recovery of existing encrypted data.

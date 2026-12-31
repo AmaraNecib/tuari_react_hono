@@ -28,7 +28,7 @@ test('runtime and tooling lock branches retain vetted security fixes', () => {
     // 4.0.7 as well, while shadcn's fast-glob/micromatch branch uses 2.3.2.
     picomatch: ['2.3.2', '4.0.4', '4.0.7'],
     'deepmerge-ts': [], effect: [], postcss: ['8.5.23', '8.5.34'], nanoid: ['3.3.20'],
-    'js-yaml': ['4.3.2'], '@modelcontextprotocol/sdk': [],
+    'js-yaml': ['4.3.3'], ws: ['8.23.2'], '@modelcontextprotocol/sdk': [],
     '@modelcontextprotocol/server': ['2.4.0'], '@modelcontextprotocol/core': ['2.4.0'],
     defu: ['6.1.5'], browserslist: ['4.28.7'], mysql2: [],
     parse5: ['8.1.1'], domutils: ['4.1.0'],
