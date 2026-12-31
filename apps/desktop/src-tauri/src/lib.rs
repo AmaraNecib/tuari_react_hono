@@ -2342,6 +2342,16 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // This partial redesign must not enter legacy Portable preparation, which
+    // opens profile/license/key/log/DB state before API-owned exclusion. Keep
+    // installed behavior separate until TrustedPortableRoot and provisioning
+    // replace that path. Path selection here reads no application state.
+    if resolve_portable_data_dir()
+        .expect("Failed to determine Portable storage context")
+        .is_some()
+    {
+        panic!("Portable startup unavailable: trusted-root validation and two-phase provisioning are not implemented. Application state was left unchanged.");
+    }
     let mut context = tauri::generate_context!();
     let mut prestarted_portable_guard = None;
     let mut portable_instance_lock = None;
