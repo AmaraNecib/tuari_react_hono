@@ -520,7 +520,7 @@ fn required_windows_acceptance_child() {
         unsafe {
             CreateWellKnownSid(
                 WinBuiltinAdministratorsSid,
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 admin_sid.as_mut_ptr().cast(),
                 &mut sid_size,
             )
