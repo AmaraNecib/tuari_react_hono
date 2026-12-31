@@ -810,6 +810,8 @@ mod tests {
 
     #[test]
     fn normal_portable_runtime_stop_observes_http_worker_and_db_cleanup_before_exit() {
+        let test_started = Instant::now();
+        let initialization_deadline = test_started + Duration::from_secs(4);
         let marker = std::env::temp_dir().join(format!("tuari-normal-stop-{}.json", rand::random::<u64>()));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../apps/api/tests/fixtures/portable-normal-shutdown-child.mjs");
@@ -839,7 +841,9 @@ mod tests {
                 if matches!(line.as_deref(), Ok("TUARI_NORMAL_SHUTDOWN_READY")) { let _ = tx.send(()); break; }
             }
         });
-        if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+        // Cold Node/HTTP/worker initialization is not the operation measured
+        // below. Keep its hard budget separate from production stop's budget.
+        if rx.recv_timeout(initialization_deadline.saturating_duration_since(Instant::now())).is_err() {
             let before = child.try_wait();
             let _ = child.kill();
             let deadline = Instant::now() + Duration::from_millis(500);
@@ -859,11 +863,14 @@ mod tests {
         };
         // Exercise the same ApiRuntime::stop reached by ExitRequested/Exit,
         // not a test's direct stdin.close impersonation of the desktop caller.
+        let stop_started = Instant::now();
         runtime.stop();
+        assert!(stop_started.elapsed() < Duration::from_secs(4), "normal stop exceeded its unchanged 3.5s grace + 500ms force/reap bound");
         assert!(runtime.child.lock().unwrap().is_none());
         let phases: Vec<String> = serde_json::from_slice(&std::fs::read(marker).expect("cleanup marker before exit")).unwrap();
         assert_eq!(phases, ["HTTP_CLOSED", "WORKER_DRAIN_STARTED", "WORKER_EXIT_OBSERVED", "DB_CLOSE_CALLBACK", "EXIT"]);
         runtime.stop();
+        assert!(test_started.elapsed() < Duration::from_secs(9), "normal-stop test exceeded its 4s initialization + 4s stop + 1s overhead budget");
     }
 
     #[test]

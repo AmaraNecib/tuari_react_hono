@@ -348,3 +348,56 @@ the Rust parent caller. The fifth Windows failure remains an explicit evidence
 gap pending its instrumented native execution, not a guessed load explanation.
 The four file-adapter corrections and Clippy cleanup also need current-head
 native CI. No local Rust/dependency compilation or full Node group was run.
+
+## Worker-readiness diagnosis after CI run 52979870137
+
+Base is `9f6fd7395439d1041789bc3390e0cddc4e170e57`. Windows CI compiled
+and ran 187 unit tests with 186 passes and only the normal-stop fixture failing.
+The four file-adapter failures are no longer present at that base. Its stderr
+shows Node v22.24.0/libuv 1.51.0 boot and HTTP-listened markers, but not worker
+LIVE. Native status before owned cleanup is still running. The unresolved
+stage is worker bootstrap/readiness, not the fixture path, import graph or
+HTTP binding. This does not establish a production lifetime failure.
+
+The old constructor, retainPortableWorker and events.once(message) calls had
+no intervening await. Worker events are delivered on the parent's event loop,
+so source inspection does not support a missed-message race between those
+synchronous calls. events.once also rejects an error event, but not a clean
+worker exit before the requested message. The fixture now installs explicit
+online/error/exit/message handlers, requires the literal LIVE message, and
+rejects early exit or unexpected messages. Monotonic phase times and inherited
+execArgv distinguish delayed bootstrap, eval failure and successful readiness.
+Production worker tracking, HTTP/worker/DB-close ordering and all timeouts are
+unchanged. A real worker is still required, never a fabricated readiness flag.
+
+One allowed diagnostic under the exact local bundled Node v22.14.0, libuv
+1.49.2, inherited --experimental-strip-types. It observed worker CREATED at
+19.2 ms, ONLINE at 277.8 ms, literal LIVE at 283.4 ms and exit code 0 at
+322.2 ms. The process reached READY and all original cleanup markers, native
+exit 0, 1.689 seconds, under an eight-second outer cap. This does not reproduce
+CI v22.24.0 or prove whether its worker was delayed, errored or exited. No full
+Node group, native compilation or CI rerun followed this diagnostic.
+
+The remaining question is whether that CI worker reaches ONLINE and literal
+LIVE, and at what time, before the unchanged two-second fixture-init deadline.
+A future instrumented native run must answer it before attributing the failure
+to load or changing a timeout.
+
+The parent reviewed and approved a stage-specific test design in this task.
+The native fixture now has a four-second hard initialization budget measured
+from before spawning Node. Real HTTP binding plus literal worker LIVE remain
+required before READY and before calling the real ApiRuntime::stop. Measure
+stop separately and assert it stays below the unchanged 3.5-second grace plus
+500 ms force/reap bound. Assert the complete case stays below nine seconds,
+allowing four seconds initialization, four seconds stop and one second overhead.
+Owned-process cleanup remains bounded on initialization failure.
+
+The ordered HTTP close, actual worker exit, DB-close callback and final exit
+markers remain the independent oracle. The old two seconds mixed cold
+Node/module/HTTP/worker setup with prerequisites of the operation under test;
+they were neither the production fifteen-second startup contract nor its
+3.5-second stop contract. No production timeout changed. This reviewed test
+budget does not establish why CI v22.24.0 missed READY or prove a load cause.
+Only parser/lint checks follow the approved change; the one authorized targeted
+case is not rerun to obtain a green result. Current-head native CI must pass
+before the Windows failure can be called fixed.
