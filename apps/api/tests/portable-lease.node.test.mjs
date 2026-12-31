@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -203,7 +203,7 @@ test("BOUND remains deadline-protected after state initialization", windowsOnly,
   assert.match(attempt.stderr(), /startup timed out/i);
 });
 
-test("production Portable entry fails explicitly without loading application state", windowsOnly, async (t) => {
+test("production Portable entry rejects missing metadata without loading state, bundled-runtime gate", { ...windowsOnly, skip: "Requires bundled Node22 artifact; direct Node TS cannot resolve the production extensionless graph" }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "tuari-disabled-entry-"));
   const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
   const proc = spawn(process.execPath, ["--experimental-strip-types", entry], {
@@ -216,8 +216,29 @@ test("production Portable entry fails explicitly without loading application sta
   const timer = setTimeout(() => proc.kill(), 4500);
   t.after(async () => { clearTimeout(timer); if (proc.exitCode === null && proc.signalCode === null) proc.kill(); await exited; });
   assert.equal((await exited)[0], 1);
-  assert.match(stderr, /Portable startup unavailable: trusted-root validation and two-phase provisioning are not implemented/);
+  assert.match(stderr, /identity/i);
   assert.deepEqual(readdirSync(root), []);
+});
+
+test("EOF retains exclusion through real worker exit and rejects replacement state access", windowsOnly, async (t) => {
+  const owner = child(t, identity(), "drain-on-eof");
+  await owner.leased();
+  await owner.start();
+  owner.proc.stdin.end();
+  const deadline = Date.now() + 1000;
+  while (!existsSync(owner.sentinel + ".draining") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(existsSync(owner.sentinel + ".draining"), true);
+  const blocked = child(t, owner.rootId);
+  blocked.send("GATE");
+  assert.equal((await blocked.exited)[0], 1);
+  assert.equal(existsSync(blocked.sentinel), false);
+  assert.equal(existsSync(owner.sentinel + ".finished"), false);
+  writeFileSync(owner.sentinel + ".release", "release only this fixture worker");
+  assert.equal((await owner.exited)[0], 0);
+  assert.equal(readFileSync(owner.sentinel + ".finished", "utf8"), "worker exit observed before process exit");
+  const replacement = child(t, owner.rootId);
+  await replacement.leased();
+  await replacement.start();
 });
 
 test("noncanonical identity is rejected before lease creation", windowsOnly, async (t) => {

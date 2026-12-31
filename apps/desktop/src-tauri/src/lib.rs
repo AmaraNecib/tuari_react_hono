@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{copy, create_dir_all, read_to_string, remove_file, write, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use crate::update::{UpdateProvider, UpdateStrategy};
@@ -280,8 +280,11 @@ pub mod trust;
 
 #[path = "commands/api_runtime.rs"]
 mod api_runtime;
-#[cfg(target_os = "windows")]
-mod portable_acl;
+mod trusted_portable_root;
+static PORTABLE_ROOT: OnceLock<Arc<trusted_portable_root::TrustedPortableRoot>> = OnceLock::new();
+fn portable_root() -> Result<Arc<trusted_portable_root::TrustedPortableRoot>, String> {
+    PORTABLE_ROOT.get().cloned().ok_or_else(|| "Portable root capability is unavailable before LEASED validation".into())
+}
 #[cfg(test)]
 use api_runtime::{configure_api_child_environment, prepare_api_temp_directory};
 use api_runtime::{ApiRuntime, PortableStartupGuard};
@@ -442,11 +445,8 @@ fn normalize_token(token: &str) -> Option<String> {
 
 fn resolve_desktop_auth_store(app: &AppHandle) -> Result<SecretStore, String> {
     if let Some(data_dir) = resolve_portable_data_dir()? {
-        let secrets_dir = data_dir.join("runtime").join("secrets");
-        create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        restrict_dir_to_owner(&secrets_dir)?;
-        return Ok(SecretStore::file(secrets_dir));
+        let _ = data_dir;
+        return Ok(SecretStore::Portable { root: portable_root()? });
     }
     let _ = app;
     Ok(SecretStore::keyring(DESKTOP_AUTH_SERVICE))
@@ -1595,12 +1595,6 @@ fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
                 "This Portable data folder is already open in another process.".to_string(),
             );
         }
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
-            return Err(format!(
-                "Failed to retain Portable root lock in its API child: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
     }
     #[cfg(windows)]
     {
@@ -1744,6 +1738,7 @@ fn portable_csp_for_port(csp: &str, port: u16) -> Result<String, String> {
             selected.push_str(directive);
             continue;
         }
+        selected.push_str(&body[..body.len() - body.trim_start().len()]);
         selected.push_str(name);
         for source in sources {
             let replacement = if source == loopback_ip {
@@ -1817,6 +1812,7 @@ fn generate_secret(byte_len: usize) -> String {
 enum SecretStore {
     Keyring { service: String },
     File { dir: PathBuf },
+    Portable { root: Arc<trusted_portable_root::TrustedPortableRoot> },
 }
 
 impl SecretStore {
@@ -1834,7 +1830,7 @@ impl SecretStore {
     /// startup to pick between the OS store and the plaintext fallback.
     fn is_usable(&self) -> bool {
         match self {
-            SecretStore::File { .. } => true,
+            SecretStore::File { .. } | SecretStore::Portable { .. } => true,
             SecretStore::Keyring { .. } => self.read("probe").is_ok(),
         }
     }
@@ -1844,14 +1840,16 @@ impl SecretStore {
             SecretStore::Keyring { service } => keyring::Entry::new(service, account).map_err(
                 |error| format!("Failed to open the desktop secrets store: {error}"),
             ),
-            SecretStore::File { .. } => {
+            SecretStore::File { .. } | SecretStore::Portable { .. } => {
                 unreachable!("the plaintext fallback store has no keyring entry")
             }
         }
     }
 
     fn read(&self, account: &str) -> Result<Option<String>, String> {
+        if let SecretStore::Portable { root } = self { return root.read_secret(account); }
         match self {
+            SecretStore::Portable { .. } => unreachable!(),
             SecretStore::Keyring { .. } => match self.entry(account)?.get_password() {
                 Ok(secret) => Ok(Some(secret)),
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -1879,12 +1877,15 @@ impl SecretStore {
                 |error| format!("Failed to store secret '{account}' in the OS store: {error}"),
             ),
             SecretStore::File { dir } => write_secret_file(&dir.join(account), secret),
+            SecretStore::Portable { root } => root.write_secret(account, secret),
         }
     }
 
     /// Delete a secret (no-op when the entry does not exist).
     fn delete(&self, account: &str) -> Result<(), String> {
+        if let SecretStore::Portable { root } = self { return root.delete_secret(account); }
         match self {
+            SecretStore::Portable { .. } => unreachable!(),
             SecretStore::Keyring { .. } => match self.entry(account)?.delete_credential() {
                 Ok(()) => Ok(()),
                 Err(keyring::Error::NoEntry) => Ok(()),
@@ -1908,10 +1909,9 @@ impl SecretStore {
 }
 
 fn write_secret_file(path: &Path, secret: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    return portable_acl::write_secret_file(path, secret);
-
-    #[cfg(not(windows))]
+    // Installed fallback retains its legacy write semantics. Portable never
+    // reaches this adapter; it uses validated same-handle capability writes.
+    if let Some(parent) = path.parent() { create_dir_all(parent).map_err(|e| e.to_string())?; }
     write(path, format!("{secret}\n"))
         .map_err(|error| format!("Failed to write secret file '{}': {error}", path.display()))?;
     #[cfg(unix)]
@@ -1940,7 +1940,8 @@ fn restrict_dir_to_owner(dir: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn restrict_dir_to_owner(dir: &Path) -> Result<(), String> {
-    portable_acl::restrict_dir_to_owner(dir)
+    let _ = dir;
+    Err("Portable permissions require a TrustedPortableRoot capability, not pathname repair".into())
 }
 
 fn load_or_create_secret_file(file_path: &Path, byte_len: usize) -> Result<String, String> {
@@ -1996,6 +1997,13 @@ fn load_or_create_secret(
     byte_len: usize,
     fallback_dir: &Path,
 ) -> Result<String, String> {
+    if let SecretStore::Portable { .. } = store {
+        return match store.read(account)? {
+            Some(value) if is_valid_secret(value.trim(), byte_len) => Ok(value.trim().to_string()),
+            Some(_) => Err(format!("Portable secret '{account}' is malformed; existing value was left unchanged")),
+            None => { let secret = generate_secret(byte_len); store.write(account, &secret)?; Ok(secret) }
+        };
+    }
     let file_path = fallback_dir.join(account);
 
     if matches!(store, SecretStore::File { .. }) {
@@ -2063,7 +2071,9 @@ fn select_secret_store(
 fn resolve_secret_store(app: &AppHandle) -> Result<SecretStore, String> {
     // Decide Portable mode before creating or probing any OS credential entry.
     let portable_data_dir = resolve_portable_data_dir()?;
+    if portable_data_dir.is_some() { return Ok(SecretStore::Portable { root: portable_root()? }); }
     let secrets_dir = resolve_secrets_dir(app)?;
+    create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
     // Only Portable file secrets require a protected filesystem DACL on Windows;
     // installed mode continues to use its existing keyring-first selection.
     #[cfg(unix)]
@@ -2092,7 +2102,7 @@ fn reject_existing_portable_database_without_local_key(
     let Some(database_path) = database_paths.iter().find(|path| path.exists()) else {
         return Ok(());
     };
-    if !matches!(store, SecretStore::File { .. }) {
+    if !matches!(store, SecretStore::File { .. } | SecretStore::Portable { .. }) {
         return Ok(());
     }
 
@@ -2111,41 +2121,18 @@ fn reject_existing_portable_database_without_local_key(
 }
 
 fn load_portable_runtime_secrets(
-    data_dir: &Path,
+    root: &Arc<trusted_portable_root::TrustedPortableRoot>,
     encrypted_database: bool,
 ) -> Result<RuntimeSecrets, String> {
-    let secrets_dir = data_dir.join("runtime").join("secrets");
-    #[cfg(unix)]
-    {
-        create_dir_all(&secrets_dir).map_err(|error| error.to_string())?;
-        restrict_dir_to_owner(&secrets_dir)?;
-    }
-    #[cfg(windows)]
-    restrict_dir_to_owner(&secrets_dir)?;
-
-    let store = SecretStore::file(secrets_dir.clone());
-    let project_dir = data_dir.join("projects").join("default");
-    let database_paths =
-        ["tuari.sqlite", "auth.sqlite", "app.sqlite"].map(|name| project_dir.join(name));
-    reject_existing_portable_database_without_local_key(
-        &store,
-        &database_paths,
-        encrypted_database,
-    )?;
-
-    let better_auth_secret = load_or_create_secret(
-        &store,
-        BETTER_AUTH_SECRET_ACCOUNT,
-        BETTER_AUTH_SECRET_BYTES,
-        &secrets_dir,
-    )?;
-    let app_db_key =
-        load_or_create_secret(&store, APP_DB_KEY_ACCOUNT, APP_DB_KEY_BYTES, &secrets_dir)?;
-
-    Ok(RuntimeSecrets {
-        better_auth_secret,
-        app_db_key,
-    })
+    let data_dir = root.path();
+    let secrets_dir = data_dir.join("runtime/secrets");
+    let store = SecretStore::Portable { root: Arc::clone(root) };
+    let project_dir = data_dir.join("projects/default");
+    let paths = ["tuari.sqlite", "auth.sqlite", "app.sqlite"].map(|name| project_dir.join(name));
+    reject_existing_portable_database_without_local_key(&store, &paths, encrypted_database)?;
+    let better_auth_secret = load_or_create_secret(&store, BETTER_AUTH_SECRET_ACCOUNT, BETTER_AUTH_SECRET_BYTES, &secrets_dir)?;
+    let app_db_key = load_or_create_secret(&store, APP_DB_KEY_ACCOUNT, APP_DB_KEY_BYTES, &secrets_dir)?;
+    Ok(RuntimeSecrets { better_auth_secret, app_db_key })
 }
 
 fn load_runtime_secrets(app: &AppHandle) -> Result<RuntimeSecrets, String> {
@@ -2342,36 +2329,23 @@ fn license_failure_env_map(error: &crate::error::RustCoreError) -> HashMap<Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // This partial redesign must not enter legacy Portable preparation, which
-    // opens profile/license/key/log/DB state before API-owned exclusion. Keep
-    // installed behavior separate until TrustedPortableRoot and provisioning
-    // replace that path. Path selection here reads no application state.
-    if resolve_portable_data_dir()
-        .expect("Failed to determine Portable storage context")
-        .is_some()
-    {
-        panic!("Portable startup unavailable: trusted-root validation and two-phase provisioning are not implemented. Application state was left unchanged.");
-    }
     let mut context = tauri::generate_context!();
     let mut prestarted_portable_guard = None;
     let mut portable_instance_lock = None;
     if let Some(data_dir) = resolve_portable_data_dir()
         .expect("Failed to determine Portable storage context")
     {
-        portable_instance_lock = Some(
-            acquire_portable_instance_lock(&data_dir)
-                .expect("Portable data folder is already active or cannot be locked"),
-        );
-        let profile_dir = portable_profile_dir(&data_dir);
-        #[cfg(unix)]
-        {
-            create_dir_all(&profile_dir).expect("Portable WebView profile directory is not writable");
-            restrict_dir_to_owner(&profile_dir)
-                .expect("Portable WebView profile permissions could not be restricted");
-        }
-        #[cfg(windows)]
-        restrict_dir_to_owner(&profile_dir)
-            .expect("Portable WebView profile ACL could not be secured");
+        let root = Arc::new(trusted_portable_root::TrustedPortableRoot::prepare(&data_dir)
+            .expect("Portable storage is not a trusted local private root"));
+        portable_instance_lock = Some(root.desktop_lock().expect("Portable desktop/API root is already active"));
+        let executable_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .expect("portable executable directory is unavailable");
+        let (child, job, port) = api_runtime::spawn_portable_api_process(&executable_dir, &root, portable_instance_lock.as_ref().expect("desktop lock is owned"))
+            .expect("Portable API failed to start safely");
+        let mut startup =
+            PortableStartupGuard::with_job(child, portable_instance_lock.take(), job);
         #[cfg(target_os = "macos")]
         PORTABLE_WEBVIEW_STORE_ID
             .set(
@@ -2379,14 +2353,6 @@ pub fn run() {
                     .expect("Portable WebView data store identifier is unavailable"),
             )
             .expect("Portable WebView store identifier was initialized more than once");
-        let executable_dir = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_path_buf))
-            .expect("portable executable directory is unavailable");
-        let (child, job, port) = api_runtime::spawn_portable_api_process(&executable_dir, &data_dir)
-            .expect("Portable API failed to start safely");
-        let mut startup =
-            PortableStartupGuard::with_job(child, portable_instance_lock.take(), job);
         RUNTIME_API_PORT
             .set(port)
             .expect("Portable API port was initialized more than once");
@@ -2427,6 +2393,7 @@ pub fn run() {
             if let Some(data_dir) = resolve_portable_data_dir()? {
                 let profile_dir = portable_profile_dir(&data_dir);
                 for window_config in &app.config().app.windows {
+                    app.state::<ApiRuntime>().require_portable_child_alive()?;
                     let mut builder =
                         tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
                             .data_directory(profile_dir.clone());
@@ -2440,6 +2407,7 @@ pub fn run() {
                     builder.build()?;
                 }
             }
+            if PORTABLE_ROOT.get().is_some() { app.state::<ApiRuntime>().require_portable_child_alive()?; }
             app.manage(DesktopAuthRuntimeState {
                 session: Mutex::new(None),
                 persistent_token_store: resolve_desktop_auth_store(app.handle())?,
@@ -2534,7 +2502,6 @@ mod tests {
         encode_secret, has_portable_runtime_layout, is_allowed_desktop_bridge_path,
         is_api_sidecar_command_line, is_sensitive_command_window_allowed, is_valid_secret,
         license_failure_env_map, license_status_for_error, load_or_create_secret,
-        load_portable_runtime_secrets,
         mark_app_ready_if_first, matches_inventory_attachment_download_path,
         matches_inventory_attachment_upload_path, migrate_legacy_secret_file, normalize_token,
         portable_csp_for_port, portable_profile_dir, reject_existing_portable_database_without_local_key,
@@ -3049,6 +3016,7 @@ mod tests {
                 assert_eq!(dir, root.join("runtime").join("secrets"));
             }
             SecretStore::Keyring { .. } => panic!("Portable mode selected the OS keyring"),
+            SecretStore::Portable { .. } => panic!("selection-only fixture must not create a live capability"),
         }
     }
 
@@ -3092,34 +3060,6 @@ mod tests {
         remove_dir_all(second_root).expect("remove second portable root");
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn portable_acl_secures_existing_files_and_rejects_inherited_acl() {
-        let root = unique_temp_dir();
-        create_dir_all(&root).expect("create insecure fixture directory");
-        let secret = root.join("app-db.key");
-        std::fs::write(&secret, "secret\n").expect("write existing secret fixture");
-        assert!(super::portable_acl::verify_owner_only_dacl(&root, true).is_err());
-
-        super::restrict_dir_to_owner(&root).expect("secure Portable directory tree");
-        super::portable_acl::verify_owner_only_dacl(&root, true)
-            .expect("directory DACL must be protected and owner-only");
-        super::portable_acl::verify_owner_only_dacl(&secret, false)
-            .expect("existing secret file DACL must be protected and owner-only");
-        remove_dir_all(root).expect("remove ACL fixture");
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn portable_acl_refuses_a_path_when_secure_creation_is_unavailable() {
-        let root = unique_temp_dir();
-        std::fs::write(&root, "not a directory").expect("create blocking file");
-        let result = super::restrict_dir_to_owner(&root.join("secrets"));
-        assert!(result.is_err(), "an unavailable secure directory must fail closed");
-        assert!(root.is_file());
-        std::fs::remove_file(root).expect("remove ACL fixture");
-    }
-
     #[test]
     fn portable_auth_token_is_stored_under_its_own_root() {
         let root = unique_temp_dir();
@@ -3147,7 +3087,7 @@ mod tests {
         std::fs::write(root.join("runtime"), "not a directory")
             .expect("write runtime path blocker");
 
-        assert!(load_portable_runtime_secrets(&root, false).is_err());
+        assert!(super::trusted_portable_root::TrustedPortableRoot::prepare(&root).is_err());
         assert!(!root.join("better-auth.secret").exists());
         remove_dir_all(root).expect("remove Portable root");
     }

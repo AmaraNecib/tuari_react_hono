@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:net";
 import type { Readable, Writable } from "node:stream";
+import { fstatSync } from "node:fs";
 
 /** Supplied by the desktop's retained, validated filesystem capability. */
 export type PortableIdentity = {
@@ -19,13 +20,14 @@ export type PortableBootstrapOptions = {
 export type PortableSession = {
   /** Announces the retained HTTP socket only after application initialization. */
   announceBound: (port: number) => void;
+  onParentLoss: (shutdown: () => Promise<void>) => void;
 };
 
 const MAX_FRAME_BYTES = 32 * 1024;
 const CONFIG_KEYS = new Set([
   "API_HOST", "API_PORT", "ALLOWED_ORIGINS", "BETTER_AUTH_URL", "BETTER_AUTH_SECRET",
   "AUTH_DB_PATH", "APP_DB_PATH", "APP_DB_KEY", "APP_ATTACHMENTS_ROOT", "APP_BACKUPS_ROOT",
-  "DATABASE_URL", "TUARI_LOGS_DIR", "TUARI_CONFIG_FILE", "TMP", "TEMP", "TMPDIR",
+  "DATABASE_URL", "TUARI_LOGS_DIR", "TUARI_CONFIG_FILE", "TMP", "TEMP", "TMPDIR", "SQLITE_TMPDIR",
   "TUARI_LICENSE_EDITION", "TUARI_LICENSE_FEATURES", "TUARI_LICENSE_MAX_USERS",
   "TUARI_LICENSE_CUSTOMER", "TUARI_LICENSE_EXPIRES_AT", "TUARI_LICENSE_STATUS",
 ]);
@@ -37,6 +39,10 @@ const retainedLeases = new Set<Server>();
 function validateIdentity(identity: PortableIdentity): void {
   // Binary SID revision/subauthority count followed by the exact bounded bytes.
   const { userSidHex, rootId, token } = identity;
+  if (process.platform !== "win32") {
+    if (!/^unix-[0-9]+$/.test(userSidHex) || userSidHex !== `unix-${process.getuid?.()}` || !/^[0-9a-f]{16}-[0-9a-f]{32}$/.test(rootId) || !/^[0-9a-f]{32}$/.test(token)) throw new Error("Portable Unix identity is invalid");
+    return;
+  }
   if (!/^01[0-9a-f]{2}[0-9a-f]{12}(?:[0-9a-f]{8}){1,15}$/.test(userSidHex)) {
     throw new Error("Portable identity has an invalid actual-user SID encoding");
   }
@@ -49,7 +55,14 @@ function validateIdentity(identity: PortableIdentity): void {
 
 async function acquireWindowsLease(identity: PortableIdentity): Promise<void> {
   if (process.platform !== "win32") {
-    throw new Error("Portable Windows lease requires Windows; Unix requires child-scoped inherited flock");
+    const text = process.env.TUARI_PORTABLE_LOCK_FD ?? "";
+    const fd = Number(text);
+    if (!/^[0-9]+$/.test(text) || !Number.isSafeInteger(fd) || fd < 3) throw new Error("Portable inherited flock descriptor is missing");
+    const metadata = fstatSync(fd);
+    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== process.getuid?.() || (metadata.mode & 0o077) !== 0) throw new Error("Portable inherited flock descriptor is unsafe");
+    // Retain this descriptor until exit. Node subprocess spawning closes
+    // unrelated descriptors unless explicitly passed in stdio.
+    return;
   }
   const name = `\\\\.\\pipe\\tuari.pi.v1.${identity.userSidHex}.${identity.rootId}`;
   // This pipe carries no protocol or application data. Node/libuv supplies
@@ -93,6 +106,9 @@ function readConfig(value: unknown): Record<string, string> {
  * TrustedPortableRoot may supply it; this milestone does not implement that.
  */
 export async function startPortableBootstrap(options: PortableBootstrapOptions): Promise<PortableSession> {
+  // Parent death also closes its stderr reader. EPIPE must not bypass the
+  // owned worker/DB drain by becoming an unhandled stream error.
+  process.stderr.on("error", () => {});
   validateIdentity(options.identity);
   const { identity, input, output, timeoutMs = 5000 } = options;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) {
@@ -106,6 +122,7 @@ export async function startPortableBootstrap(options: PortableBootstrapOptions):
   let rejectReady: (reason: Error) => void;
   const ready = new Promise<PortableSession>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   let readyDelivered = false;
+  let shutdown: (() => Promise<void>) | undefined;
   const fail = (error: Error) => {
     if (phase === "failed") return;
     phase = "failed";
@@ -113,7 +130,13 @@ export async function startPortableBootstrap(options: PortableBootstrapOptions):
     input.pause();
     // Diagnostics never include frames, env values or secret bytes.
     if (readyDelivered) {
-      try { process.stderr.write(`${error.message}\n`); } finally { process.exit(1); }
+      try { process.stderr.write(`${error.message}\n`); } catch { /* Exit remains mandatory. */ }
+      if (shutdown) {
+        const force = setTimeout(() => process.exit(1), 5000);
+        void shutdown().then(() => { clearTimeout(force); process.exit(0); }, () => process.exit(1));
+        return;
+      }
+      process.exit(1);
     }
     rejectReady(error);
   };
@@ -146,6 +169,7 @@ export async function startPortableBootstrap(options: PortableBootstrapOptions):
       phase = "running";
       readyDelivered = true;
       resolveReady({
+        onParentLoss(handler) { shutdown = handler; },
         announceBound(port) {
           if (phase !== "running" || !Number.isInteger(port) || port < 1 || port > 65535) {
             fail(new Error("Portable BOUND announcement is invalid or out of phase"));

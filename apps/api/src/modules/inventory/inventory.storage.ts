@@ -86,7 +86,8 @@ export class InventoryAttachmentStorage {
     await mkdir(dirname(absolutePath), { recursive: true })
     await unlink(absolutePath).catch(() => undefined)
     try {
-      await link(objectPath, absolutePath)
+      if (process.env.TUARI_PORTABLE_RUNTIME === "1") await copyFile(objectPath, absolutePath, constants.COPYFILE_EXCL)
+      else await link(objectPath, absolutePath)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (!["EXDEV", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS"].includes(code ?? "")) throw error

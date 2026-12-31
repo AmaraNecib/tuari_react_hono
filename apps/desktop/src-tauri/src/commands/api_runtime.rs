@@ -169,6 +169,11 @@ impl ApiRuntime {
         Ok(())
     }
 
+    pub(super) fn require_portable_child_alive(&self) -> Result<(), String> {
+        let mut child = self.child.lock().map_err(|e| e.to_string())?;
+        portable_child_alive(child.as_mut().ok_or("Owned Portable child is missing")?)
+    }
+
     pub(super) fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
@@ -444,141 +449,195 @@ fn initialize_license_for_api(
     result
 }
 
-fn parse_portable_bound_announcement(line: &str, expected_token: &str) -> Option<u16> {
-    let (port, token) = line
-        .strip_prefix("TUARI_PORTABLE_BOUND_PORT=")?
-        .split_once(':')?;
-    if token != expected_token {
-        return None;
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableAnnouncement {
+    version: u8,
+    #[serde(rename = "type")]
+    kind: String,
+    token: String,
+    #[serde(rename = "rootId")]
+    root_id: String,
+    port: Option<u16>,
+}
+
+fn portable_announcement(line: &str, token: &str, root_id: &str) -> Result<Option<PortableAnnouncement>, String> {
+    let Some(json) = line.strip_prefix("TUARI_PORTABLE/1 ") else { return Ok(None); };
+    let frame: PortableAnnouncement = serde_json::from_str(json).map_err(|_| "Malformed Portable announcement")?;
+    if frame.version != 1 || frame.token != token || frame.root_id != root_id ||
+        !matches!(frame.kind.as_str(), "LEASED" | "BOUND") ||
+        (frame.kind == "LEASED" && frame.port.is_some()) ||
+        (frame.kind == "BOUND" && !frame.port.is_some_and(|port| port != 0)) {
+        return Err("Portable announcement version/token/root/type/port mismatch".into());
     }
-    port.parse::<u16>().ok().filter(|port| *port != 0)
+    Ok(Some(frame))
+}
+
+fn portable_frame(kind: &str, token: &str, root_id: &str, env: Option<&std::collections::HashMap<String, String>>) -> Result<Vec<u8>, String> {
+    let mut value = serde_json::json!({ "version": 1, "type": kind, "token": token, "rootId": root_id });
+    if let Some(env) = env { value["env"] = serde_json::to_value(env).map_err(|e| e.to_string())?; }
+    let mut bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    if bytes.len() > 30 * 1024 { return Err("Portable provisioning exceeds the 30KiB frame budget".into()); }
+    Ok(bytes)
+}
+
+fn portable_child_alive(child: &mut Child) -> Result<(), String> {
+    match child.try_wait().map_err(|e| e.to_string())? {
+        None => Ok(()),
+        Some(status) => Err(format!("Owned Portable API exited during provisioning: {status}")),
+    }
+}
+
+#[cfg(unix)]
+fn configure_portable_lock_inheritance(command: &mut Command, lock: &std::fs::File) -> Result<std::fs::File, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    let source = lock.as_raw_fd();
+    let reserved = unsafe { libc::fcntl(source, libc::F_DUPFD_CLOEXEC, 200) };
+    if reserved < 0 { return Err(format!("Cannot reserve child Portable flock fd: {}", std::io::Error::last_os_error())); }
+    let slot = unsafe { std::fs::File::from_raw_fd(reserved) };
+    command.env("TUARI_PORTABLE_LOCK_FD", reserved.to_string());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(source, reserved) < 0 || libc::fcntl(reserved, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(slot)
 }
 
 pub(super) fn spawn_portable_api_process(
     executable_dir: &Path,
-    data_dir: &Path,
+    root: &std::sync::Arc<super::trusted_portable_root::TrustedPortableRoot>,
+    desktop_lock: &std::fs::File,
 ) -> Result<(Child, Option<PortableChildJob>, u16), String> {
-    let license = initialize_license_for_api(data_dir);
-    let encrypted_database = license
-        .as_ref()
-        .map_or(true, |manager| manager.has_feature("encrypted_db"));
-    let runtime_secrets = super::load_portable_runtime_secrets(data_dir, encrypted_database)?;
-    let project_dir = data_dir.join("projects").join("default");
-    let logs_dir = data_dir.join("logs");
-    create_dir_all(&project_dir).map_err(|error| error.to_string())?;
-    create_dir_all(&logs_dir).map_err(|error| error.to_string())?;
-    let database_path = project_dir.join("tuari.sqlite");
-    super::migrate_legacy_db_if_needed(&database_path, &project_dir.join("auth.sqlite"))?;
-    super::migrate_legacy_db_if_needed(&database_path, &project_dir.join("app.sqlite"))?;
-    super::ensure_file_exists(&database_path)?;
-    let log_path = logs_dir.join("api-server.log");
-    let attachments_root = super::resolve_attachments_root(&database_path);
-    let temp_dir = prepare_api_temp_directory(&data_dir.join("runtime"))?;
     let runtime_dir = api_runtime_dir(executable_dir);
-    let node_name = if cfg!(target_os = "windows") {
-        "node.exe"
-    } else {
-        "node"
-    };
-    let node_path = executable_dir.join("bin").join(node_name);
-    let sidecar_path = api_sidecar_entry_path(&runtime_dir);
+    let node_path = executable_dir.join("bin").join(if cfg!(windows) { "node.exe" } else { "node" });
     let mut command = Command::new(node_path);
-    command.arg(strip_windows_extended_path_prefix(
-        &sidecar_path.to_string_lossy(),
-    ));
-    command.current_dir(&runtime_dir);
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
-    configure_api_child_environment(&mut command, false, &temp_dir);
-    let startup_token = super::generate_secret(16);
-    command.stdin(Stdio::piped());
-    let lifetime_job = PortableChildJob::new()?;
-    command
-        .env("API_HOST", API_HOST)
-        .env("API_PORT", "0")
-        .env("TUARI_PORTABLE_RUNTIME", "1")
-        .env("TUARI_PORTABLE_STARTUP_TOKEN", &startup_token)
-        .env("ALLOWED_ORIGINS", ALLOWED_ORIGINS)
-        .env("BETTER_AUTH_URL", format!("http://{API_HOST}"))
-        .env("BETTER_AUTH_SECRET", runtime_secrets.better_auth_secret)
-        .env("AUTH_DB_PATH", database_path.as_os_str())
-        .env("APP_DB_PATH", database_path.as_os_str())
-        .env("APP_ATTACHMENTS_ROOT", attachments_root.as_os_str())
-        .env("APP_BACKUPS_ROOT", data_dir.join("backups"))
-        .env("DATABASE_URL", to_sqlite_url(&database_path))
-        .env("TUARI_LOGS_DIR", &logs_dir)
-        .env("TUARI_CONFIG_FILE", data_dir.join("config.json"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    match license {
-        Ok(manager) => {
-            for (key, value) in manager.to_env_map() {
-                command.env(key, value);
-            }
-            if manager.has_feature("encrypted_db") {
-                command.env("APP_DB_KEY", runtime_secrets.app_db_key);
-            }
-        }
-        Err(error) => {
-            for (key, value) in license_failure_env_map(&error) {
-                command.env(key, value);
-            }
-        }
+    command.arg(strip_windows_extended_path_prefix(&api_sidecar_entry_path(&runtime_dir).to_string_lossy()));
+    command.current_dir(&runtime_dir).env_clear();
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW);
+        if let Some(value) = std::env::var_os("SystemRoot") { command.env("SystemRoot", value); }
     }
+    let token = super::generate_secret(16);
+    let root_id = root.id().to_string();
+    command.env("TUARI_PORTABLE_RUNTIME", "1")
+        .env("TUARI_PORTABLE_STARTUP_TOKEN", &token)
+        .env("TUARI_PORTABLE_ROOT_ID", &root_id)
+        .env("TUARI_PORTABLE_USER", root.lease_user()?)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let child = command
-        .spawn()
-        .map_err(|error| format!("Failed to launch Portable API process: {error}"))?;
+    // Reserve a CLOEXEC duplicate in the parent. Only the owned API exec gets
+    // its CLOEXEC cleared, inside pre_exec. Unrelated spawns cannot retain it.
+    #[cfg(unix)]
+    let inherited_slot = configure_portable_lock_inheritance(&mut command, desktop_lock)?;
+    #[cfg(windows)]
+    let _ = desktop_lock;
+    let job = PortableChildJob::new()?;
+    let child = command.spawn().map_err(|e| format!("Cannot spawn sterile Portable API: {e}"))?;
+    #[cfg(unix)]
+    drop(inherited_slot);
     let mut startup = PortableStartupGuard::new(child, None);
-    startup.contain_child(lifetime_job)?;
-    startup
-        .child_mut()
-        .stdin
-        .take()
-        .ok_or("Portable API stdin was not piped")?
-        .write_all(&[1])
-        .map_err(|error| format!("Failed to release Portable API startup gate: {error}"))?;
-    let stdout = startup
-        .child_mut()
-        .stdout
-        .take()
-        .ok_or("Portable API stdout was not piped")?;
-    let (sender, receiver) = mpsc::channel();
+    startup.contain_child(job)?;
+    let stdout = startup.child_mut().stdout.take().ok_or("Portable stdout was not piped")?;
+    let (sender, receiver) = mpsc::sync_channel(4);
+    let announced_token = token.clone();
+    let announced_root = root_id.clone();
     std::thread::spawn(move || {
-        let mut announced = false;
-        for line in BufReader::new(stdout).lines().flatten() {
-            if !announced {
-                if let Some(port) = parse_portable_bound_announcement(&line, &startup_token) {
-                    announced = true;
-                    let _ = sender.send(port);
-                }
+        let mut reader = BufReader::new(stdout);
+        let mut total = 0usize;
+        let mut bound = false;
+        loop {
+            let mut bytes = Vec::new();
+            let read = std::io::BufRead::read_until(&mut std::io::Read::take(&mut reader, 8193), b'\n', &mut bytes);
+            match read {
+                Ok(0) | Err(_) => { let _ = sender.send(Err("Portable stdout closed before startup completed".to_string())); break; }
+                Ok(_) => {}
+            }
+            if bound { continue; }
+            total += bytes.len();
+            if bytes.len() > 8192 || total > 65536 {
+                let _ = sender.send(Err("Portable stdout exceeded startup byte budget".to_string())); break;
+            }
+            let line = match std::str::from_utf8(&bytes) {
+                Ok(value) => value.trim_end_matches(['\r', '\n']),
+                Err(_) => { let _ = sender.send(Err("Portable stdout is not UTF-8".to_string())); break; }
+            };
+            match portable_announcement(line, &announced_token, &announced_root) {
+                Ok(Some(frame)) => { bound = frame.kind == "BOUND"; if sender.send(Ok(frame)).is_err() { break; } }
+                Ok(None) => {}
+                Err(error) => { let _ = sender.send(Err(error)); break; }
             }
         }
     });
     if let Some(mut stderr) = startup.child_mut().stderr.take() {
         std::thread::spawn(move || {
-            let mut buffer = [0_u8; 8192];
-            loop {
-                match stderr.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(size) => crate::event_sink::emit(
-                        "error",
-                        "API stderr",
-                        Some(String::from_utf8_lossy(&buffer[..size]).into_owned()),
-                    ),
-                }
+            let mut buffer = [0u8; 8192];
+            while let Ok(size) = stderr.read(&mut buffer) {
+                if size == 0 { break; }
+                // No local log state is opened before LEASED.
+                eprintln!("Portable API: {}", String::from_utf8_lossy(&buffer[..size]));
             }
         });
     }
-    let port = receiver
-        .recv_timeout(API_STARTUP_TIMEOUT)
-        .map_err(|error| {
-            format!("Portable API did not announce its bound loopback port: {error}")
-        })?;
-    ensure_ready(startup.child_mut(), |child| {
-        wait_for_api_ready(child, &log_path, port)
-    })?;
+    startup.child_mut().stdin.as_mut().ok_or("Portable stdin missing")?
+        .write_all(&portable_frame("GATE", &token, &root_id, None)?).map_err(|e| e.to_string())?;
+    let leased = receiver.recv_timeout(API_STARTUP_TIMEOUT).map_err(|_| "Portable LEASED deadline/EOF")??;
+    if leased.kind != "LEASED" { return Err("Portable child did not acquire its own lease first".into()); }
+    portable_child_alive(startup.child_mut())?;
+
+    // All application state preparation is after exact owned-child LEASED.
+    root.prepare_state()?;
+    portable_child_alive(startup.child_mut())?;
+    super::PORTABLE_ROOT.set(std::sync::Arc::clone(root)).map_err(|_| "Portable root already installed")?;
+    let data_dir = root.path();
+    let license = initialize_license_for_api(data_dir);
+    portable_child_alive(startup.child_mut())?;
+    let encrypted = license.as_ref().map_or(true, |manager| manager.has_feature("encrypted_db"));
+    let secrets = super::load_portable_runtime_secrets(root, encrypted)?;
+    portable_child_alive(startup.child_mut())?;
+    let database_path = data_dir.join("projects/default/tuari.sqlite");
+    if !database_path.exists() && ["auth.sqlite", "app.sqlite"].iter().any(|name| data_dir.join("projects/default").join(name).exists()) {
+        return Err("Portable legacy database requires an explicit supported migration; no files were moved".into());
+    }
+    let text_path = |path: &Path| strip_windows_extended_path_prefix(&path.to_string_lossy());
+    let temp = data_dir.join("runtime/temp");
+    let mut env = std::collections::HashMap::from([
+        ("API_HOST".into(), API_HOST.into()), ("API_PORT".into(), "0".into()),
+        ("ALLOWED_ORIGINS".into(), ALLOWED_ORIGINS.into()),
+        ("BETTER_AUTH_URL".into(), format!("http://{API_HOST}")),
+        ("BETTER_AUTH_SECRET".into(), secrets.better_auth_secret),
+        ("APP_DB_KEY".into(), if encrypted { secrets.app_db_key.clone() } else { String::new() }),
+        ("AUTH_DB_PATH".into(), text_path(&database_path)), ("APP_DB_PATH".into(), text_path(&database_path)),
+        ("APP_ATTACHMENTS_ROOT".into(), text_path(&resolve_attachments_root(&database_path))),
+        ("APP_BACKUPS_ROOT".into(), text_path(&data_dir.join("backups"))),
+        ("DATABASE_URL".into(), to_sqlite_url(&database_path)),
+        ("TUARI_LOGS_DIR".into(), text_path(&data_dir.join("logs"))),
+        ("TUARI_CONFIG_FILE".into(), text_path(&data_dir.join("config.json"))),
+        ("TEMP".into(), text_path(&temp)), ("TMP".into(), text_path(&temp)), ("SQLITE_TMPDIR".into(), text_path(&temp)),
+    ]);
+    match license {
+        Ok(manager) => {
+            env.extend(manager.to_env_map());
+            if encrypted { env.insert("APP_DB_KEY".into(), secrets.app_db_key); }
+        }
+        Err(error) => env.extend(license_failure_env_map(&error)),
+    }
+    portable_child_alive(startup.child_mut())?;
+    let config_frame = portable_frame("CONFIG", &token, &root_id, Some(&env))?;
+    let start_frame = portable_frame("START", &token, &root_id, None)?;
+    let stdin = startup.child_mut().stdin.as_mut().ok_or("Portable stdin missing")?;
+    stdin.write_all(&config_frame).and_then(|_| stdin.write_all(&start_frame)).map_err(|e| e.to_string())?;
+    let bound = receiver.recv_timeout(API_STARTUP_TIMEOUT).map_err(|_| "Portable BOUND deadline/EOF")??;
+    if bound.kind != "BOUND" { return Err("Portable child repeated LEASED instead of BOUND".into()); }
+    let port = bound.port.ok_or("Portable BOUND has no port")?;
+    portable_child_alive(startup.child_mut())?;
+    ensure_ready(startup.child_mut(), |child| wait_for_api_ready(child, &data_dir.join("logs"), port))?;
     let (child, job) = startup.release_child();
     Ok((child, job, port))
 }
@@ -703,32 +762,18 @@ fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::remove_dir_all;
 
     #[test]
-    fn portable_bound_announcement_requires_the_owned_startup_token() {
+    fn portable_announcements_require_exact_root_token_version_and_nonzero_port() {
         let token = "8b26a1d5c0e7493fa2e1c6d7049b358f";
-        assert_eq!(
-            parse_portable_bound_announcement(
-                &format!("TUARI_PORTABLE_BOUND_PORT=49321:{token}"),
-                token,
-            ),
-            Some(49321),
-        );
-        assert_eq!(
-            parse_portable_bound_announcement("TUARI_PORTABLE_BOUND_PORT=49321:wrong-token", token,),
-            None,
-        );
-        assert_eq!(
-            parse_portable_bound_announcement("log TUARI_PORTABLE_BOUND_PORT=49321", token),
-            None,
-        );
-        assert_eq!(
-            parse_portable_bound_announcement(
-                &format!("TUARI_PORTABLE_BOUND_PORT=0:{token}"),
-                token,
-            ),
-            None,
-        );
+        let root = "0000000000000001-00000000000000000000000000000002";
+        let line = format!("TUARI_PORTABLE/1 {{\"version\":1,\"type\":\"BOUND\",\"token\":\"{token}\",\"rootId\":\"{root}\",\"port\":49321}}");
+        assert_eq!(portable_announcement(&line, token, root).unwrap().unwrap().port, Some(49321));
+        assert!(portable_announcement(&line, "wrong-token", root).is_err());
+        assert!(portable_announcement(&line, token, "wrong-root").is_err());
+        assert!(portable_announcement(&line.replace("49321", "0"), token, root).is_err());
+        assert!(portable_announcement(&line.replace("\"version\":1", "\"version\":2"), token, root).is_err());
     }
 
     #[test]
@@ -773,13 +818,29 @@ mod tests {
         assert!(events.iter().any(|e| e["message"] == "license validation failed" && e["severity"] == "error"));
         std::fs::remove_dir_all(root).unwrap();
     }
-    fn child() -> Child {
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "commands::api_runtime::tests::sleeping_child", "--nocapture"])
+    fn child() -> Child { child_with_lock(None) }
+
+    fn child_with_lock(lock: Option<&std::fs::File>) -> Child {
+        let marker = std::env::temp_dir().join(format!("tuari-helper-started-{}", rand::random::<u64>()));
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "api_runtime::tests::sleeping_child", "--nocapture"])
             .env("TUARI_LIFECYCLE_TEST_CHILD", "1")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap()
+            .env("TUARI_LIFECYCLE_STARTED_FILE", &marker)
+            .stdout(Stdio::piped());
+        #[cfg(unix)]
+        let slot = lock.map(|file| configure_portable_lock_inheritance(&mut command, file).unwrap());
+        #[cfg(windows)]
+        let _ = lock;
+        let mut child = command.spawn().unwrap();
+        #[cfg(unix)]
+        drop(slot);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !marker.exists() && child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        if !marker.exists() { stop_child_process(&mut child); panic!("exact helper did not publish its real startup handshake"); }
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "api_runtime::tests::sleeping_child");
+        child
     }
 
     fn assert_stopped(child: &mut Child) {
@@ -799,9 +860,10 @@ mod tests {
     #[test]
     fn sleeping_child() {
         if std::env::var_os("TUARI_LIFECYCLE_TEST_CHILD").is_some() {
+            if let Some(path) = std::env::var_os("TUARI_LIFECYCLE_STARTED_FILE") { std::fs::write(path, "api_runtime::tests::sleeping_child").unwrap(); }
             println!("TUARI_CHILD_STARTED");
             std::io::stdout().flush().unwrap();
-            sleep(Duration::from_secs(30));
+            sleep(Duration::from_secs(5));
         }
     }
 
@@ -814,9 +876,9 @@ mod tests {
         let root = PathBuf::from(root);
         let pid_file = PathBuf::from(std::env::var_os("TUARI_LOCK_TEST_PID_FILE").unwrap());
         let _lock = crate::acquire_portable_instance_lock(&root).expect("helper owns root lock");
-        let child = child();
+        let child = child_with_lock(Some(&_lock));
         std::fs::write(pid_file, child.id().to_string()).expect("publish inherited-lock child pid");
-        sleep(Duration::from_secs(30));
+        sleep(Duration::from_secs(5));
     }
 
     #[cfg(unix)]
@@ -826,7 +888,7 @@ mod tests {
         let pid_file = root.join("owned-child.pid");
         create_dir_all(&root).unwrap();
         let mut owner = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "commands::api_runtime::tests::sleeping_inherited_lock_owner", "--nocapture"])
+            .args(["--exact", "api_runtime::tests::sleeping_inherited_lock_owner", "--nocapture"])
             .env("TUARI_LOCK_TEST_ROOT", &root)
             .env("TUARI_LOCK_TEST_PID_FILE", &pid_file)
             .stdout(Stdio::null())
@@ -872,24 +934,28 @@ mod tests {
         let stdout = child.stdout.take().unwrap();
         let mut reader = BufReader::new(stdout);
         let mut started = String::new();
-        reader.read_line(&mut started).expect("read child startup");
-        assert!(started.contains("TUARI_CHILD_STARTED"));
+        for _ in 0..8 {
+            assert_ne!(reader.read_line(&mut started).expect("read child startup"), 0);
+            if started.contains("TUARI_CHILD_STARTED") { break; }
+            started.clear();
+        }
+        assert!(started.contains("TUARI_CHILD_STARTED"), "helper did not run its matched test");
         std::fs::write(pid_file, child.id().to_string()).expect("publish owned child pid");
-        sleep(Duration::from_secs(30));
+        sleep(Duration::from_secs(5));
     }
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn abrupt_parent_death_kills_api_child_before_root_relaunch() {
+    fn abrupt_parent_death_eventually_reaps_job_child_not_an_exclusion_oracle() {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 
-        let root = unique_temp_dir();
+        let root = std::env::temp_dir().join(format!("tuari-job-owner-{}", rand::random::<u64>()));
         let pid_file = root.join("owned-child.pid");
         create_dir_all(&root).unwrap();
         let mut owner = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "commands::api_runtime::tests::sleeping_job_owner", "--nocapture"])
+            .args(["--exact", "api_runtime::tests::sleeping_job_owner", "--nocapture"])
             .env("TUARI_JOB_TEST_ROOT", &root)
             .env("TUARI_JOB_TEST_PID_FILE", &pid_file)
             .creation_flags(CREATE_NO_WINDOW)
@@ -902,10 +968,10 @@ mod tests {
         }
         assert!(pid_file.exists(), "job owner did not publish its owned child");
         let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
-        assert!(acquire_portable_instance_lock(&root).is_err(), "root lock must stay held while parent lives");
+        assert!(crate::acquire_portable_instance_lock(&root).is_err(), "root lock must stay held while parent lives");
         owner.kill().expect("terminate exact helper parent");
         owner.wait().expect("reap helper parent");
-        let _reopened_lock = acquire_portable_instance_lock(&root)
+        let _reopened_lock = crate::acquire_portable_instance_lock(&root)
             .expect("relaunch should acquire the released root lock");
 
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
@@ -930,7 +996,7 @@ mod tests {
     #[test]
     fn exited_child_is_not_ready_even_when_health_succeeds() {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "commands::api_runtime::tests::sleeping_child"])
+            .args(["--exact", "api_runtime::tests::sleeping_child"])
             .env_remove("TUARI_LIFECYCLE_TEST_CHILD")
             .stdout(Stdio::null())
             .spawn().unwrap();
