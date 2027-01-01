@@ -2,6 +2,8 @@
 use super::*;
 #[path = "portable_aap_control.rs"]
 mod aap_control;
+#[path = "portable_probe_status.rs"]
+mod probe_status;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
@@ -845,6 +847,14 @@ fn run_probe(
     let probe_deadline = deadline.min(probe_started + Duration::from_secs(8));
     let context = (identity_index as u32) * 2 + u32::from(capability.is_some());
     let identity = &coordinator.identities[identity_index];
+    let mut diagnostic_status =
+        if identity_index == 0 && capability.is_none() && behavior == "matrix" {
+            Some(as_identity(identity, || {
+                probe_status::Observation::create(base, identity.sid_ptr())
+            })?)
+        } else {
+            None
+        };
     let source_token = identity.token()?;
     super::privileges::require_probe_privileges_disabled(source_token)?;
     let mut readiness = if behavior == "timeout" {
@@ -929,6 +939,9 @@ fn run_probe(
             })?,
         ),
     ]);
+    if let Some(status) = &diagnostic_status {
+        status.environment(&mut variables);
+    }
     if let Some(ready) = &readiness {
         variables.insert(
             "TUARI_CAPABILITY_READY_PATH",
@@ -1079,6 +1092,9 @@ fn run_probe(
         return Ok(());
     }
     if outcome == ProbeWait::TimedOut {
+        if let Some(status) = &mut diagnostic_status {
+            status.snapshot(info.dwProcessId);
+        }
         return Err(Failure {
             operation: "bounded probe timeout",
             native: 258,
@@ -1226,6 +1242,8 @@ fn capability_open_probe() {
     if !hosted_opt_in() || std::env::var("TUARI_CAPABILITY_PROBE").as_deref() != Ok("1") {
         panic!("probe opt-in missing");
     }
+    let mut diagnostic_status = probe_status::Writer::optional();
+    probe_status::mark(&mut diagnostic_status, 1);
     let result = (|| -> Result<()> {
         let mut raw = std::ptr::null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
@@ -1270,6 +1288,7 @@ fn capability_open_probe() {
             None
         };
         inspect_probe_token(&token, user, sandbox, sandbox.then_some(cap))?;
+        probe_status::mark(&mut diagnostic_status, 2);
         let control =
             PathBuf::from(std::env::var_os("TUARI_CAPABILITY_CONTROL").ok_or(Failure {
                 operation: "probe control path",
@@ -1280,6 +1299,7 @@ fn capability_open_probe() {
             native: 0,
         })?);
         open_matrix(&control, true)?;
+        probe_status::mark(&mut diagnostic_status, 3);
         if std::env::var("TUARI_AAP_READ").as_deref() == Ok("1") {
             aap_control::observe(
                 control.parent().ok_or(Failure {
@@ -1289,6 +1309,7 @@ fn capability_open_probe() {
                 sandbox,
             )?;
         }
+        probe_status::mark(&mut diagnostic_status, 4);
         open_matrix(
             &target.parent().ok_or(Failure {
                 operation: "probe target directory",
@@ -1300,9 +1321,13 @@ fn capability_open_probe() {
             &target,
             std::env::var("TUARI_CAPABILITY_ALLOW").as_deref() == Ok("1"),
         )?;
+        probe_status::mark(&mut diagnostic_status, 5);
         Ok(())
     })();
     if let Err(error) = result {
+        if let Some(status) = &mut diagnostic_status {
+            status.fail(error.native);
+        }
         panic!(
             "kernel probe operation={} native={}",
             error.operation, error.native
@@ -1311,7 +1336,10 @@ fn capability_open_probe() {
     // Distinct from test-harness zero (which could mean an empty filter).
     // Parent owns all persistent state; OS process exit closes probe-only handles.
     match std::env::var("TUARI_CAPABILITY_BEHAVIOR").as_deref() {
-        Ok("matrix") => std::process::exit(77),
+        Ok("matrix") => {
+            probe_status::mark(&mut diagnostic_status, 6);
+            std::process::exit(77)
+        }
         Ok("exit") => std::process::exit(88),
         Ok("timeout") => {
             signal_post_open_readiness().expect("post-open owned-child readiness");

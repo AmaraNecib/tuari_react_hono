@@ -133,6 +133,22 @@ test('parent wait diagnostics distinguish zero budget and actual wait errors wit
   assert.doesNotMatch(probe, /remaining == 0 \|\| waited != WAIT_OBJECT_0/);
 });
 
+test('diagnostic stages are first ordinary matrix only and snapshot precedes failed return cleanup', () => {
+  const status = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_probe_status.rs', import.meta.url), 'utf8');
+  assert.match(source, /identity_index == 0 && capability.is_none\(\) && behavior == "matrix"/);
+  assert.match(source, /as_identity\(identity, \|\|/);
+  const failedWait = source.slice(source.indexOf('if outcome == ProbeWait::TimedOut {'));
+  assert.ok(failedWait.indexOf('status.snapshot(info.dwProcessId)') < failedWait.indexOf('return Err'));
+  assert.match(status, /const SLOT: usize = 64/);
+  assert.match(status, /const LIMIT: usize = 7 \* SLOT/);
+  assert.match(status, /Readiness::create\(base, owner\)/);
+  assert.match(status, /file.take\(\(LIMIT \+ 1\) as u64\)/);
+  assert.match(status, /CAPABILITY_CHILD_STAGE status=UNKNOWN/);
+  assert.match(status, /fn actual_record_writer_and_parser_reject_partial_stale_wrong_and_excess_data/);
+  assert.doesNotMatch(status, /std::thread::sleep|println!\("CAPABILITY_KERNEL|process::exit|AdjustTokenPrivileges/);
+  for (const stage of [1, 2, 3, 4, 5, 6]) assert.ok(source.includes(`probe_status::mark(&mut diagnostic_status, ${stage})`));
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
