@@ -5,7 +5,7 @@ const file = 'apps/desktop/src-tauri/src/commands/api_runtime.rs';
 const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
 test('fixture publication closes exclusive staging before kernel no-replace rename', () => {
-  const publish = source.slice(source.indexOf('fn publish_helper_marker_with'), source.indexOf('fn marker_observation'));
+  const publish = source.slice(source.indexOf('fn publish_helper_marker_file'), source.indexOf('fn marker_observation'));
   assert.match(publish, /create_new\(true\)/);
   assert.ok(publish.indexOf('file.write_all(') < publish.indexOf('drop(file)'));
   assert.ok(publish.indexOf('drop(file)') < publish.indexOf('before_publish('));
@@ -15,6 +15,10 @@ test('fixture publication closes exclusive staging before kernel no-replace rena
   assert.match(source, /libc::RENAME_EXCL/);
   assert.match(source, /helper_marker_is_invisible_until_completed_atomic_publication/);
   assert.match(source, /helper_marker_publication_never_overwrites_existing_paths/);
+  assert.match(source, /helper_publication_failure_and_panic_remove_only_owned_staging/);
+  assert.match(source, /parent_failure_guard_removes_owned_final_but_preserves_collision/);
+  assert.match(source, /if self.matches\(path\)/);
+  assert.match(source, /TUARI_LIFECYCLE_MARKER_ID/);
 });
 
 test('every initialization error or assertion panic cleans only its passed child', () => {

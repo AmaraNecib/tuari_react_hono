@@ -962,16 +962,49 @@ mod tests {
             Ok(())
         }
     }
-    fn publish_helper_marker_with(marker: &Path, before_publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
-        let pending = marker.with_extension("pending");
-        // Exclusive sibling staging and kernel no-replace publication refuse both
-        // existing paths. The final name never exposes a partially written record.
-        let mut file = OpenOptions::new().create_new(true).write(true).open(&pending)?;
-        file.write_all(HELPER_STARTUP_CONTENT.as_bytes())?;
-        file.flush()?;
+    fn marker_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; let metadata = file.metadata()?; Ok((metadata.dev(), metadata.ino())) }
+        #[cfg(windows)] {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 { return Err(std::io::Error::last_os_error()); }
+            Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+        }
+    }
+    struct MarkerCleanup { pending: PathBuf, published: PathBuf, identity: (u64, u64), armed: bool }
+    impl MarkerCleanup {
+        fn created(file: &std::fs::File, marker: &Path) -> std::io::Result<Self> {
+            Ok(Self { pending: marker.with_extension("pending"), published: marker.into(), identity: marker_identity(file)?, armed: true })
+        }
+        fn matches(&self, path: &Path) -> bool {
+            if std::fs::symlink_metadata(path).map(|metadata| !metadata.is_file() || metadata.file_type().is_symlink()).unwrap_or(true) { return false; }
+            std::fs::File::open(path).and_then(|file| marker_identity(&file)).map(|identity| identity == self.identity).unwrap_or(false)
+        }
+    }
+    impl Drop for MarkerCleanup {
+        fn drop(&mut self) {
+            if self.armed { for path in [&self.pending, &self.published] { if self.matches(path) { let _ = std::fs::remove_file(path); } } }
+        }
+    }
+    fn publish_helper_marker_file(marker: &Path, mut file: std::fs::File, mut cleanup: MarkerCleanup, before_publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        // File drops before the cleanup guard on error/panic, including Windows.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            file.write_all(HELPER_STARTUP_CONTENT.as_bytes())?;
+            file.flush()?;
+            Ok::<_, std::io::Error>(())
+        }));
         drop(file);
-        before_publish(&pending, marker)?;
-        rename_marker_no_replace(&pending, marker)
+        match result { Ok(result) => result?, Err(payload) => std::panic::resume_unwind(payload) }
+        before_publish(&cleanup.pending, marker)?;
+        rename_marker_no_replace(&cleanup.pending, marker)?;
+        cleanup.armed = false; // Successful publication transfers cleanup to parent/caller.
+        Ok(())
+    }
+    fn publish_helper_marker_with(marker: &Path, before_publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending"))?;
+        let cleanup = MarkerCleanup::created(&file, marker)?;
+        publish_helper_marker_file(marker, file, cleanup, before_publish)
     }
     fn marker_observation(read: std::io::Result<String>) -> Result<Option<String>, String> {
         match read {
@@ -1016,10 +1049,51 @@ mod tests {
             std::fs::write(&existing, b"do-not-adopt-or-overwrite").unwrap();
             assert!(publish_helper_marker_with(&marker, |_, _| Ok(())).is_err());
             assert_eq!(std::fs::read_to_string(&existing).unwrap(), "do-not-adopt-or-overwrite");
-            if !existing_pending { std::fs::remove_file(marker.with_extension("pending")).unwrap(); }
+            if !existing_pending { assert!(!marker.with_extension("pending").exists()); }
             std::fs::remove_file(existing).unwrap();
             std::fs::remove_dir(root).unwrap();
         }
+    }
+    #[test]
+    fn helper_publication_failure_and_panic_remove_only_owned_staging() {
+        let root = std::env::temp_dir().join(format!("tuari-marker-guard-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("ready");
+        let result = std::panic::catch_unwind(|| publish_helper_marker_with(&marker, |_, _| panic!("injected publication panic")));
+        assert!(result.is_err());
+        assert!(!marker.with_extension("pending").exists());
+        let original = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
+        let cleanup = MarkerCleanup::created(&original, &marker).unwrap(); drop(original);
+        let read_only = std::fs::File::open(marker.with_extension("pending")).unwrap();
+        assert!(publish_helper_marker_file(&marker, read_only, cleanup, |_, _| Ok(())).is_err());
+        assert!(!marker.with_extension("pending").exists());
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn parent_failure_guard_removes_owned_final_but_preserves_collision() {
+        let root = std::env::temp_dir().join(format!("tuari-parent-marker-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("ready");
+        for panic_case in [false, true] {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
+                let _owned = MarkerCleanup::created(&file, &marker).unwrap(); drop(file);
+                rename_marker_no_replace(&marker.with_extension("pending"), &marker).unwrap();
+                initialize_helper_with(&mut (), |_| {
+                    if panic_case { assert_eq!(String::new(), HELPER_STARTUP_CONTENT); }
+                    Err("injected parent marker read error".into())
+                }, |_| {})
+            }));
+            assert!(outcome.is_err() || outcome.unwrap().is_err());
+            assert!(!marker.exists());
+        }
+        let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
+        let owned = MarkerCleanup::created(&file, &marker).unwrap(); drop(file);
+        std::fs::write(&marker, b"unowned collision").unwrap();
+        drop(owned);
+        assert!(!marker.with_extension("pending").exists());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"unowned collision");
+        std::fs::remove_file(marker).unwrap(); std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn helper_read_error_cleans_exact_owned_resource_and_preserves_error() {
@@ -1060,7 +1134,13 @@ mod tests {
                 _ => panic!("refuse existing or unqueryable helper marker path"),
             }
         }
+        // Parent owns the same staged object before spawning, so it can clean
+        // both names after a child abort without adopting a collision by name.
+        let reservation = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
+        let marker_cleanup = MarkerCleanup::created(&reservation, &marker).unwrap();
+        drop(reservation);
         let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env("TUARI_LIFECYCLE_MARKER_ID", format!("{}:{}", marker_cleanup.identity.0, marker_cleanup.identity.1));
         command.args(["--exact", "api_runtime::tests::sleeping_child", "--nocapture"])
             .env("TUARI_LIFECYCLE_TEST_CHILD", "1")
             .env("TUARI_LIFECYCLE_STARTED_FILE", &marker)
@@ -1078,7 +1158,10 @@ mod tests {
                 if let Some(status) = child.try_wait().map_err(|error| format!("helper liveness query failed: {error}"))? {
                     return Err(format!("exact helper exited before startup handshake: {status}"));
                 }
-                if let Some(content) = marker_observation(std::fs::read_to_string(&marker))? { break content; }
+                if let Some(content) = marker_observation(std::fs::read_to_string(&marker))? {
+                    if !marker_cleanup.matches(&marker) { return Err("helper final marker is not the reserved object".into()); }
+                    break content;
+                }
                 if Instant::now() >= deadline { return Err("exact helper did not publish its real startup handshake within two seconds".into()); }
                 sleep(Duration::from_millis(10));
             };
@@ -1106,7 +1189,14 @@ mod tests {
     #[test]
     fn sleeping_child() {
         if std::env::var_os("TUARI_LIFECYCLE_TEST_CHILD").is_some() {
-            if let Some(path) = std::env::var_os("TUARI_LIFECYCLE_STARTED_FILE") { publish_helper_marker_with(Path::new(&path), |_, _| Ok(())).expect("exclusive completed helper marker publication"); }
+            if let Some(path) = std::env::var_os("TUARI_LIFECYCLE_STARTED_FILE") {
+                let marker = Path::new(&path);
+                let file = OpenOptions::new().read(true).write(true).open(marker.with_extension("pending")).expect("parent reserved marker");
+                let identity = marker_identity(&file).unwrap();
+                assert_eq!(std::env::var("TUARI_LIFECYCLE_MARKER_ID").unwrap(), format!("{}:{}", identity.0, identity.1), "reserved marker identity changed");
+                let cleanup = MarkerCleanup::created(&file, marker).unwrap();
+                publish_helper_marker_file(marker, file, cleanup, |_, _| Ok(())).expect("exclusive completed helper marker publication");
+            }
             println!("TUARI_CHILD_STARTED");
             std::io::stdout().flush().unwrap();
             sleep(Duration::from_secs(5));
