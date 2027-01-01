@@ -60,12 +60,27 @@ test('owned timeout and unexpected-exit probes cannot evade explicit cleanup', (
   assert.match(source, /assert!\(coordinator.cleaned/);
 });
 
+test('timeout persists streaming logs and a drain/reap receipt before exit124', () => {
+  assert.match(launcher, /\[IO.FileMode\]::CreateNew/);
+  assert.match(launcher, /\[IO.FileOptions\]::WriteThrough/);
+  assert.match(launcher, /StandardOutput.BaseStream.CopyToAsync\(\$stdoutFile\)/);
+  assert.match(launcher, /StandardError.BaseStream.CopyToAsync\(\$stderrFile\)/);
+  assert.ok(launcher.indexOf('CopyToAsync($stdoutFile)') < launcher.indexOf('WaitForExit(150000)'));
+  assert.ok(launcher.indexOf("New-ExclusiveLog 'launcher-result.json'") < launcher.indexOf('exit 124'));
+  assert.match(launcher, /streamsDrained = \$drained; streamCloseComplete = \$closeComplete/);
+  assert.match(launcher, /ownedKillStarted = \$killStarted; ownedKillReaped = \$killReaped; ownedKillExit = \$killExit/);
+  assert.match(launcher, /5000 - \$settle.ElapsedMilliseconds/);
+  assert.match(launcher, /\.Wait\(\(Remaining-ReapMilliseconds\)\)/);
+  assert.doesNotMatch(launcher, /\.GetAwaiter\(|ReadToEndAsync\(|\.Wait\(\)|WaitForExit\(5000\)/);
+  assert.match(launcher, /DisposeAsync\(\)/);
+});
+
 test('dedicated wrapper preserves nonzero exits and refuses missing/false completion', () => {
   assert.match(launcher, /RUNNER_ENVIRONMENT -ne 'github-hosted'/);
   assert.match(launcher, /TUARI_DISPOSABLE_CAPABILITY_PROOF -ne '1'/);
   assert.match(launcher, /--exact --ignored --nocapture/);
   assert.match(launcher, /WaitForExit\(150000\)/);
-  assert.match(launcher, /\/PID \$process.Id \/T \/F/);
+  assert.match(launcher, /\/PID \$\(\$process.Id\) \/T \/F/);
   assert.match(launcher, /exit 124/);
   assert.match(launcher, /exit 125/);
   assert.match(launcher, /if \(\$code -ne 0\) \{ exit \$code \}/);
