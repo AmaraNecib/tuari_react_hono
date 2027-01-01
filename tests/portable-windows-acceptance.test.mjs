@@ -1,3 +1,4 @@
+import "./api-runtime-helper.test.mjs";
 import "./portable-capability-coordinator.test.mjs";
 import "./portable-capability-kernel.test.mjs";
 import assert from "node:assert/strict";
