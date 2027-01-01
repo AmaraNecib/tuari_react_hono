@@ -4,6 +4,24 @@ import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../apps/desktop/src-tauri/src/commands/api_runtime.rs', import.meta.url), 'utf8');
 const helper = source.slice(source.indexOf('const HELPER_STARTUP_CONTENT'), source.indexOf('fn assert_stopped'));
 
+test('normal shutdown arrival timing shares the original deadline and never waits on reader locks', () => {
+  const normal = source.slice(source.indexOf('fn normal_portable_runtime_stop_observes'), source.indexOf('fn portable_normal_shutdown_has_a_bounded_force_fallback'));
+  const timing = readFileSync(new URL('../apps/desktop/src-tauri/src/commands/normal_shutdown_timing.rs', import.meta.url), 'utf8');
+  assert.match(normal, /initialization_deadline = test_started \+ Duration::from_secs\(4\)/);
+  assert.match(normal, /spawn_return_ms = test_started.elapsed\(\).as_millis\(\)/);
+  assert.match(normal, /arrival_ms = test_started.elapsed\(\).as_millis\(\)/);
+  assert.match(normal, /tx.send\(test_started.elapsed\(\).as_millis\(\)\)/);
+  assert.match(normal, /phase_sender.try_send/);
+  assert.match(normal, /stderr_capture.try_iter\(\).take\(16 \* 1024\)/);
+  assert.doesNotMatch(normal.slice(0, normal.indexOf('let lock_path')), /\.lock\(/);
+  assert.doesNotMatch(normal, /\.join\(\)/);
+  assert.match(normal, /Duration::from_secs\(9\)/);
+  assert.match(normal, /WORKER_EXIT_OBSERVED.*DB_CLOSE_CALLBACK/);
+  assert.match(timing, /const LIMIT: usize = 512/);
+  assert.match(timing, /receiver.try_iter\(\).take\(PHASES.len\(\)\)/);
+  assert.match(timing, /fn actual_parser_bounds_split_duplicate_unknown_and_oversized_phase_lines/);
+});
+
 test('helper uses anonymous bounded stderr channel without filesystem marker machinery', () => {
   assert.doesNotMatch(helper, /MarkerCleanup|marker_identity|rename_marker|pending|create_new|remove_file|read_to_string|STARTED_FILE|MARKER_ID/);
   assert.match(helper, /UnixStream::pair\(\)/);

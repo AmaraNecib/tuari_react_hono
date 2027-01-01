@@ -804,6 +804,10 @@ fn spawn_api_process(app: &AppHandle) -> Result<Child, String> {
 
 
 #[cfg(test)]
+#[path = "normal_shutdown_timing.rs"]
+mod normal_shutdown_timing;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::remove_dir_all;
@@ -820,17 +824,22 @@ mod tests {
         let mut child = Command::new(&node).args(["--experimental-strip-types"])
             .arg(&fixture).arg(&marker).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().expect("spawn owned production-shutdown fixture");
-        let stderr_capture = std::sync::Arc::new(Mutex::new(Vec::<u8>::new()));
-        let captured = std::sync::Arc::clone(&stderr_capture);
+        let spawn_return_ms = test_started.elapsed().as_millis();
+        let (phase_sender, phase_receiver) = mpsc::sync_channel(8);
+        // At most 16KiB total payload, even if every read yields one byte.
+        let (stderr_sender, stderr_capture) = mpsc::sync_channel::<Vec<u8>>(16 * 1024);
         let (stderr_done, stderr_drained) = mpsc::channel();
         let mut stderr = child.stderr.take().expect("fixture stderr is piped");
         std::thread::spawn(move || {
             let mut chunk = [0u8; 1024];
+            let mut captured = 0usize;
+            let mut phases = normal_shutdown_timing::Observer::default();
             while let Ok(size) = stderr.read(&mut chunk) {
+                let arrival_ms = test_started.elapsed().as_millis();
                 if size == 0 { break; }
-                let mut bytes = captured.lock().unwrap();
-                let available = (16 * 1024usize).saturating_sub(bytes.len());
-                bytes.extend_from_slice(&chunk[..size.min(available)]);
+                phases.feed(&chunk[..size], arrival_ms, |phase, elapsed| { let _ = phase_sender.try_send((phase, elapsed)); });
+                let count = size.min((16 * 1024usize).saturating_sub(captured));
+                if count != 0 { let _ = stderr_sender.try_send(chunk[..count].to_vec()); captured += count; }
             }
             let _ = stderr_done.send(());
         });
@@ -838,12 +847,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
-                if matches!(line.as_deref(), Ok("TUARI_NORMAL_SHUTDOWN_READY")) { let _ = tx.send(()); break; }
+                if matches!(line.as_deref(), Ok("TUARI_NORMAL_SHUTDOWN_READY")) { let _ = tx.send(test_started.elapsed().as_millis()); break; }
             }
         });
         // Cold Node/HTTP/worker initialization is not the operation measured
         // below. Keep its hard budget separate from production stop's budget.
-        if rx.recv_timeout(initialization_deadline.saturating_duration_since(Instant::now())).is_err() {
+        let initialized = rx.recv_timeout(initialization_deadline.saturating_duration_since(Instant::now()));
+        if initialized.is_err() {
             let before = child.try_wait();
             let _ = child.kill();
             let deadline = Instant::now() + Duration::from_millis(500);
@@ -853,9 +863,12 @@ mod tests {
                 after = child.try_wait();
             }
             let _ = stderr_drained.recv_timeout(Duration::from_millis(100));
-            let stderr = String::from_utf8_lossy(&stderr_capture.lock().unwrap()).into_owned();
+            normal_shutdown_timing::snapshot(&phase_receiver, spawn_return_ms, None);
+            let bytes: Vec<u8> = stderr_capture.try_iter().take(16 * 1024).flatten().take(16 * 1024).collect();
+            let stderr = String::from_utf8_lossy(&bytes).into_owned();
             panic!("normal-shutdown fixture did not acknowledge real HTTP/worker startup; node={node:?}; fixture={}; native_before={before:?}; native_after={after:?}; stderr={stderr}", fixture.display());
         }
+        normal_shutdown_timing::snapshot(&phase_receiver, spawn_return_ms, initialized.ok());
         let lock_path = std::env::temp_dir().join(format!("tuari-stop-lock-{}", rand::random::<u64>()));
         let lock = OpenOptions::new().write(true).create_new(true).open(lock_path).unwrap();
         let runtime = ApiRuntime {
