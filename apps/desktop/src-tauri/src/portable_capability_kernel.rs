@@ -143,8 +143,8 @@ fn install_sd(path: &Path, sddl: &str) -> Result<()> {
             handle.as_raw_handle(),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null(),
-            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
             acl,
             std::ptr::null(),
         )
