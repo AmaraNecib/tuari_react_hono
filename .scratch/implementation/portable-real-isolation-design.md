@@ -838,3 +838,76 @@ reason or logging a raw path/payload. This fixes the demonstrated source bug,
 not a claim that the uncaptured CI error was independently observed. Native
 alias/full-fixture proof remains pending current-head CI. Account cleanup,
 production security policy, lease/P2 and all other acceptance gates remain.
+
+## PR693 build-only owner-test artifact route
+
+Base is fb597f9d. Parent reports all16 checks, hosted5/5 and required native
+Windows acceptance passed on that head, with UNSUPPORTED_VOLUME_UNPROVEN still
+explicit. Those results do not authorize merge or packaged runtime acceptance.
+The owner authorized an exact-PR-source Portable artifact for a later planned
+trial, not a release/tag/main promotion. This new CI-only route is separate
+from unchanged normal required CI and its acceptance job.
+
+Inspection found no reusable packaged Windows app in normal CI. The Build job
+runs Linux web/API only; the Windows encryption job builds sidecar/proof, not
+a release Tauri executable. A remote Windows production build is necessary for
+the actual Portable/WebView trial gap. The route reuses the existing Alpha
+build sequence read from origin/main as control-reference evidence: frozen
+install, shared contracts, existing SQLCipher proof tests, desktop build and
+portable:only. It does not modify or dispatch that main-only release workflow.
+No local build or dependency installation is authorized or performed.
+
+The new pull_request workflow runs only same-repository PR693 when relevant
+Desktop/API/web/contracts/build/workflow paths change. It checks out the full
+immutable PR head SHA, never the merge SHA, with persisted credentials off.
+Contents-read is its only declared permission. There is no release/tag,
+write-token scope, secret input, deployment environment, main dispatch or
+privileged pull_request_target. A45-minute Windows job and per-step bounds
+limit execution; newer PR runs cancel superseded runs. All five actions use
+full commit hashes resolved from their existing official identities/tags.
+No new package identity or build-approval change is introduced.
+
+The artifact is always UNVERIFIED and unsigned. SQLCipher proof tests, exact
+copied-runtime encryption proof inside build-portable.mjs, real production
+build, Windows Shell ZIP check, clean exact checkout and staged byte/hash
+validation must all succeed before upload. No error suppression or diagnostic
+upload of a failed package is used. The default Tauri build may create an NSIS
+file, but this route never launches/registers/uploads it. Only the Portable ZIP
+and identity manifest enter the new isolated runner-temp upload directory.
+
+The parent approved omitting the incompatible legacy installer-smoke from
+this build-only route. That script expects the old fixed API_PORT/env handoff
+and launches the app directly under the runner's default owner context. It is
+not a valid new Portable protocol/production-admission smoke without a separate
+design. Running it knowingly invalid would not establish runtime evidence.
+The workflow and manifest explicitly record smokeOutcome=skipped and
+LEGACY_SMOKE_NOT_APPLICABLE_NEW_PORTABLE_PROTOCOL, with
+acceptance=unverified-owner-test-only. No existing required smoke or acceptance
+job is changed, skipped or made nonblocking. Build success is not smoke success.
+
+The manifest distinguishes source/build/packaging-proof SHA from workflow SHA
+and event merge SHA. It records repository, PR, run/attempt URL, workflow content
+hash, ZIP name/SHA256/size, actual bundled Node22 version/hash/size and API entry
+hash/size. The stager requires exact event/head identity and no tracked-source
+mutation before packaging evidence. It refuses reused output directories,
+multiple ZIP candidates, symlink/hardlinked/empty files, changed ZIP bytes,
+wrong source names and any uploaded file beyond ZIP+manifest. It checks the
+staged manifest against its strict unverified policy schema and rereads the
+ZIP digest after copying. A whole-ZIP hash covers all bundled runtime bytes;
+component hashes aid owner inspection, not signed provenance or acceptance.
+
+Focused tests use tiny non-application fixture bytes and validate identity,
+merge-SHA/fork rejection, tamper/name/size/hash/schema/runtime/status rejection
+and read-only pinned workflow boundaries. They do not execute a native build,
+installer, application, token/account operation or security test. Actual CI
+artifact generation, image/toolchain availability and owner download/hash
+verification remain pending. The parent must verify exact asset identity and
+plan a legitimate native admission context before any runtime owner trial.
+
+Windows predictable-pipe availability P2 remains OPEN and unchanged pending
+the owner's fresh-root/protocol compatibility decision. No FAT/exFAT volume
+was created, formatted or mounted. A future real unsupported-volume fixture
+requires separate safe provisioning authority and remains a gate. WebView,
+packaged startup/rapid relaunch, DB/crash lifetime, current-head hosted/CI and
+effective protection also remain independent gates. This workflow grants no
+runtime verification, publication, release or merge waiver.
