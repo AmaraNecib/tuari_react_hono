@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = (p) => readFileSync(path.join(root, p), 'utf8');
+const native = read('apps/desktop/src-tauri/src/portable_capability_coordinator.rs');
+
+test('partial supervisor is dormant and cannot emit native matrix acceptance', () => {
+  assert.doesNotMatch(native, /WINDOWS_.*COMPLETE|CAPABILITY_.*PASS|#\[ignore/);
+  assert.match(native, /Dormant CI-only lifecycle slice/);
+  for (const file of readdirSync(path.join(root, '.github/workflows'))) {
+    if (!file.endsWith('.yml')) continue;
+    assert.doesNotMatch(read(`.github/workflows/${file}`), /TUARI_DISPOSABLE_CAPABILITY_PROOF|portable_capability_coordinator|capability_coordinator/);
+  }
+  const registration = read('apps/desktop/src-tauri/src/trusted_portable_root.rs');
+  assert.match(registration, /#\[cfg\(all\(test, windows\)\)\][\s\S]*?#\[path = "portable_capability_coordinator.rs"\]/);
+});
+
+test('native account and profile entry is disposable-only, not a normal test side effect', () => {
+  assert.match(native, /RUNNER_ENVIRONMENT[\s\S]*github-hosted/);
+  assert.match(native, /TUARI_DISPOSABLE_CAPABILITY_PROOF/);
+  const prepare = native.slice(native.indexOf('fn prepare('), native.indexOf('pub(super) fn cleanup'));
+  assert.ok(prepare.indexOf('hosted_opt_in()') < prepare.indexOf('identity.create_account()'));
+  assert.match(native, /fn account_absent[\s\S]*NetUserGetInfo/);
+  assert.match(native, /refuse existing account/);
+  assert.match(native, /account ownership changed/);
+  assert.match(native, /ordinary token identity mismatch/);
+  assert.match(native, /account unexpectedly administrator/);
+});
+
+test('coordinator retains credentials-derived tokens and stores no disk/env password', () => {
+  assert.match(native, /token: Option<OwnedHandle>/);
+  assert.match(native, /std::ptr::write_volatile\(unit, 0\)/);
+  assert.match(native, /LogonUserW/);
+  assert.match(native, /drop\(password\)/);
+  assert.doesNotMatch(native, /set_var|write_all|write_file|write\(|Command::|AdjustTokenPrivileges|NtCreateLowBoxToken|extern "system"/);
+  const account = native.slice(native.indexOf('fn create_account'), native.indexOf('fn verify_ordinary_token'));
+  assert.ok(account.indexOf('self.created = true') < account.indexOf('LogonUserW'));
+});
+
+test('owned probe jobs are contained before resume and cleanup gates profile deletion', () => {
+  assert.match(native, /JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+  assert.match(native, /AssignProcessToJobObject/);
+  assert.match(native, /WaitForSingleObject[\s\S]*5_000|WaitForSingleObject[\s\S]*5000/);
+  const cleanup = native.slice(native.indexOf('pub(super) fn cleanup'), native.indexOf('// Always explicit'));
+  assert.ok(cleanup.indexOf('probe.stop()') < cleanup.indexOf('DeleteAppContainerProfile'));
+  assert.ok(cleanup.indexOf('!probe.reaped') < cleanup.indexOf('DeleteAppContainerProfile'));
+  assert.ok(cleanup.indexOf('DeleteAppContainerProfile') < cleanup.indexOf('NetUserDel'));
+  assert.ok(cleanup.indexOf('sandbox folder absence unconfirmed') < cleanup.indexOf('NetUserDel'));
+  assert.match(cleanup, /identity.verify_account\(\)/);
+  assert.match(cleanup, /identity.account_absent\(\)/);
+});
+
+test('explicit run cleans caught failures; Drop is a secondary fallback', () => {
+  const run = native.slice(native.indexOf('fn execute<T>'), native.indexOf('impl Drop for Coordinator'));
+  assert.ok(run.indexOf('catch_unwind') < run.indexOf('self.cleanup()'));
+  assert.match(run, /errors.into_iter\(\).next\(\)/);
+  assert.match(native, /empty_supervisor_cleans_after_probe_failure_without_native_operations/);
+  assert.match(native, /empty_supervisor_cleans_after_caught_probe_panic_without_native_operations/);
+  assert.match(native, /if self.identities.is_empty\(\) && self.probes.is_empty\(\)/);
+  assert.match(native, /refuse existing or unqueryable profile storage/);
+  assert.match(native, /0x800700b7/);
+});
+
+test('only necessary existing locked package features change; no browser policy hook', () => {
+  const cargo = read('apps/desktop/src-tauri/Cargo.toml');
+  assert.match(cargo, /windows-sys = \{ version = "=0.61.2"/);
+  assert.match(cargo, /"Win32_Security_Isolation"/);
+  assert.match(cargo, /"Win32_System_Com"/);
+  assert.doesNotMatch(native, /TrustedPortableRoot|audit_existing|lpacEdgeStableNetworkSandbox|CreateFileW/);
+});

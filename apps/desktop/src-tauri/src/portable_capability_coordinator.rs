@@ -1,0 +1,767 @@
+//! Dormant CI-only lifecycle slice. No kernel-matrix acceptance is implemented.
+//! The caller must keep this coordinator outside every crashable probe process.
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
+use windows_sys::Win32::Foundation::{LocalFree, WAIT_OBJECT_0};
+use windows_sys::Win32::NetworkManagement::NetManagement::*;
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Isolation::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::Threading::*;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    operation: &'static str,
+    native: u32,
+}
+type Result<T> = std::result::Result<T, Failure>;
+fn failure(operation: &'static str) -> Failure {
+    Failure {
+        operation,
+        native: unsafe { windows_sys::Win32::Foundation::GetLastError() },
+    }
+}
+fn wide(value: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    value.as_ref().encode_wide().chain(Some(0)).collect()
+}
+fn hosted_opt_in() -> bool {
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_OS").as_deref() == Ok("Windows")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && std::env::var("TUARI_DISPOSABLE_CAPABILITY_PROOF").as_deref() == Ok("1")
+}
+struct Password(Vec<u16>);
+impl Drop for Password {
+    fn drop(&mut self) {
+        for unit in &mut self.0 {
+            unsafe { std::ptr::write_volatile(unit, 0) };
+        }
+    }
+}
+struct NetBuffer(*mut u8);
+impl Drop for NetBuffer {
+    fn drop(&mut self) {
+        unsafe { NetApiBufferFree(self.0.cast()) };
+    }
+}
+struct Profile {
+    name: Vec<u16>,
+    // True only after this attempt started a non-adopting creation call.
+    cleanup_required: bool,
+    folder: Option<PathBuf>,
+}
+struct Identity {
+    name: Vec<u16>,
+    created: bool,
+    sid: Vec<u64>,
+    token: Option<OwnedHandle>,
+    profile: Profile,
+}
+impl Identity {
+    fn sid_ptr(&self) -> PSID {
+        self.sid.as_ptr().cast_mut().cast()
+    }
+    fn token(&self) -> Result<&OwnedHandle> {
+        self.token.as_ref().ok_or(Failure {
+            operation: "missing coordinator token",
+            native: 0,
+        })
+    }
+    fn account_absent(&self) -> Result<bool> {
+        let mut raw = std::ptr::null_mut();
+        let code = unsafe { NetUserGetInfo(std::ptr::null(), self.name.as_ptr(), 4, &mut raw) };
+        let _buffer = NetBuffer(raw);
+        if code == NERR_UserNotFound {
+            return Ok(true);
+        }
+        if code != 0 {
+            return Err(Failure {
+                operation: "account presence",
+                native: code,
+            });
+        }
+        Ok(false)
+    }
+    fn verify_account(&self) -> Result<()> {
+        let mut raw = std::ptr::null_mut();
+        let code = unsafe { NetUserGetInfo(std::ptr::null(), self.name.as_ptr(), 4, &mut raw) };
+        let _buffer = NetBuffer(raw);
+        if code != 0 {
+            return Err(Failure {
+                operation: "account identity",
+                native: code,
+            });
+        }
+        if self.sid.is_empty()
+            || unsafe {
+                EqualSid(
+                    (*(raw.cast::<USER_INFO_4>())).usri4_user_sid,
+                    self.sid_ptr(),
+                )
+            } == 0
+        {
+            return Err(Failure {
+                operation: "account ownership changed",
+                native: 0,
+            });
+        }
+        Ok(())
+    }
+    fn create_account(&mut self) -> Result<()> {
+        if !self.account_absent()? {
+            return Err(Failure {
+                operation: "refuse existing account",
+                native: 0,
+            });
+        }
+        let mut password = Password(wide(format!("Aa!9{}", crate::generate_secret(32))));
+        let info = USER_INFO_1 {
+            usri1_name: self.name.as_mut_ptr(),
+            usri1_password: password.0.as_mut_ptr(),
+            usri1_priv: USER_PRIV_USER,
+            usri1_flags: UF_SCRIPT | UF_NORMAL_ACCOUNT,
+            ..Default::default()
+        };
+        let mut parameter = 0;
+        let code = unsafe {
+            NetUserAdd(
+                std::ptr::null(),
+                1,
+                (&info as *const USER_INFO_1).cast(),
+                &mut parameter,
+            )
+        };
+        if code != 0 {
+            return Err(Failure {
+                operation: "create ordinary account",
+                native: code,
+            });
+        }
+        self.created = true;
+        let mut raw = std::ptr::null_mut();
+        let code = unsafe { NetUserGetInfo(std::ptr::null(), self.name.as_ptr(), 4, &mut raw) };
+        let _buffer = NetBuffer(raw);
+        if code != 0 {
+            return Err(Failure {
+                operation: "capture created account identity",
+                native: code,
+            });
+        }
+        let sid = unsafe { (*(raw.cast::<USER_INFO_4>())).usri4_user_sid };
+        if unsafe { IsValidSid(sid) } == 0 {
+            return Err(Failure {
+                operation: "invalid created account identity",
+                native: 0,
+            });
+        }
+        let length = unsafe { GetLengthSid(sid) };
+        if length == 0 || length > 256 {
+            return Err(Failure {
+                operation: "created account SID length",
+                native: 0,
+            });
+        }
+        self.sid = vec![0; (length as usize + 7) / 8];
+        if unsafe { CopySid(length, self.sid_ptr(), sid) } == 0 {
+            return Err(failure("copy created identity"));
+        }
+        let mut token = std::ptr::null_mut();
+        if unsafe {
+            LogonUserW(
+                self.name.as_ptr(),
+                wide(".").as_ptr(),
+                password.0.as_ptr(),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        } == 0
+        {
+            return Err(failure("ordinary account logon"));
+        }
+        self.token = Some(unsafe { OwnedHandle::from_raw_handle(token) });
+        // The parent retains the token, not a disk/env/command-line password.
+        drop(password);
+        verify_ordinary_token(self.token()?, self.sid_ptr())
+    }
+}
+fn verify_ordinary_token(token: &OwnedHandle, expected: PSID) -> Result<()> {
+    let mut needed = 0;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if needed == 0 || needed > 65536 {
+        return Err(failure("token user length"));
+    }
+    let mut bytes = vec![0u64; (needed as usize + 7) / 8];
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            bytes.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(failure("token user"));
+    }
+    if unsafe { EqualSid((*(bytes.as_ptr().cast::<TOKEN_USER>())).User.Sid, expected) } == 0 {
+        return Err(Failure {
+            operation: "ordinary token identity mismatch",
+            native: 0,
+        });
+    }
+    let mut admin = [0u64; 9];
+    let mut length = std::mem::size_of_val(&admin) as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            admin.as_mut_ptr().cast(),
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(failure("administrator SID"));
+    }
+    let mut duplicate = std::ptr::null_mut();
+    if unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle(),
+            TOKEN_QUERY | TOKEN_IMPERSONATE,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &mut duplicate,
+        )
+    } == 0
+    {
+        return Err(failure("membership token"));
+    }
+    let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate) };
+    let mut member = 0;
+    if unsafe {
+        CheckTokenMembership(
+            duplicate.as_raw_handle(),
+            admin.as_mut_ptr().cast(),
+            &mut member,
+        )
+    } == 0
+    {
+        return Err(failure("ordinary nonadmin check"));
+    }
+    if member != 0 {
+        return Err(Failure {
+            operation: "account unexpectedly administrator",
+            native: 0,
+        });
+    }
+    for (class, expected) in [(TokenType, TokenPrimary as u32), (TokenIsAppContainer, 0)] {
+        let mut actual = 0u32;
+        let mut returned = 0;
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                (&mut actual as *mut u32).cast(),
+                4,
+                &mut returned,
+            )
+        } == 0
+        {
+            return Err(failure("ordinary token kind"));
+        }
+        if returned != 4 || actual != expected {
+            return Err(Failure {
+                operation: "unexpected ordinary token flags",
+                native: 0,
+            });
+        }
+    }
+    Ok(())
+}
+fn as_identity<T>(identity: &Identity, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    if unsafe { ImpersonateLoggedOnUser(identity.token()?.as_raw_handle()) } == 0 {
+        return Err(failure("profile identity impersonation"));
+    }
+    // Native profile operations below return errors, never panic across identity switch.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
+    if unsafe { RevertToSelf() } == 0 {
+        return Err(failure("profile identity revert"));
+    }
+    match outcome {
+        Ok(value) => value,
+        Err(_) => Err(Failure {
+            operation: "profile operation panicked",
+            native: 0,
+        }),
+    }
+}
+fn profile_folder(sid: PSID) -> Result<PathBuf> {
+    let mut sid_text = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut sid_text) } == 0 {
+        return Err(failure("profile SID encoding"));
+    }
+    let mut folder = std::ptr::null_mut();
+    let code = unsafe { GetAppContainerFolderPath(sid_text, &mut folder) };
+    unsafe { LocalFree(sid_text.cast()) };
+    if code < 0 {
+        return Err(Failure {
+            operation: "profile folder query",
+            native: code as u32,
+        });
+    }
+    if folder.is_null() {
+        return Err(Failure {
+            operation: "missing profile folder",
+            native: 0,
+        });
+    }
+    let mut length = 0;
+    while length < 32768 && unsafe { *folder.add(length) } != 0 {
+        length += 1;
+    }
+    let result = if length == 32768 {
+        Err(Failure {
+            operation: "profile folder length",
+            native: 0,
+        })
+    } else {
+        String::from_utf16(unsafe { std::slice::from_raw_parts(folder, length) })
+            .map(PathBuf::from)
+            .map_err(|_| Failure {
+                operation: "invalid profile folder encoding",
+                native: 0,
+            })
+    };
+    unsafe { CoTaskMemFree(folder.cast()) };
+    result
+}
+struct Probe {
+    process: OwnedHandle,
+    thread: OwnedHandle,
+    job: Option<OwnedHandle>,
+    contained: bool,
+    reaped: bool,
+}
+impl Probe {
+    // Only newly created suspended probes from the future matrix may be adopted.
+    fn contain(&mut self) -> Result<()> {
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(failure("probe job"));
+        }
+        self.job = Some(unsafe { OwnedHandle::from_raw_handle(raw) });
+        let job = self.job.as_ref().expect("job was installed");
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        } == 0
+            || unsafe {
+                AssignProcessToJobObject(job.as_raw_handle(), self.process.as_raw_handle())
+            } == 0
+        {
+            return Err(failure("probe containment"));
+        }
+        self.contained = true;
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<()> {
+        if self.reaped {
+            return Ok(());
+        }
+        if self.contained {
+            if unsafe {
+                TerminateJobObject(self.job.as_ref().expect("contained job").as_raw_handle(), 1)
+            } == 0
+            {
+                return Err(failure("stop owned probe job"));
+            }
+        } else if unsafe { TerminateProcess(self.process.as_raw_handle(), 1) } == 0 {
+            return Err(failure("stop unresumed probe"));
+        }
+        if unsafe { WaitForSingleObject(self.process.as_raw_handle(), 5000) } != WAIT_OBJECT_0 {
+            return Err(failure("reap owned probe"));
+        }
+        if !self.contained {
+            self.reaped = true;
+            return Ok(());
+        }
+        // The matrix must not use an active descendant after parent exit.
+        let mut basic = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                self.job.as_ref().expect("contained job").as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut basic as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&basic) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(failure("probe job accounting"));
+        }
+        if basic.ActiveProcesses != 0 {
+            return Err(Failure {
+                operation: "owned descendants remain",
+                native: basic.ActiveProcesses,
+            });
+        }
+        self.reaped = true;
+        Ok(())
+    }
+}
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+pub(super) struct Coordinator {
+    identities: Vec<Identity>,
+    probes: Vec<Probe>,
+    cleaned: bool,
+}
+impl Coordinator {
+    pub(super) fn new() -> Result<Self> {
+        if !hosted_opt_in() {
+            return Err(Failure {
+                operation: "disposable capability opt-in required",
+                native: 0,
+            });
+        }
+        let mut existing_thread_token = std::ptr::null_mut();
+        if unsafe {
+            OpenThreadToken(
+                GetCurrentThread(),
+                TOKEN_QUERY,
+                1,
+                &mut existing_thread_token,
+            )
+        } != 0
+        {
+            drop(unsafe { OwnedHandle::from_raw_handle(existing_thread_token) });
+            return Err(Failure {
+                operation: "coordinator must start outside impersonation",
+                native: 0,
+            });
+        }
+        if unsafe { windows_sys::Win32::Foundation::GetLastError() }
+            != windows_sys::Win32::Foundation::ERROR_NO_TOKEN
+        {
+            return Err(failure("coordinator thread token prerequisite"));
+        }
+        let nonce = rand::random::<u64>();
+        let mut coordinator = Self {
+            identities: Vec::new(),
+            probes: Vec::new(),
+            cleaned: false,
+        };
+        // Install both ownership records before any account/profile side effect.
+        for role in ['a', 'b'] {
+            coordinator.identities.push(Identity {
+                name: wide(format!("tc{nonce:016x}{role}")),
+                created: false,
+                sid: Vec::new(),
+                token: None,
+                profile: Profile {
+                    name: wide(format!("tuari.capability.{nonce:016x}.{role}")),
+                    cleanup_required: false,
+                    folder: None,
+                },
+            });
+        }
+        Ok(coordinator)
+    }
+    // The future matrix transfers only its own newly created suspended children.
+    fn hold_suspended_probe(&mut self, process: OwnedHandle, thread: OwnedHandle) -> Result<usize> {
+        self.probes.push(Probe {
+            process,
+            thread,
+            job: None,
+            contained: false,
+            reaped: false,
+        });
+        let index = self.probes.len() - 1;
+        // Ownership remains here even if containment setup or the budget fails.
+        if self.probes.len() > 8 {
+            return Err(Failure {
+                operation: "probe count exceeds lifecycle budget",
+                native: 0,
+            });
+        }
+        self.probes[index].contain()?;
+        Ok(index)
+    }
+    fn resume_probe(&self, index: usize) -> Result<()> {
+        let probe = self.probes.get(index).ok_or(Failure {
+            operation: "unknown owned probe",
+            native: 0,
+        })?;
+        if !probe.contained || probe.reaped {
+            return Err(Failure {
+                operation: "probe is not safely contained",
+                native: 0,
+            });
+        }
+        if unsafe { ResumeThread(probe.thread.as_raw_handle()) } == u32::MAX {
+            return Err(failure("resume contained probe"));
+        }
+        Ok(())
+    }
+    fn prepare(&mut self) -> Result<()> {
+        if self.cleaned || self.identities.iter().any(|identity| identity.created) {
+            return Err(Failure {
+                operation: "coordinator cannot be reused",
+                native: 0,
+            });
+        }
+        if !hosted_opt_in() {
+            return Err(Failure {
+                operation: "disposable capability opt-in required",
+                native: 0,
+            });
+        }
+        for identity in &mut self.identities {
+            identity.create_account()?;
+        }
+        if unsafe { EqualSid(self.identities[0].sid_ptr(), self.identities[1].sid_ptr()) } != 0 {
+            return Err(Failure {
+                operation: "ordinary account identities coincide",
+                native: 0,
+            });
+        }
+        for identity in &mut self.identities {
+            let folder = as_identity(identity, || {
+                let mut sid = std::ptr::null_mut();
+                let code = unsafe {
+                    DeriveAppContainerSidFromAppContainerName(
+                        identity.profile.name.as_ptr(),
+                        &mut sid,
+                    )
+                };
+                if code < 0 {
+                    return Err(Failure {
+                        operation: "derive attempt profile identity",
+                        native: code as u32,
+                    });
+                }
+                let folder = profile_folder(sid);
+                unsafe { FreeSid(sid) };
+                let folder = folder?;
+                match std::fs::symlink_metadata(&folder) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(folder),
+                    _ => Err(Failure {
+                        operation: "refuse existing or unqueryable profile storage",
+                        native: 0,
+                    }),
+                }
+            })?;
+            identity.profile.folder = Some(folder);
+            identity.profile.cleanup_required = true;
+            let result = as_identity(identity, || {
+                let mut sid = std::ptr::null_mut();
+                let code = unsafe {
+                    CreateAppContainerProfile(
+                        identity.profile.name.as_ptr(),
+                        wide("Tuari disposable kernel proof").as_ptr(),
+                        wide("Attempt-owned disposable proof only").as_ptr(),
+                        std::ptr::null(),
+                        0,
+                        &mut sid,
+                    )
+                };
+                if code < 0 {
+                    return Err(Failure {
+                        operation: "create unique sandbox profile",
+                        native: code as u32,
+                    });
+                }
+                unsafe { FreeSid(sid) };
+                Ok(())
+            });
+            match result {
+                Ok(()) => {}
+                Err(error) => {
+                    // An existing profile is never ours to adopt or delete.
+                    if error.native == 0x800700b7 {
+                        identity.profile.cleanup_required = false;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn cleanup(&mut self) -> Vec<Failure> {
+        let mut errors = Vec::new();
+        if self.identities.is_empty() && self.probes.is_empty() {
+            self.cleaned = true;
+            return errors;
+        }
+        // Never delete accounts/profiles while a failed earlier revert may remain.
+        if unsafe { RevertToSelf() } == 0 {
+            errors.push(failure("cleanup identity revert"));
+            return errors;
+        }
+        for probe in &mut self.probes {
+            if let Err(error) = probe.stop() {
+                errors.push(error);
+            }
+        }
+        if self.probes.iter().any(|probe| !probe.reaped) {
+            return errors;
+        }
+        self.probes.clear();
+        for identity in self.identities.iter_mut().rev() {
+            if identity.profile.cleanup_required {
+                let result = as_identity(identity, || {
+                    let code = unsafe { DeleteAppContainerProfile(identity.profile.name.as_ptr()) };
+                    if code < 0 {
+                        return Err(Failure {
+                            operation: "delete owned sandbox profile",
+                            native: code as u32,
+                        });
+                    }
+                    if let Some(folder) = &identity.profile.folder {
+                        match std::fs::symlink_metadata(folder) {
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            _ => {
+                                return Err(Failure {
+                                    operation: "sandbox folder absence unconfirmed",
+                                    native: 0,
+                                })
+                            }
+                        }
+                    } else {
+                        return Err(Failure {
+                            operation: "sandbox folder identity unavailable after partial setup",
+                            native: 0,
+                        });
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    let revert_failed = error.operation == "profile identity revert";
+                    errors.push(error);
+                    if revert_failed {
+                        return errors;
+                    }
+                    continue;
+                }
+                identity.profile.cleanup_required = false;
+            }
+            if identity.created {
+                if let Err(error) = identity.verify_account() {
+                    errors.push(error);
+                    continue;
+                }
+                let code = unsafe { NetUserDel(std::ptr::null(), identity.name.as_ptr()) };
+                if code != 0 {
+                    errors.push(Failure {
+                        operation: "delete owned ordinary account",
+                        native: code,
+                    });
+                    continue;
+                }
+                match identity.account_absent() {
+                    Ok(true) => {
+                        identity.created = false;
+                        identity.token = None;
+                    }
+                    _ => errors.push(Failure {
+                        operation: "ordinary account absence unconfirmed",
+                        native: 0,
+                    }),
+                }
+            }
+        }
+        self.cleaned = errors.is_empty()
+            && self
+                .identities
+                .iter()
+                .all(|identity| !identity.created && !identity.profile.cleanup_required);
+        errors
+    }
+    // Always explicit, including a panic/timeout reported by a probe. Drop is fallback only.
+    pub(super) fn run<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.execute(|coordinator| {
+            coordinator.prepare()?;
+            body(coordinator)
+        })
+    }
+    fn execute<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
+        let errors = self.cleanup();
+        if let Some(error) = errors.into_iter().next() {
+            return Err(error);
+        }
+        match outcome {
+            Ok(value) => value,
+            Err(_) => Err(Failure {
+                operation: "coordinated probe panicked",
+                native: 0,
+            }),
+        }
+    }
+}
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        if !self.cleaned {
+            for error in self.cleanup() {
+                eprintln!(
+                    "capability lifecycle cleanup operation={} native={}",
+                    error.operation, error.native
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_supervisor_cleans_after_probe_failure_without_native_operations() {
+        let mut coordinator = Coordinator {
+            identities: Vec::new(),
+            probes: Vec::new(),
+            cleaned: false,
+        };
+        let result: Result<()> = coordinator.execute(|_| {
+            Err(Failure {
+                operation: "synthetic probe exit",
+                native: 101,
+            })
+        });
+        assert_eq!(result.unwrap_err().native, 101);
+        assert!(coordinator.cleaned);
+    }
+    #[test]
+    fn empty_supervisor_cleans_after_caught_probe_panic_without_native_operations() {
+        let mut coordinator = Coordinator {
+            identities: Vec::new(),
+            probes: Vec::new(),
+            cleaned: false,
+        };
+        let result: Result<()> = coordinator.execute(|_| panic!("synthetic probe abort boundary"));
+        assert_eq!(result.unwrap_err().operation, "coordinated probe panicked");
+        assert!(coordinator.cleaned);
+    }
+}
