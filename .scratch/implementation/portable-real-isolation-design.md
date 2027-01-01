@@ -803,3 +803,38 @@ all actual secret/profile ACCESS_DENIED attempts. Production policy, cleanup,
 permissions, deadlines and lease/P2 are unchanged. A red-first source guard
 protects handle/type/scope wiring; parser/static checks are not target native
 execution. Current-head CI still must establish membership and real denial.
+
+### Skip verbatim drive prefixes before ancestor opens
+
+CI53068851035 at8dc27e44 reached the explicit cross-account-denial/control/
+preservation/account-deleted milestone, then failed the uppercase canonical
+case-alias prepare assertion. This proves that earlier native account scope
+separately, not overall fixture or packaged acceptance. The actual alias
+prepare Result was not captured in that run.
+
+A source-established path-walk bug explains a supported failure path: Rust's
+Windows Prefix::is_drive matches ordinary Disk only; VerbatimDisk therefore
+has an implicit root, and Windows is_absolute uses has_root plus prefix.
+Consequently bare verbatim drive prefixes are considered absolute before a
+RootDir is pushed. The old loop used only is_absolute to skip prefixes and
+could open a prefix-only handle instead of the volume root. Primary Rust1.92
+path.rs and sys/path/windows.rs were read; target execution remains distinct.
+
+The production walk now uses a small private advance_ancestor seam which
+pushes each component but explicitly skips Component::Prefix before opening.
+Ordinary and verbatim drive RootDir and all full components still undergo
+unchanged owner/DACL/reparse/volume validation and retained-handle pins. The
+initial Disk/VerbatimDisk-only grammar is unchanged; no string stripping,
+case normalization, symlink following or namespace broadening is introduced.
+A pure Windows path regression calls that actual production seam for DOS,
+verbatim and uppercase-verbatim inputs and requires the first openable path
+is the full volume root, never a bare prefix.
+
+The real uppercase alias still must prepare and share RootId. New assertions
+preserve root descriptor, original secret bytes and outside sentinel/security.
+If a later alias prepare Err remains, reuse the existing bounded sanitized
+prepare formatter/private CREATE_NEW error channel instead of losing its
+reason or logging a raw path/payload. This fixes the demonstrated source bug,
+not a claim that the uncaptured CI error was independently observed. Native
+alias/full-fixture proof remains pending current-head CI. Account cleanup,
+production security policy, lease/P2 and all other acceptance gates remain.

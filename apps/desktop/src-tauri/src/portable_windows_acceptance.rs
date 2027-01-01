@@ -1299,11 +1299,55 @@ fn prepare_reparse_fixture(base: &Path, user: &str) -> ReparseFixture {
     }
 }
 
+#[test]
+fn verbatim_prefix_is_absolute_but_not_a_volume_component() {
+    assert!(Path::new(r"\\?\C:").is_absolute());
+    assert!(!Path::new("C:").is_absolute());
+    for (input, volume) in [
+        (r"C:\Owned\Data", r"C:\"),
+        (r"\\?\C:\Owned\Data", r"\\?\C:\"),
+        (r"\\?\C:\OWNED\DATA", r"\\?\C:\"),
+    ] {
+        let mut walking = PathBuf::new();
+        let mut opened = Vec::new();
+        for component in Path::new(input).components() {
+            if advance_ancestor(&mut walking, component) {
+                opened.push(walking.clone());
+            }
+        }
+        assert_eq!(opened.len(), 3);
+        assert_eq!(opened[0], Path::new(volume));
+        assert_eq!(opened.last().unwrap(), Path::new(input));
+    }
+}
+
 fn path_oracles(base: &Path, user: &str, root: &TrustedPortableRoot, reparse: &ReparseFixture) {
     // Accepted case spelling aliases must identify the same pinned object.
-    let alias = PathBuf::from(root.path().to_string_lossy().to_uppercase());
-    let alias = TrustedPortableRoot::prepare(&alias).expect("accepted case alias");
+    stage(161);
+    let root_sd = descriptor_bytes(root.path());
+    let alias_path = PathBuf::from(root.path().to_string_lossy().to_uppercase());
+    let alias = match TrustedPortableRoot::prepare(&alias_path) {
+        Ok(alias) => alias,
+        Err(error) => {
+            let diagnostic = prepare_diagnostic(&alias_path, &error);
+            let mut file = platform::create_file(&base.join("prepare-error.json"), user)
+                .expect("create owned sanitized alias error");
+            file.write_all(diagnostic.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+            panic!("accepted case alias failed; sanitized prepare reason recorded");
+        }
+    };
     assert_eq!(alias.id(), root.id());
+    assert_eq!(descriptor_bytes(root.path()), root_sd);
+    assert!(
+        root.read_secret("app-db.key").unwrap().as_deref() == Some("fixture-private-secret\n"),
+        "original secret unchanged after alias admission"
+    );
+    assert_eq!(
+        std::fs::read(&reparse.sentinel).unwrap(),
+        b"outside-original"
+    );
+    assert_eq!(descriptor_bytes(&reparse.sentinel), reparse.original_sd);
     drop(alias);
     let sentinel = &reparse.sentinel;
     let redirect = &reparse.redirect;

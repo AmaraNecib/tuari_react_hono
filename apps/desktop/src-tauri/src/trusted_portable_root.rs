@@ -20,6 +20,17 @@ pub(super) struct TrustedPortableRoot {
     state_prepared: std::sync::atomic::AtomicBool,
 }
 
+fn advance_ancestor(walking: &mut PathBuf, component: Component<'_>) -> bool {
+    walking.push(component.as_os_str());
+    // Rust considers a bare VerbatimDisk prefix absolute via an implicit root.
+    // Neither drive-prefix spelling is an openable volume-root component.
+    #[cfg(windows)]
+    if matches!(component, Component::Prefix(_)) {
+        return false;
+    }
+    walking.is_absolute()
+}
+
 impl TrustedPortableRoot {
     /// Only data/runtime and the control lock may be created before LEASED.
     pub(super) fn prepare(path: &Path) -> Result<Self, String> {
@@ -43,9 +54,7 @@ impl TrustedPortableRoot {
         let mut pins = Vec::new();
         let mut walking = PathBuf::new();
         for component in path.components() {
-            walking.push(component.as_os_str());
-            // A Windows drive prefix is not itself an absolute volume root.
-            if !walking.is_absolute() {
+            if !advance_ancestor(&mut walking, component) {
                 continue;
             }
             let private = walking == path;

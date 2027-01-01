@@ -121,6 +121,14 @@ test("administrator check uses the validated effective impersonation token witho
   assert.match(scope, /ERROR_ACCESS_DENIED/);
 });
 
+test("ancestor walk skips a Windows prefix before opening even when Rust calls it absolute", () => {
+  const root = readFileSync(new URL("../apps/desktop/src-tauri/src/trusted_portable_root.rs", import.meta.url), "utf8");
+  const walk = root.slice(root.indexOf("for component in path.components()"), root.indexOf("let root = pins.last()"));
+  assert.match(root, /matches!\(component, Component::Prefix\(_\)\)/);
+  assert.ok(walk.indexOf("advance_ancestor(&mut walking, component)") < walk.indexOf("platform::open"));
+  assert.match(source, /verbatim_prefix_is_absolute_but_not_a_volume_component/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);
