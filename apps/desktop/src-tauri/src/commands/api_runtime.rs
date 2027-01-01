@@ -937,80 +937,58 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     const HELPER_STARTUP_CONTENT: &str = "api_runtime::tests::sleeping_child";
-
-    fn rename_marker_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
-        #[cfg(windows)] {
-            use std::os::windows::ffi::OsStrExt;
-            let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-            let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-            // Flags zero: no MOVEFILE_REPLACE_EXISTING and no cross-volume copy.
-            if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 { return Err(std::io::Error::last_os_error()); }
-            Ok(())
-        }
+    const HELPER_FRAME_LIMIT: usize = 128;
+    fn helper_readiness_channel() -> std::io::Result<(std::fs::File, std::fs::File)> {
         #[cfg(unix)] {
-            use std::os::unix::ffi::OsStrExt;
-            let source = std::ffi::CString::new(source.as_os_str().as_bytes()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "marker source NUL"))?;
-            let destination = std::ffi::CString::new(destination.as_os_str().as_bytes()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "marker destination NUL"))?;
-            #[cfg(target_os = "linux")]
-            let status = unsafe { libc::renameat2(libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, destination.as_ptr(), libc::RENAME_NOREPLACE) };
-            #[cfg(target_os = "macos")]
-            let status = unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive marker rename unsupported"));
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if status != 0 { return Err(std::io::Error::last_os_error()); }
-            Ok(())
+            use std::os::unix::io::{FromRawFd, IntoRawFd};
+            let (reader, writer) = std::os::unix::net::UnixStream::pair()?;
+            reader.set_nonblocking(true)?;
+            Ok(unsafe { (std::fs::File::from_raw_fd(reader.into_raw_fd()), std::fs::File::from_raw_fd(writer.into_raw_fd())) })
+        }
+        #[cfg(windows)] {
+            use std::os::windows::io::FromRawHandle;
+            let mut reader = std::ptr::null_mut(); let mut writer = std::ptr::null_mut();
+            // NULL attributes: neither endpoint is inheritable. Command passes
+            // only its selected Stdio writer; the reader stays parent-only.
+            if unsafe { windows_sys::Win32::System::Pipes::CreatePipe(&mut reader, &mut writer, std::ptr::null(), 0) } == 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(unsafe { (std::fs::File::from_raw_handle(reader), std::fs::File::from_raw_handle(writer)) })
         }
     }
-    fn marker_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
-        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; let metadata = file.metadata()?; Ok((metadata.dev(), metadata.ino())) }
+    fn helper_read_chunk(reader: &mut std::fs::File, bytes: &mut [u8]) -> std::io::Result<Option<usize>> {
         #[cfg(windows)] {
             use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 { return Err(std::io::Error::last_os_error()); }
-            Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+            let mut available = 0;
+            if unsafe { windows_sys::Win32::System::Pipes::PeekNamedPipe(reader.as_raw_handle(), std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) } == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE as i32) { return Ok(Some(0)); }
+                return Err(error);
+            }
+            if available == 0 { return Ok(None); }
+            if available as usize > bytes.len() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "excess helper stderr")); }
+            let limit = bytes.len().min(available as usize);
+            return reader.read(&mut bytes[..limit]).map(Some);
+        }
+        #[cfg(unix)] {
+            match reader.read(bytes) {
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => Ok(None),
+                result => result.map(Some),
+            }
         }
     }
-    struct MarkerCleanup { pending: PathBuf, published: PathBuf, identity: (u64, u64), armed: bool }
-    impl MarkerCleanup {
-        fn created(file: &std::fs::File, marker: &Path) -> std::io::Result<Self> {
-            Ok(Self { pending: marker.with_extension("pending"), published: marker.into(), identity: marker_identity(file)?, armed: true })
-        }
-        fn matches(&self, path: &Path) -> bool {
-            if std::fs::symlink_metadata(path).map(|metadata| !metadata.is_file() || metadata.file_type().is_symlink()).unwrap_or(true) { return false; }
-            std::fs::File::open(path).and_then(|file| marker_identity(&file)).map(|identity| identity == self.identity).unwrap_or(false)
-        }
+    fn helper_frame(nonce: &str, pid: u32) -> Vec<u8> { format!("{HELPER_STARTUP_CONTENT}|{nonce}|{pid}\n").into_bytes() }
+    fn append_helper_frame(received: &mut Vec<u8>, chunk: &[u8], expected: &[u8]) -> Result<bool, String> {
+        if received.len() + chunk.len() > HELPER_FRAME_LIMIT { return Err("helper stderr readiness exceeded 128 bytes".into()); }
+        received.extend_from_slice(chunk);
+        if !expected.starts_with(received.as_slice()) { return Err(format!("unexpected helper stderr readiness frame, {} bounded bytes received", received.len())); }
+        Ok(received.as_slice() == expected)
     }
-    impl Drop for MarkerCleanup {
-        fn drop(&mut self) {
-            if self.armed { for path in [&self.pending, &self.published] { if self.matches(path) { let _ = std::fs::remove_file(path); } } }
-        }
-    }
-    fn publish_helper_marker_file(marker: &Path, mut file: std::fs::File, mut cleanup: MarkerCleanup, before_publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
-        // File drops before the cleanup guard on error/panic, including Windows.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            file.write_all(HELPER_STARTUP_CONTENT.as_bytes())?;
-            file.flush()?;
-            Ok::<_, std::io::Error>(())
-        }));
-        drop(file);
-        match result { Ok(result) => result?, Err(payload) => std::panic::resume_unwind(payload) }
-        before_publish(&cleanup.pending, marker)?;
-        rename_marker_no_replace(&cleanup.pending, marker)?;
-        cleanup.armed = false; // Successful publication transfers cleanup to parent/caller.
-        Ok(())
-    }
-    fn publish_helper_marker_with(marker: &Path, before_publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
-        let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending"))?;
-        let cleanup = MarkerCleanup::created(&file, marker)?;
-        publish_helper_marker_file(marker, file, cleanup, before_publish)
-    }
-    fn marker_observation(read: std::io::Result<String>) -> Result<Option<String>, String> {
+    fn observe_helper_frame(received: &mut Vec<u8>, read: std::io::Result<Option<usize>>, bytes: &[u8], expected: &[u8]) -> Result<bool, String> {
         match read {
-            Ok(content) => Ok(Some(content)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("helper startup marker read failed: {error}")),
+            Ok(None) => Ok(false),
+            Ok(Some(0)) if received.as_slice() == expected => Ok(true),
+            Ok(Some(0)) => Err("helper stderr closed before completed readiness".into()),
+            Ok(Some(count)) => { append_helper_frame(received, &bytes[..count], expected)?; Ok(false) },
+            Err(error) => Err(format!("helper stderr readiness read failed: {error}")),
         }
     }
     fn initialize_helper_with<T>(child: &mut T, initialize: impl FnOnce(&mut T) -> Result<(), String>, cleanup: impl FnOnce(&mut T)) -> Result<(), String> {
@@ -1021,155 +999,122 @@ mod tests {
             Err(payload) => { cleanup(child); std::panic::resume_unwind(payload) },
         }
     }
-    #[test]
-    fn helper_marker_is_invisible_until_completed_atomic_publication() {
-        let root = std::env::temp_dir().join(format!("tuari-marker-barrier-{:016x}", rand::random::<u64>()));
-        std::fs::create_dir(&root).unwrap();
-        let marker = root.join("ready");
-        let reached = std::cell::Cell::new(false);
-        publish_helper_marker_with(&marker, |pending, final_path| {
-            reached.set(true);
-            assert!(pending.is_file());
-            assert_eq!(marker_observation(std::fs::read_to_string(final_path)), Ok(None));
-            assert_eq!(std::fs::read_to_string(pending).unwrap(), HELPER_STARTUP_CONTENT);
-            Ok(())
-        }).unwrap();
-        assert!(reached.get());
-        assert_eq!(marker_observation(std::fs::read_to_string(&marker)).unwrap(), Some(HELPER_STARTUP_CONTENT.into()));
-        std::fs::remove_file(marker).unwrap();
-        std::fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn helper_marker_publication_never_overwrites_existing_paths() {
-        for existing_pending in [false, true] {
-            let root = std::env::temp_dir().join(format!("tuari-marker-existing-{:016x}", rand::random::<u64>()));
-            std::fs::create_dir(&root).unwrap();
-            let marker = root.join("ready");
-            let existing = if existing_pending { marker.with_extension("pending") } else { marker.clone() };
-            std::fs::write(&existing, b"do-not-adopt-or-overwrite").unwrap();
-            assert!(publish_helper_marker_with(&marker, |_, _| Ok(())).is_err());
-            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "do-not-adopt-or-overwrite");
-            if !existing_pending { assert!(!marker.with_extension("pending").exists()); }
-            std::fs::remove_file(existing).unwrap();
-            std::fs::remove_dir(root).unwrap();
-        }
-    }
-    #[test]
-    fn helper_publication_failure_and_panic_remove_only_owned_staging() {
-        let root = std::env::temp_dir().join(format!("tuari-marker-guard-{:016x}", rand::random::<u64>()));
-        std::fs::create_dir(&root).unwrap();
-        let marker = root.join("ready");
-        let result = std::panic::catch_unwind(|| publish_helper_marker_with(&marker, |_, _| panic!("injected publication panic")));
-        assert!(result.is_err());
-        assert!(!marker.with_extension("pending").exists());
-        let original = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
-        let cleanup = MarkerCleanup::created(&original, &marker).unwrap(); drop(original);
-        let read_only = std::fs::File::open(marker.with_extension("pending")).unwrap();
-        assert!(publish_helper_marker_file(&marker, read_only, cleanup, |_, _| Ok(())).is_err());
-        assert!(!marker.with_extension("pending").exists());
-        std::fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn parent_failure_guard_removes_owned_final_but_preserves_collision() {
-        let root = std::env::temp_dir().join(format!("tuari-parent-marker-{:016x}", rand::random::<u64>()));
-        std::fs::create_dir(&root).unwrap();
-        let marker = root.join("ready");
-        for panic_case in [false, true] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
-                let _owned = MarkerCleanup::created(&file, &marker).unwrap(); drop(file);
-                rename_marker_no_replace(&marker.with_extension("pending"), &marker).unwrap();
-                initialize_helper_with(&mut (), |_| {
-                    if panic_case { assert_eq!(String::new(), HELPER_STARTUP_CONTENT); }
-                    Err("injected parent marker read error".into())
-                }, |_| {})
-            }));
-            assert!(outcome.is_err() || outcome.unwrap().is_err());
-            assert!(!marker.exists());
-        }
-        let file = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
-        let owned = MarkerCleanup::created(&file, &marker).unwrap(); drop(file);
-        std::fs::write(&marker, b"unowned collision").unwrap();
-        drop(owned);
-        assert!(!marker.with_extension("pending").exists());
-        assert_eq!(std::fs::read(&marker).unwrap(), b"unowned collision");
-        std::fs::remove_file(marker).unwrap(); std::fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn helper_read_error_cleans_exact_owned_resource_and_preserves_error() {
-        let mut cleanups = 0;
-        let result = initialize_helper_with(&mut cleanups, |_| {
-            marker_observation(Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected marker read")))?;
-            Ok(())
-        }, |count| *count += 1);
-        assert!(result.unwrap_err().contains("injected marker read"));
-        assert_eq!(cleanups, 1);
-    }
-    #[test]
-    fn helper_malformed_assertion_cleans_before_resuming_panic() {
-        let mut cleanups = 0;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            initialize_helper_with(&mut cleanups, |_| {
-                let content = marker_observation(Ok(String::new()))?.unwrap();
-                assert_eq!(content, HELPER_STARTUP_CONTENT);
-                Ok(())
-            }, |count| *count += 1)
-        }));
-        assert!(result.is_err());
-        assert_eq!(cleanups, 1);
-    }
-    #[test]
-    fn helper_success_keeps_resource_owned_by_caller() {
-        let mut cleanups = 0;
-        initialize_helper_with(&mut cleanups, |_| Ok(()), |count| *count += 1).unwrap();
-        assert_eq!(cleanups, 0);
-    }
     fn child() -> Child { child_with_lock(None) }
-
     fn child_with_lock(lock: Option<&std::fs::File>) -> Child {
-        let marker = std::env::temp_dir().join(format!("tuari-helper-started-{}", rand::random::<u64>()));
-        for path in [&marker, &marker.with_extension("pending")] {
-            match std::fs::symlink_metadata(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                _ => panic!("refuse existing or unqueryable helper marker path"),
-            }
-        }
-        // Parent owns the same staged object before spawning, so it can clean
-        // both names after a child abort without adopting a collision by name.
-        let reservation = OpenOptions::new().create_new(true).read(true).write(true).open(marker.with_extension("pending")).unwrap();
-        let marker_cleanup = MarkerCleanup::created(&reservation, &marker).unwrap();
-        drop(reservation);
+        let nonce = format!("{:032x}", rand::random::<u128>());
+        let (mut reader, writer) = helper_readiness_channel().expect("anonymous helper readiness channel");
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.env("TUARI_LIFECYCLE_MARKER_ID", format!("{}:{}", marker_cleanup.identity.0, marker_cleanup.identity.1));
         command.args(["--exact", "api_runtime::tests::sleeping_child", "--nocapture"])
-            .env("TUARI_LIFECYCLE_TEST_CHILD", "1")
-            .env("TUARI_LIFECYCLE_STARTED_FILE", &marker)
-            .stdout(Stdio::piped());
+            .env("TUARI_LIFECYCLE_TEST_CHILD", "1").env("TUARI_LIFECYCLE_READY_NONCE", &nonce)
+            .stdout(Stdio::piped()).stderr(Stdio::from(writer));
         #[cfg(unix)]
         let slot = lock.map(|file| configure_portable_lock_inheritance(&mut command, file).unwrap());
         #[cfg(windows)]
         let _ = lock;
         let mut child = command.spawn().unwrap();
+        // Drop all parent writer copies before reading. Authentication comes
+        // from the inherited endpoint, not merely a claimed PID or nonce.
+        drop(command);
         #[cfg(unix)]
         drop(slot);
+        let expected = helper_frame(&nonce, child.id());
         initialize_helper_with(&mut child, |child| {
             let deadline = Instant::now() + Duration::from_secs(2);
-            let content = loop {
-                if let Some(status) = child.try_wait().map_err(|error| format!("helper liveness query failed: {error}"))? {
-                    return Err(format!("exact helper exited before startup handshake: {status}"));
+            let mut received = Vec::new();
+            loop {
+                if let Some(status) = child.try_wait().map_err(|error| format!("helper liveness query failed: {error}"))? { return Err(format!("exact helper exited before anonymous readiness: {status}")); }
+                let mut bytes = [0u8; HELPER_FRAME_LIMIT];
+                let read = helper_read_chunk(&mut reader, &mut bytes);
+                if observe_helper_frame(&mut received, read, &bytes, &expected)? {
+                    assert_eq!(received, expected, "exact helper readiness must match name, nonce and owned PID");
+                    return Ok(());
                 }
-                if let Some(content) = marker_observation(std::fs::read_to_string(&marker))? {
-                    if !marker_cleanup.matches(&marker) { return Err("helper final marker is not the reserved object".into()); }
-                    break content;
-                }
-                if Instant::now() >= deadline { return Err("exact helper did not publish its real startup handshake within two seconds".into()); }
+                if Instant::now() >= deadline { return Err("exact helper did not publish anonymous readiness within two seconds".into()); }
                 sleep(Duration::from_millis(10));
-            };
-            assert_eq!(content, HELPER_STARTUP_CONTENT, "exact helper published a malformed startup handshake");
-            std::fs::remove_file(&marker).map_err(|error| format!("owned marker cleanup failed: {error}"))?;
-            Ok(())
+            }
         }, stop_child_process).unwrap_or_else(|error| panic!("{error}"));
+        drop(reader);
         child
+    }
+    fn publish_helper_stderr_frame() {
+        let nonce = std::env::var("TUARI_LIFECYCLE_READY_NONCE").expect("owned helper nonce");
+        assert!(nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()), "invalid helper nonce");
+        // Only the explicit exact-test child takes ownership of this inherited
+        // stderr endpoint. Close before stdout signal/sleep, with no later writes.
+        #[cfg(unix)]
+        let mut writer = {
+            use std::os::unix::io::{AsRawFd, FromRawFd};
+            unsafe { std::fs::File::from_raw_fd(std::io::stderr().as_raw_fd()) }
+        };
+        #[cfg(windows)]
+        let mut writer = {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle};
+            unsafe { std::fs::File::from_raw_handle(std::io::stderr().as_raw_handle()) }
+        };
+        writer.write_all(&helper_frame(&nonce, std::process::id())).expect("write complete helper readiness");
+        writer.flush().expect("flush helper readiness");
+        drop(writer);
+    }
+    #[test]
+    fn helper_frame_requires_complete_exact_name_nonce_and_pid() {
+        let expected = helper_frame("0123456789abcdef0123456789abcdef", 123);
+        for split in 1..expected.len() {
+            let mut received = Vec::new();
+            assert!(!append_helper_frame(&mut received, &expected[..split], &expected).unwrap());
+            assert!(append_helper_frame(&mut received, &expected[split..], &expected).unwrap());
+        }
+        let mut extra_after_frame = expected.clone();
+        assert!(append_helper_frame(&mut extra_after_frame, b"extra", &expected).is_err());
+        assert!(!observe_helper_frame(&mut Vec::new(), Ok(None), &[], &expected).unwrap());
+        assert!(observe_helper_frame(&mut expected.clone(), Ok(Some(0)), &[], &expected).unwrap());
+        for wrong in [helper_frame("ffffffffffffffffffffffffffffffff", 123), helper_frame("0123456789abcdef0123456789abcdef", 999), b"wrong-name\n".to_vec(), [expected.clone(), b"extra".to_vec()].concat(), vec![b'x'; 129]] {
+            assert!(append_helper_frame(&mut Vec::new(), &wrong, &expected).is_err());
+        }
+    }
+    #[test]
+    fn helper_eof_and_read_errors_dispatch_exact_cleanup() {
+        let expected = helper_frame("0123456789abcdef0123456789abcdef", 123);
+        for eof in [false, true] {
+            let mut cleanups = 0;
+            let result = initialize_helper_with(&mut cleanups, |_| {
+                let read = if eof { Ok(Some(0)) } else { Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected readiness read")) };
+                observe_helper_frame(&mut Vec::new(), read, &[], &expected)?; Ok(())
+            }, |count| *count += 1);
+            assert!(result.is_err()); assert_eq!(cleanups, 1);
+        }
+    }
+    #[test]
+    fn helper_wrong_frame_and_excess_dispatch_cleanup_without_acceptance() {
+        let expected = helper_frame("0123456789abcdef0123456789abcdef", 123);
+        for wrong in [helper_frame("0123456789abcdef0123456789abcdef", 999), [expected.clone(), b"extra".to_vec()].concat()] {
+            let mut cleanups = 0;
+            let result = initialize_helper_with(&mut cleanups, |_| {
+                observe_helper_frame(&mut Vec::new(), Ok(Some(wrong.len())), &wrong, &expected)?; Ok(())
+            }, |count| *count += 1);
+            assert!(result.is_err()); assert_eq!(cleanups, 1);
+        }
+    }
+    #[test]
+    fn helper_frame_panic_cleans_before_resuming_and_success_keeps_ownership() {
+        let mut cleanups = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| initialize_helper_with(&mut cleanups, |_| panic!("injected initialization panic"), |count| *count += 1)));
+        assert!(result.is_err()); assert_eq!(cleanups, 1);
+        initialize_helper_with(&mut cleanups, |_| Ok(()), |count| *count += 1).unwrap();
+        assert_eq!(cleanups, 1);
+    }
+    #[test]
+    fn anonymous_helper_channel_is_nonblocking_and_transports_one_frame() {
+        let expected = helper_frame("0123456789abcdef0123456789abcdef", 123);
+        let (mut reader, mut writer) = helper_readiness_channel().unwrap();
+        let mut bytes = [0u8; HELPER_FRAME_LIMIT];
+        assert_eq!(helper_read_chunk(&mut reader, &mut bytes).unwrap(), None);
+        writer.write_all(&expected).unwrap(); writer.flush().unwrap(); drop(writer);
+        let mut received = Vec::new();
+        for _ in 0..HELPER_FRAME_LIMIT {
+            let read = helper_read_chunk(&mut reader, &mut bytes);
+            if observe_helper_frame(&mut received, read, &bytes, &expected).unwrap() { assert_eq!(received, expected); return; }
+        }
+        panic!("anonymous frame did not arrive within bounded reads");
     }
 
     fn assert_stopped(child: &mut Child) {
@@ -1189,14 +1134,7 @@ mod tests {
     #[test]
     fn sleeping_child() {
         if std::env::var_os("TUARI_LIFECYCLE_TEST_CHILD").is_some() {
-            if let Some(path) = std::env::var_os("TUARI_LIFECYCLE_STARTED_FILE") {
-                let marker = Path::new(&path);
-                let file = OpenOptions::new().read(true).write(true).open(marker.with_extension("pending")).expect("parent reserved marker");
-                let identity = marker_identity(&file).unwrap();
-                assert_eq!(std::env::var("TUARI_LIFECYCLE_MARKER_ID").unwrap(), format!("{}:{}", identity.0, identity.1), "reserved marker identity changed");
-                let cleanup = MarkerCleanup::created(&file, marker).unwrap();
-                publish_helper_marker_file(marker, file, cleanup, |_, _| Ok(())).expect("exclusive completed helper marker publication");
-            }
+            publish_helper_stderr_frame();
             println!("TUARI_CHILD_STARTED");
             std::io::stdout().flush().unwrap();
             sleep(Duration::from_secs(5));
