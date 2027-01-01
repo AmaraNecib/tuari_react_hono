@@ -63,6 +63,20 @@ test('exact captured descriptor and inherited child are independently read back'
   assert.doesNotMatch(source, /FILE_FLAG_DELETE_ON_CLOSE/);
 });
 
+test('token query diagnostics preserve exact API errors without fallback or private values', () => {
+  const query = source.slice(source.indexOf('fn validate_token_size('), source.indexOf('fn token_number('));
+  assert.match(query, /!returned && native != ERROR_INSUFFICIENT_BUFFER/);
+  assert.match(query, /required == 0 \|\| required > 65536/);
+  assert.match(query, /required < minimum \|\| required > capacity/);
+  assert.equal((query.match(/let native = unsafe \{ GetLastError\(\) \}/g) ?? []).length, 2);
+  assert.equal((query.match(/SetLastError\(0\)/g) ?? []).length, 2);
+  assert.match(query, /CAPABILITY_TOKEN_QUERY stage=\{\} class=\{\} returned=\{\} required=\{\} native=\{\}/);
+  assert.match(query, /required.min\(65537\)/);
+  assert.match(query, /probe token group extent/);
+  assert.match(source, /fn token_query_status_preserves_api_failure_and_rejects_stale_structural_errors/);
+  assert.doesNotMatch(query, /sid_text|TOKEN_QUERY.*password|std::env|return Ok\(Vec::new\(\)\)/);
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer', 'TokenIsLessPrivilegedAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);

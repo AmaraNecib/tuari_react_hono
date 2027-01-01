@@ -5,7 +5,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -354,9 +355,64 @@ fn require_inherited_child(path: &Path, user: PSID, capability: PSID) -> Result<
     }
     Ok(bytes)
 }
+fn validate_token_size(returned: bool, native: u32, required: u32) -> Result<()> {
+    if !returned && native != ERROR_INSUFFICIENT_BUFFER {
+        return Err(Failure {
+            operation: "probe token size query",
+            native,
+        });
+    }
+    if returned || required == 0 || required > 65536 {
+        return Err(Failure {
+            operation: "probe token size contract",
+            native: 0,
+        });
+    }
+    Ok(())
+}
+fn validate_token_result(
+    returned: bool,
+    native: u32,
+    required: u32,
+    capacity: u32,
+    minimum: u32,
+) -> Result<()> {
+    if !returned {
+        return Err(Failure {
+            operation: "probe token query",
+            native,
+        });
+    }
+    if required < minimum || required > capacity {
+        return Err(Failure {
+            operation: "probe token result bounds",
+            native: 0,
+        });
+    }
+    Ok(())
+}
+fn token_query_failure(
+    class: TOKEN_INFORMATION_CLASS,
+    stage: u32,
+    returned: bool,
+    required: u32,
+    error: Failure,
+) -> Failure {
+    // Stages: 1=size, 2=result, 3=group extent. Clamp untrusted lengths only in logs.
+    eprintln!(
+        "CAPABILITY_TOKEN_QUERY stage={} class={} returned={} required={} native={}",
+        stage,
+        class,
+        returned,
+        required.min(65537),
+        error.native
+    );
+    error
+}
 fn token_bytes(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>> {
     let mut size = 0;
-    unsafe {
+    unsafe { SetLastError(0) };
+    let returned = unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
             class,
@@ -364,22 +420,52 @@ fn token_bytes(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Ve
             0,
             &mut size,
         )
-    };
-    if size == 0 || size > 65536 {
-        return Err(failure("probe token buffer"));
-    }
-    let mut bytes = vec![0u64; (size as usize + 7) / 8];
-    if unsafe {
+    } != 0;
+    let native = unsafe { GetLastError() };
+    validate_token_size(returned, native, size)
+        .map_err(|error| token_query_failure(class, 1, returned, size, error))?;
+    let capacity = size;
+    // Keep the backing allocation large enough for even a zero-group typed header.
+    let storage = (size as usize).max(std::mem::size_of::<TOKEN_GROUPS>());
+    let mut bytes = vec![0u64; (storage + 7) / 8];
+    unsafe { SetLastError(0) };
+    let returned = unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
             class,
             bytes.as_mut_ptr().cast(),
-            size,
+            capacity,
             &mut size,
         )
-    } == 0
-    {
-        return Err(failure("probe token query"));
+    } != 0;
+    let native = unsafe { GetLastError() };
+    let minimum = if class == TokenUser {
+        std::mem::size_of::<TOKEN_USER>() as u32
+    } else if class == TokenIntegrityLevel {
+        std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32
+    } else {
+        std::mem::size_of::<u32>() as u32
+    };
+    validate_token_result(returned, native, size, capacity, minimum)
+        .map_err(|error| token_query_failure(class, 2, returned, size, error))?;
+    if class == TokenGroups || class == TokenCapabilities {
+        let count = bytes[0] as u32;
+        let offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+        let extent = offset.checked_add(
+            (count as usize).saturating_mul(std::mem::size_of::<SID_AND_ATTRIBUTES>()),
+        );
+        if count != 0 && extent.map_or(true, |extent| extent > size as usize) {
+            return Err(token_query_failure(
+                class,
+                3,
+                true,
+                size,
+                Failure {
+                    operation: "probe token group extent",
+                    native: 0,
+                },
+            ));
+        }
     }
     Ok(bytes)
 }
@@ -974,6 +1060,42 @@ fn report_windows_version() -> Result<()> {
         value.dwFileVersionLS & 65535
     );
     Ok(())
+}
+
+#[test]
+fn token_query_status_preserves_api_failure_and_rejects_stale_structural_errors() {
+    assert!(validate_token_size(false, ERROR_INSUFFICIENT_BUFFER, 32).is_ok());
+    assert_eq!(validate_token_size(false, 87, 0).unwrap_err().native, 87);
+    assert_eq!(validate_token_size(false, 87, 32).unwrap_err().native, 87);
+    for required in [0, 65537, u32::MAX] {
+        assert_eq!(
+            validate_token_size(false, ERROR_INSUFFICIENT_BUFFER, required)
+                .unwrap_err()
+                .native,
+            0
+        );
+    }
+    assert_eq!(validate_token_size(true, 87, 0).unwrap_err().native, 0);
+    assert_eq!(validate_token_size(true, 87, 32).unwrap_err().native, 0);
+    assert_eq!(
+        validate_token_result(false, 87, 32, 32, 4)
+            .unwrap_err()
+            .native,
+        87
+    );
+    assert!(validate_token_result(true, 87, 4, 32, 4).is_ok());
+    assert_eq!(
+        validate_token_result(true, 87, 33, 32, 4)
+            .unwrap_err()
+            .native,
+        0
+    );
+    assert_eq!(
+        validate_token_result(true, 87, 3, 32, 4)
+            .unwrap_err()
+            .native,
+        0
+    );
 }
 
 #[test]
