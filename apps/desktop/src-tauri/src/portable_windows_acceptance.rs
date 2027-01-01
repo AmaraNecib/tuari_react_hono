@@ -745,13 +745,35 @@ fn required_windows_acceptance_child() {
             attacker_sid,
             "kernel thread identity must actually change"
         );
+        // CheckTokenMembership requires an impersonation token with TOKEN_QUERY.
+        // OpenThreadToken(OpenAsSelf=TRUE) already granted exactly that handle;
+        // do not make a second implicit token-open under attacker access checks.
+        let mut token_type = 0_i32;
+        let mut returned = 0;
+        assert_ne!(
+            unsafe {
+                native_bool(
+                    134,
+                    GetTokenInformation(
+                        effective.as_raw_handle(),
+                        TokenType,
+                        (&mut token_type as *mut i32).cast(),
+                        std::mem::size_of_val(&token_type) as u32,
+                        &mut returned,
+                    ),
+                )
+            },
+            0
+        );
+        assert_eq!(returned as usize, std::mem::size_of_val(&token_type));
+        assert_eq!(token_type, TokenImpersonation);
         let mut admin = 1;
         assert_ne!(
             unsafe {
                 native_bool(
                     112,
                     CheckTokenMembership(
-                        std::ptr::null_mut(),
+                        effective.as_raw_handle(),
                         admin_sid.as_mut_ptr().cast(),
                         &mut admin,
                     ),

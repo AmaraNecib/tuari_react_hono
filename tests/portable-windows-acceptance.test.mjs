@@ -112,6 +112,15 @@ test("MAXIMUM_ALLOWED request boundary independently tests retained and safe-str
   assert.match(source, /maximum_allowed_request_boundary\(base, user\)/);
 });
 
+test("administrator check uses the validated effective impersonation token without leaving impersonation", () => {
+  const scope = source.slice(source.indexOf("let _impersonation = Impersonation::enter(&attacker)"), source.indexOf("let attacker_sd ="));
+  assert.match(scope, /CheckTokenMembership\(\s*effective.as_raw_handle\(\)/);
+  assert.match(scope, /TokenType/);
+  assert.match(scope, /TokenImpersonation/);
+  assert.doesNotMatch(scope, /RevertToSelf\(|drop\(_impersonation\)/);
+  assert.match(scope, /ERROR_ACCESS_DENIED/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);

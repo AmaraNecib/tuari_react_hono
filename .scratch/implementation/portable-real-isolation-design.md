@@ -781,3 +781,25 @@ Linux/CI fixtures, dependencies and lease/P2 protocol are unchanged. Existing
 CreateWellKnownSid calls retain the reviewed null_mut arguments. New target
 execution remains pending independent review and CI; no local native operation
 or compiler was run. P2 availability remains open.
+
+### Query membership through the already validated thread token
+
+At e381f347, CI53066586125 passed the ancestor/request-flag setup and created
+the ordinary account, then failed CheckTokenMembership(NULL, Administrators)
+with ACCESS_DENIED while impersonating. OpenThreadToken(GetCurrentThread(),
+TOKEN_QUERY, OpenAsSelf=TRUE) had already succeeded and its actual TokenUser
+matched the attacker. This is a fixture token-query failure before private
+file denial, not evidence that denial or the full account test passed.
+
+Primary Microsoft CheckTokenMembership documentation requires an impersonation
+token handle with TOKEN_QUERY. NULL selects the current thread token implicitly;
+OpenThreadToken's OpenAsSelf controls which security context opens that token.
+The test now passes the existing validated effective handle instead of asking
+for another implicit open. It additionally queries TokenType through that same
+handle and requires TokenImpersonation. The administrator result must still
+be false. No reversion, privilege grant or account elevation occurs: the same
+RAII impersonation scope encloses control read, attacker-owned precreation and
+all actual secret/profile ACCESS_DENIED attempts. Production policy, cleanup,
+permissions, deadlines and lease/P2 are unchanged. A red-first source guard
+protects handle/type/scope wiring; parser/static checks are not target native
+execution. Current-head CI still must establish membership and real denial.
