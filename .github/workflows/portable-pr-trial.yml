@@ -47,6 +47,32 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Capture trusted setup-node identity before project code
+        id: trusted_node
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { openSync, fstatSync, readSync, closeSync, appendFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(process.version) || process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Unexpected setup-node runtime');
+          const fd = openSync(process.execPath, 'r');
+          const hash = createHash('sha256');
+          let before, total = 0;
+          try {
+            before = fstatSync(fd, { bigint: true });
+            if (!before.isFile() || before.size <= 0n || before.size > 268435456n) throw new Error('Invalid trusted runtime file');
+            const buffer = Buffer.alloc(1048576);
+            let count;
+            while ((count = readSync(fd, buffer, 0, buffer.length, null)) > 0) { total += count; hash.update(buffer.subarray(0, count)); }
+            const after = fstatSync(fd, { bigint: true });
+            for (const key of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']) if (after[key] !== before[key]) throw new Error('Trusted runtime changed during capture');
+            if (BigInt(total) !== before.size) throw new Error('Trusted runtime size mismatch');
+          } finally { closeSync(fd); }
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha256=${hash.digest('hex')}\nsize=${total}\nversion=${process.version}\nplatform=${process.platform}\narch=${process.arch}\n`);
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # reviewed stable action revision
         with:
@@ -72,11 +98,21 @@ jobs:
             eventMergeSha: '${{ github.sha }}',
             runId: '${{ github.run_id }}',
             runAttempt: '${{ github.run_attempt }}',
-            runnerTemp: ${{ toJSON(runner.temp) }}
+            runnerTemp: ${{ toJSON(runner.temp) }},
+            setupNode: {
+              sha256: '${{ steps.trusted_node.outputs.sha256 }}',
+              size: '${{ steps.trusted_node.outputs.size }}',
+              version: '${{ steps.trusted_node.outputs.version }}',
+              platform: '${{ steps.trusted_node.outputs.platform }}',
+              arch: '${{ steps.trusted_node.outputs.arch }}'
+            }
           };
           for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
           if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
           for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const runtime = expected.setupNode;
+          if (!/^[0-9a-f]{64}$/.test(runtime.sha256) || !/^[1-9][0-9]*$/.test(runtime.size) || Number(runtime.size) > 268435456) throw new Error('Invalid trusted runtime hash/size context');
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(runtime.version) || runtime.platform !== 'win32' || runtime.arch !== 'x64') throw new Error('Invalid trusted runtime version/platform context');
           const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
             TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
             GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,
@@ -168,11 +204,21 @@ jobs:
             eventMergeSha: '${{ github.sha }}',
             runId: '${{ github.run_id }}',
             runAttempt: '${{ github.run_attempt }}',
-            runnerTemp: ${{ toJSON(runner.temp) }}
+            runnerTemp: ${{ toJSON(runner.temp) }},
+            setupNode: {
+              sha256: '${{ steps.trusted_node.outputs.sha256 }}',
+              size: '${{ steps.trusted_node.outputs.size }}',
+              version: '${{ steps.trusted_node.outputs.version }}',
+              platform: '${{ steps.trusted_node.outputs.platform }}',
+              arch: '${{ steps.trusted_node.outputs.arch }}'
+            }
           };
           for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
           if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
           for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const runtime = expected.setupNode;
+          if (!/^[0-9a-f]{64}$/.test(runtime.sha256) || !/^[1-9][0-9]*$/.test(runtime.size) || Number(runtime.size) > 268435456) throw new Error('Invalid trusted runtime hash/size context');
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(runtime.version) || runtime.platform !== 'win32' || runtime.arch !== 'x64') throw new Error('Invalid trusted runtime version/platform context');
           const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
             TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
             GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,

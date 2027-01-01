@@ -69,6 +69,9 @@ export function createManifest({ sourceSha, workflowSha, eventMergeSha, runId, r
     assert.ok(Number.isSafeInteger(item.size) && item.size > 0);
   }
   assert.match(runtime.nodeVersion, /^v22\.[0-9]+\.[0-9]+$/);
+  const trustedNode = validateTrustedSetupNode(runtime.setupNode);
+  assert.equal(runtime.nodeVersion, trustedNode.version);
+  assert.deepEqual(runtime.node, { sha256: trustedNode.sha256, size: trustedNode.size });
   assert.match(workflowDigest, digestPattern);
   assert.ok(buildTransforms, 'validated build-transform receipt is mandatory');
   {
@@ -76,12 +79,17 @@ export function createManifest({ sourceSha, workflowSha, eventMergeSha, runId, r
     assert.equal(buildTransforms.sourceSha, sourceSha);
     assert.match(buildTransforms.inputSha256, digestPattern);
     assert.ok(Number.isInteger(buildTransforms.trackedFileCount) && buildTransforms.trackedFileCount > 0 && buildTransforms.trackedFileCount <= 10000);
-    assert.ok(Array.isArray(buildTransforms.transforms) && buildTransforms.transforms.length <= 4);
+    assert.ok(Array.isArray(buildTransforms.transforms) && buildTransforms.transforms.length <= 5);
     for (const item of buildTransforms.transforms) {
-      assert.ok(GENERATED.includes(item.path));
-      assert.ok(['tomllib-complete-semantic-equality-version-and-features', 'exact-build-sidecar-package-serialization', 'complete-canonical-json-equality'].includes(item.validation));
+      assert.ok(GENERATED.includes(item.path) || item.path === TRACKED_NODE);
+      assert.ok(['tomllib-complete-semantic-equality-version-and-features', 'exact-build-sidecar-package-serialization', 'complete-canonical-json-equality', 'trackedbinary-copied-from-trusted-setup-node'].includes(item.validation));
+      if (item.path === TRACKED_NODE) {
+        assert.equal(item.validation, 'trackedbinary-copied-from-trusted-setup-node');
+        assert.deepEqual(item.after, { sha256: trustedNode.sha256, size: trustedNode.size });
+      } else assert.notEqual(item.validation, 'trackedbinary-copied-from-trusted-setup-node');
       for (const digest of [item.before, item.after]) { assert.match(digest.sha256, digestPattern); assert.ok(Number.isSafeInteger(digest.size) && digest.size >= 0); }
     }
+    assert.deepEqual(validateTrustedSetupNode(buildTransforms.setupNode), trustedNode);
     for (const digest of [buildTransforms.actualCargo, buildTransforms.actualRuntimeConfig]) { assert.match(digest.sha256, digestPattern); assert.ok(digest.size > 0); }
   }
   return {
@@ -121,6 +129,7 @@ export function verifyBundle(directory, expectedSourceSha, operations) {
 
 const CARGO = 'apps/desktop/src-tauri/Cargo.toml';
 const RUNTIME_CONFIG = 'apps/desktop/src-tauri/bin/api-runtime/package.json';
+const TRACKED_NODE = 'apps/desktop/src-tauri/bin/node.exe';
 const GENERATED = [CARGO, RUNTIME_CONFIG, 'apps/desktop/src-tauri/gen/schemas/desktop-schema.json', 'apps/desktop/src-tauri/gen/schemas/windows-schema.json'];
 function readText(file, limit = 4 * 1024 * 1024) {
   const chunks = [];
@@ -190,7 +199,18 @@ export function captureBuildInputs(files, sourceSha, root = process.cwd()) {
   assert.deepEqual([...files].sort(), baseline.files.map((entry) => entry.path).sort());
   return baseline;
 }
-export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = process.cwd()) {
+export function validateTrustedSetupNode(value) {
+  assert.ok(value && typeof value === 'object');
+  assert.match(value.sha256, digestPattern);
+  assert.match(value.version, /^v22\.[0-9]+\.[0-9]+$/);
+  assert.equal(value.platform, 'win32');
+  assert.equal(value.arch, 'x64');
+  assert.match(String(value.size), /^[1-9][0-9]*$/);
+  const size = Number(value.size);
+  assert.ok(Number.isSafeInteger(size) && size <= 256 * 1024 * 1024);
+  return { sha256: value.sha256, size, version: value.version, platform: value.platform, arch: value.arch };
+}
+export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = process.cwd(), setupNode = null) {
   // Re-read committed objects at staging. A build-written receipt is never authority.
   const snapshot = committedInputs(sourceSha, root);
   assert.deepEqual([...files].sort(), snapshot.files.map((item) => item.path).sort(), 'tracked input names changed');
@@ -201,6 +221,13 @@ export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = 
     const after = current[index];
     const before = snapshot.files[index];
     if (after.sha256 === before.sha256 && after.size === before.size) continue;
+    if (after.path === TRACKED_NODE) {
+      const expected = validateTrustedSetupNode(setupNode);
+      assert.equal(after.sha256, expected.sha256, 'tracked Node does not match trusted setup-node output');
+      assert.equal(after.size, expected.size, 'tracked Node size mismatch');
+      transforms.push({ path: after.path, before: { sha256: before.sha256, size: before.size }, after: { sha256: after.sha256, size: after.size }, validation: 'trackedbinary-copied-from-trusted-setup-node' });
+      continue;
+    }
     if (before.lfSha256 !== null) {
       const text = readText(path.join(root, after.path), 256 * 1024 * 1024);
       if (createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex') === before.lfSha256) continue;
@@ -226,7 +253,11 @@ export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = 
     transforms.push({ path: after.path, before: { sha256: before.sha256, size: before.size }, after: { sha256: after.sha256, size: after.size }, validation });
   }
   const inputSha256 = createHash('sha256').update(JSON.stringify(snapshot.files)).digest('hex');
-  return { policy: 'exact-source-with-validated-format-transforms-v1', sourceSha, inputSha256,
+  if (files.includes(TRACKED_NODE)) {
+    const expected = validateTrustedSetupNode(setupNode);
+    assert.deepEqual(fingerprint(path.join(root, TRACKED_NODE)), { sha256: expected.sha256, size: expected.size }, 'tracked Node must match trusted runtime even when unchanged');
+  }
+  return { policy: 'exact-source-with-validated-format-transforms-v1', sourceSha, inputSha256, setupNode: setupNode === null ? null : validateTrustedSetupNode(setupNode),
     trackedFileCount: files.length, transforms, actualCargo: fingerprint(path.join(root, CARGO)), actualRuntimeConfig: fingerprint(path.join(root, RUNTIME_CONFIG)) };
 }
 
@@ -235,6 +266,7 @@ export function bindWorkflowAuthority(expected, env) {
   for (const field of ['sourceSha', 'workflowSha', 'eventMergeSha']) assert.match(expected[field], shaPattern);
   assert.match(expected.repository, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
   assert.equal(expected.headRepository, expected.repository);
+  validateTrustedSetupNode(expected.setupNode);
   for (const field of ['runId', 'runAttempt']) assert.match(expected[field], /^[1-9][0-9]*$/);
   assert.ok(path.isAbsolute(expected.runnerTemp) && path.isAbsolute(expected.eventPath));
   const output = path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`);
@@ -262,9 +294,10 @@ function currentIdentity(env, requireClean = true) {
   return sourceSha;
 }
 
-function stage(env) {
+function stage(env, setupNode) {
+  setupNode = validateTrustedSetupNode(setupNode);
   const sourceSha = currentIdentity(env, false);
-  const buildTransforms = validateBuildInputs(null, trackedFiles(), sourceSha);
+  const buildTransforms = validateBuildInputs(null, trackedFiles(), sourceSha, process.cwd(), setupNode);
   assert.ok(buildTransforms, 'validated build transform receipt required');
   const bundle = path.resolve('apps/desktop/src-tauri/target/release/bundle/portable');
   const zips = readdirSync(bundle).filter((name) => /^Tuari-portable(?:-new)?\.zip$/.test(name));
@@ -274,8 +307,10 @@ function stage(env) {
   const node = path.join(portable, 'bin/node.exe');
   const entry = path.join(portable, 'bin/api-runtime/dist/index.cjs');
   const nodeDigest = digestFile(node);
+  assert.deepEqual(nodeDigest, { sha256: setupNode.sha256, size: setupNode.size }, 'packaged Node must match trusted setup-node BEFORE execution');
   const entryDigest = digestFile(entry);
   const nodeVersion = execFileSync(node, ['--version'], { encoding: 'utf8', timeout: 5_000, windowsHide: true }).trim();
+  assert.equal(nodeVersion, setupNode.version, 'trusted packaged Node version mismatch');
   const output = path.resolve(env.TRIAL_OUTPUT_DIR);
   const temp = path.resolve(env.RUNNER_TEMP);
   assert.equal(path.dirname(output), temp, 'artifact directory must be a direct runner-temp child');
@@ -287,7 +322,7 @@ function stage(env) {
   const manifest = createManifest({ sourceSha, workflowSha: env.TRIAL_WORKFLOW_SHA, eventMergeSha: env.TRIAL_EVENT_MERGE_SHA,
     runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, repository: env.GITHUB_REPOSITORY,
     workflowDigest: digestFile('.github/workflows/portable-pr-trial.yml').sha256,
-    zip: { name, ...zipDigest }, runtime: { nodeVersion, node: nodeDigest, apiEntry: entryDigest }, buildTransforms });
+    zip: { name, ...zipDigest }, runtime: { nodeVersion, node: nodeDigest, apiEntry: entryDigest, setupNode }, buildTransforms });
   writeFileSync(path.join(output, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
   verifyBundle(output, sourceSha);
   console.log(`UNVERIFIED portable build-only artifact verified for source ${sourceSha}; runtime smoke skipped: ${SMOKE_REASON}`);
@@ -303,6 +338,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     writeFileSync(env.TRIAL_INPUT_RECEIPT, JSON.stringify(snapshot), { flag: 'wx' });
     console.log(`Exact clean PR source captured: ${sourceSha}; tracked inputs=${snapshot.files.length}`);
   }
-  else if (process.argv[2] === 'stage') stage(env);
+  else if (process.argv[2] === 'stage') stage(env, expected.setupNode);
   else throw new Error('Expected identity or stage');
 }

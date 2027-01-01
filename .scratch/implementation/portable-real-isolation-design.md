@@ -1046,3 +1046,38 @@ creation before Git. These tests verify code wiring, not GitHub precedence by
 simulation. No absolute protection against concurrent same-user/system binary
 replacement is claimed. Workflow permissions, UNVERIFIED status and all
 runtime/unsupported-volume/P2/merge gates remain unchanged.
+
+### Validate the exact trusted setup-node binary copy
+
+ArtifactCI53080208786 identified the next source-backed transform: the tracked
+Node22.14 executable differs from setup-node22's current22.24 executable.
+Existing build-sidecar.mjs copies process.execPath into bin/node.exe. This is
+an intentional toolchain input, not authority to replace arbitrary binaries.
+The parent approved only this fifth named transform.
+
+A new inline step immediately after pinned setup-node captures version,
+platform/architecture, full executable SHA256 and byte size before any project
+helper/install/build code. It hashes the same opened descriptor with before/
+after metadata and byte-count checks, and publishes validated scalar GitHub
+step outputs. Both trusted bootstrap bodies embed these outputs as literal
+expected context, validate them before Git/show/exec and pass them through the
+explicit authority argument. A writable receipt/environment or post-build
+process.execPath cannot redefine the trusted runtime identity.
+
+Only the exact tracked bin/node.exe may now transform when its actual SHA256
+and size match the captured trusted setup-node output. All other binaries and
+source inputs stay strict. The committed original binary digest and transformed
+digest are recorded with validation trackedbinary-copied-from-trusted-setup-node.
+The manifest includes expected setup-node version/platform/arch/hash/size in
+runtime and transform evidence. The duplicate packaged Node must match that
+hash/size BEFORE execution; only then may --version run and must agree with
+the captured version. No arbitrary executable is run to discover its version.
+
+Focused tests accept an exact tiny fixture copy and reject forged binary,
+expected digest/size/version. Source guards require capture before project
+code, literal step-output contexts and digest validation before execution.
+These unit/source tests do not independently prove GitHub step-output provenance;
+actual capture/transform compatibility still needs target CI. The original
+four semantic validators are unchanged; no schema allowance is preemptively
+added. Workflow permissions, UNVERIFIED/runtime-skipped policy and all other
+gates remain unchanged. No local build/binary download/native operation ran.

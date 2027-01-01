@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, open
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs, bindWorkflowAuthority } from '../scripts/ci/portable-pr-trial.mjs';
+import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs, bindWorkflowAuthority, validateTrustedSetupNode } from '../scripts/ci/portable-pr-trial.mjs';
 
+const trustedSetup = { sha256: 'd'.repeat(64), size: 123, version: 'v22.24.0', platform: 'win32', arch: 'x64' };
 const sha = 'a'.repeat(40);
 const other = 'b'.repeat(40);
 const event = { pull_request: { number: 693, head: { sha, repo: { full_name: 'owner/repo' } } } };
@@ -15,8 +16,8 @@ const workflow = readFileSync(new URL('../.github/workflows/portable-pr-trial.ym
 function manifest(zip) {
   return createManifest({ sourceSha: sha, workflowSha: other, eventMergeSha: 'c'.repeat(40),
     runId: '123', runAttempt: '2', repository: 'owner/repo', workflowDigest: 'f'.repeat(64), zip,
-    buildTransforms: { policy: 'exact-source-with-validated-format-transforms-v1', sourceSha: sha, inputSha256: 'f'.repeat(64), trackedFileCount: 1, transforms: [], actualCargo: { sha256: 'a'.repeat(64), size: 1 }, actualRuntimeConfig: { sha256: 'b'.repeat(64), size: 1 } },
-    runtime: { nodeVersion: 'v22.24.0', node: { sha256: 'd'.repeat(64), size: 123 }, apiEntry: { sha256: 'e'.repeat(64), size: 456 } } });
+    buildTransforms: { policy: 'exact-source-with-validated-format-transforms-v1', sourceSha: sha, inputSha256: 'f'.repeat(64), trackedFileCount: 1, transforms: [], setupNode: trustedSetup, actualCargo: { sha256: 'a'.repeat(64), size: 1 }, actualRuntimeConfig: { sha256: 'b'.repeat(64), size: 1 } },
+    runtime: { nodeVersion: 'v22.24.0', node: { sha256: 'd'.repeat(64), size: 123 }, apiEntry: { sha256: 'e'.repeat(64), size: 456 }, setupNode: trustedSetup } });
 }
 
 function fixture() {
@@ -221,7 +222,7 @@ test('immutable authority rejects forged environment and replaces mutable event 
   writeFileSync(fresh, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
   writeFileSync(forged, JSON.stringify({ pull_request: { number: 693, head: { sha: other, repo: { full_name: 'owner/repo' } } } }));
   const expected = { sourceSha: sha, workflowSha: other, eventMergeSha: 'c'.repeat(40), repository: 'owner/repo', headRepository: 'owner/repo', pullRequest: 693,
-    runId: '123', runAttempt: '2', runnerTemp: directory, eventPath: fresh };
+    runId: '123', runAttempt: '2', runnerTemp: directory, eventPath: fresh, setupNode: trustedSetup }
   for (const env of [{ TRIAL_SOURCE_SHA: other }, { GITHUB_RUN_ID: '999' }, { TRIAL_WORKFLOW_SHA: sha }, { TRIAL_OUTPUT_DIR: path.join(directory, 'forged') }]) {
     assert.throws(() => bindWorkflowAuthority(expected, env));
   }
@@ -241,6 +242,36 @@ test('trusted bootstrap embeds immutable contexts and creates fresh event before
   assert.ok(workflow.indexOf('writeFileSync(expected.eventPath') < workflow.indexOf("'fsck'"));
   assert.match(workflow, /JSON.stringify\(expected\)/);
   assert.match(workflow, /env: \{ \.\.\.process.env, \.\.\.values, GITHUB_EVENT_PATH: expected.eventPath \}/);
+});
+
+test('only the exact trusted setup-node copy can transform the tracked binary', () => {
+  const f = buildFixture();
+  const file = 'apps/desktop/src-tauri/bin/node.exe';
+  writeFileSync(path.join(f.root, file), Buffer.from([77, 90, 0, 1]));
+  execFileSync('git', ['-C', f.root, 'add', '--', file]);
+  execFileSync('git', ['-C', f.root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'tracked runtime fixture']);
+  f.sourceSha = execFileSync('git', ['-C', f.root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  f.files.push(file); f.files.sort();
+  writeFileSync(path.join(f.root, file), Buffer.from([77, 90, 0, 2, 3]));
+  const expected = { ...trustedSetup, ...digestFile(path.join(f.root, file)) };
+  const result = validateBuildInputs(null, f.files, f.sourceSha, f.root, expected);
+  assert.equal(result.transforms[0].validation, 'trackedbinary-copied-from-trusted-setup-node');
+  assert.notEqual(result.transforms[0].before.sha256, result.transforms[0].after.sha256);
+  assert.throws(() => validateBuildInputs(null, f.files, f.sourceSha, f.root, { ...expected, sha256: '0'.repeat(64) }));
+  assert.throws(() => validateBuildInputs(null, f.files, f.sourceSha, f.root, { ...expected, size: expected.size + 1 }));
+  writeFileSync(path.join(f.root, file), Buffer.from([77, 90, 0, 9]));
+  assert.throws(() => validateBuildInputs(null, f.files, f.sourceSha, f.root, expected));
+  assert.throws(() => validateTrustedSetupNode({ ...expected, version: 'v20.0.0' }));
+});
+
+test('trusted runtime outputs precede project code and constrain execution', () => {
+  const capture = workflow.indexOf('id: trusted_node');
+  assert.ok(capture > workflow.indexOf('uses: actions/setup-node@'));
+  assert.ok(capture < workflow.indexOf('Verify exact source and artifact-only authority'));
+  assert.ok(capture < workflow.indexOf('pnpm install --frozen-lockfile'));
+  assert.equal([...workflow.matchAll(/sha256: '\$\{\{ steps.trusted_node.outputs.sha256 \}\}'/g)].length, 2);
+  const helper = readFileSync(new URL('../scripts/ci/portable-pr-trial.mjs', import.meta.url), 'utf8');
+  assert.ok(helper.indexOf('packaged Node must match trusted setup-node BEFORE execution') < helper.indexOf("execFileSync(node, ['--version']"));
 });
 
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {
