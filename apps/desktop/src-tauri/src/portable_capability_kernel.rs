@@ -794,6 +794,43 @@ fn signal_post_open_readiness() -> Result<()> {
     })?;
     Ok(())
 }
+#[derive(Debug, PartialEq)]
+enum ProbeWait {
+    Completed,
+    TimedOut,
+}
+fn require_wait_budget(remaining: u32) -> Result<()> {
+    if remaining == 0 {
+        return Err(Failure {
+            operation: "probe budget exhausted before wait",
+            native: 258,
+        });
+    }
+    Ok(())
+}
+fn classify_probe_wait(waited: u32, native: u32) -> Result<ProbeWait> {
+    match waited {
+        WAIT_OBJECT_0 => Ok(ProbeWait::Completed),
+        258 => Ok(ProbeWait::TimedOut),
+        u32::MAX => Err(Failure {
+            operation: "probe wait API failure",
+            native,
+        }),
+        _ => Err(Failure {
+            operation: "unexpected probe wait result",
+            native: 0,
+        }),
+    }
+}
+fn probe_phase(stage: u32, context: u32, started: Instant) {
+    // At most seven probes and five phase observations per probe.
+    eprintln!(
+        "CAPABILITY_PROBE_PHASE stage={} context={} elapsed_ms={}",
+        stage,
+        context,
+        started.elapsed().as_millis().min(u128::from(u32::MAX))
+    );
+}
 fn run_probe(
     coordinator: &mut Coordinator,
     identity_index: usize,
@@ -804,7 +841,9 @@ fn run_probe(
     deadline: Instant,
     behavior: &str,
 ) -> Result<()> {
-    let probe_deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+    let probe_started = Instant::now();
+    let probe_deadline = deadline.min(probe_started + Duration::from_secs(8));
+    let context = (identity_index as u32) * 2 + u32::from(capability.is_some());
     let identity = &coordinator.identities[identity_index];
     let source_token = identity.token()?;
     super::privileges::require_probe_privileges_disabled(source_token)?;
@@ -921,7 +960,8 @@ fn run_probe(
         } else {
             0
         };
-    if unsafe {
+    probe_phase(1, context, probe_started);
+    let launched = unsafe {
         CreateProcessWithTokenW(
             source_token.as_raw_handle(),
             0,
@@ -933,9 +973,24 @@ fn run_probe(
             &startup.StartupInfo,
             &mut info,
         )
-    } == 0
-    {
-        return Err(failure("documented sandbox process launch prerequisite"));
+    };
+    let launch_native = if launched == 0 {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    probe_phase(2, context, probe_started);
+    eprintln!(
+        "CAPABILITY_PROBE_LAUNCH context={} returned={} native={}",
+        context,
+        launched != 0,
+        launch_native
+    );
+    if launched == 0 {
+        return Err(Failure {
+            operation: "documented sandbox process launch prerequisite",
+            native: launch_native,
+        });
     }
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
@@ -952,13 +1007,16 @@ fn run_probe(
         return Err(failure("actual child token"));
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    probe_phase(3, context, probe_started);
     inspect_probe_token(
         &token,
         coordinator.identities[identity_index].sid_ptr(),
         capability.is_some(),
         capability.map(|value| value.as_ptr().cast_mut().cast()),
     )?;
+    probe_phase(4, context, probe_started);
     coordinator.resume_probe(index)?;
+    probe_phase(5, context, probe_started);
     if let Some(ready) = &mut readiness {
         ready.wait(
             &coordinator.probes[index].process,
@@ -976,11 +1034,41 @@ fn run_probe(
         .saturating_duration_since(Instant::now())
         .as_millis()
         .min(if behavior == "timeout" { 1000 } else { 8000 }) as u32;
+    eprintln!(
+        "CAPABILITY_PROBE_WAIT_BEGIN case={} context={} remaining_ms={} elapsed_ms={}",
+        index,
+        context,
+        remaining,
+        probe_started
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u32::MAX))
+    );
+    require_wait_budget(remaining)?;
     let waited = unsafe {
         WaitForSingleObject(coordinator.probes[index].process.as_raw_handle(), remaining)
     };
+    let wait_native = if waited == u32::MAX {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    let mut observed_exit = 0;
+    let exit_returned = unsafe {
+        GetExitCodeProcess(
+            coordinator.probes[index].process.as_raw_handle(),
+            &mut observed_exit,
+        )
+    };
+    let exit_native = if exit_returned == 0 {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    eprintln!("CAPABILITY_PROBE_WAIT_END case={} context={} waited={} native={} exit_returned={} exit_code={} exit_native={} elapsed_ms={}", index, context, waited, wait_native, exit_returned != 0, observed_exit, exit_native, probe_started.elapsed().as_millis().min(u128::from(u32::MAX)));
+    let outcome = classify_probe_wait(waited, wait_native)?;
     if behavior == "timeout" {
-        if remaining == 0 || waited != 258 {
+        if outcome != ProbeWait::TimedOut {
             return Err(Failure {
                 operation: "timeout oracle did not observe live owned child",
                 native: waited,
@@ -990,18 +1078,19 @@ fn run_probe(
         eprintln!("CAPABILITY_LIFECYCLE timeout-owned-job-reaped=true");
         return Ok(());
     }
-    if remaining == 0 || waited != WAIT_OBJECT_0 {
+    if outcome == ProbeWait::TimedOut {
         return Err(Failure {
             operation: "bounded probe timeout",
             native: 258,
         });
     }
-    let mut exit = 0;
-    if unsafe { GetExitCodeProcess(coordinator.probes[index].process.as_raw_handle(), &mut exit) }
-        == 0
-    {
-        return Err(failure("probe exit"));
+    if exit_returned == 0 {
+        return Err(Failure {
+            operation: "probe exit",
+            native: exit_native,
+        });
     }
+    let exit = observed_exit;
     coordinator.probes[index].stop()?;
     if exit != if behavior == "exit" { 88 } else { 77 } {
         return Err(Failure {
@@ -1061,6 +1150,27 @@ fn report_windows_version() -> Result<()> {
         value.dwFileVersionLS & 65535
     );
     Ok(())
+}
+
+#[test]
+fn wait_classification_distinguishes_budget_timeout_api_failure_and_completion() {
+    assert_eq!(
+        require_wait_budget(0).unwrap_err().operation,
+        "probe budget exhausted before wait"
+    );
+    assert_eq!(require_wait_budget(0).unwrap_err().native, 258);
+    assert!(require_wait_budget(1).is_ok());
+    assert_eq!(
+        classify_probe_wait(WAIT_OBJECT_0, 87).unwrap(),
+        ProbeWait::Completed
+    );
+    assert_eq!(classify_probe_wait(258, 87).unwrap(), ProbeWait::TimedOut);
+    assert_eq!(classify_probe_wait(u32::MAX, 6).unwrap_err().native, 6);
+    assert_eq!(classify_probe_wait(128, 87).unwrap_err().native, 0);
+    assert_eq!(
+        classify_probe_wait(7, 87).unwrap_err().operation,
+        "unexpected probe wait result"
+    );
 }
 
 #[test]

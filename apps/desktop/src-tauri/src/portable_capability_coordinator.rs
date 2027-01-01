@@ -913,8 +913,27 @@ impl Coordinator {
                 native: 0,
             });
         }
-        if unsafe { ResumeThread(probe.thread.as_raw_handle()) } == u32::MAX {
-            return Err(failure("resume contained probe"));
+        let previous = unsafe { ResumeThread(probe.thread.as_raw_handle()) };
+        let native = if previous == u32::MAX {
+            unsafe { windows_sys::Win32::Foundation::GetLastError() }
+        } else {
+            0
+        };
+        eprintln!(
+            "CAPABILITY_PROBE_RESUME case={} previous={} native={}",
+            index, previous, native
+        );
+        if previous == u32::MAX {
+            return Err(Failure {
+                operation: "resume contained probe",
+                native,
+            });
+        }
+        if previous != 1 {
+            return Err(Failure {
+                operation: "unexpected probe suspend count",
+                native: 0,
+            });
         }
         Ok(())
     }
@@ -1150,10 +1169,12 @@ impl Coordinator {
     }
     // Always explicit, including a panic/timeout reported by a probe. Drop is fallback only.
     pub(super) fn run<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        privileges::with_profile_privileges(|| self.execute(|coordinator| {
-            coordinator.prepare()?;
-            body(coordinator)
-        }))
+        privileges::with_profile_privileges(|| {
+            self.execute(|coordinator| {
+                coordinator.prepare()?;
+                body(coordinator)
+            })
+        })
     }
     fn execute<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
@@ -1191,10 +1212,10 @@ impl Drop for Coordinator {
     }
 }
 
-#[path = "portable_capability_privileges.rs"]
-mod privileges;
 #[path = "portable_capability_kernel.rs"]
 mod kernel_matrix;
+#[path = "portable_capability_privileges.rs"]
+mod privileges;
 
 #[cfg(test)]
 mod tests {

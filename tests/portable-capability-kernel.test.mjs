@@ -18,7 +18,7 @@ test('approved privilege mutation is isolated to the dedicated coordinator pair'
   assert.match(privileges, /ERROR_NOT_ALL_ASSIGNED/);
   assert.match(privileges, /let status = unsafe \{ GetLastError\(\) \}/);
   assert.doesNotMatch(privileges, /LsaAddAccountRights|SetTokenInformation|SE_DEBUG_NAME|SE_CREATE_TOKEN_NAME|SE_ASSIGNPRIMARYTOKEN_NAME/);
-  assert.match(lifecycle, /privileges::with_profile_privileges\(\|\| self.execute/);
+  assert.match(lifecycle, /privileges::with_profile_privileges\(\|\|\s*\{?\s*self.execute/);
   assert.match(source, /super::privileges::require_probe_privileges_disabled\(token\)\?/);
   const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
   assert.ok(probe.indexOf('require_probe_privileges_disabled(source_token)?') >= 0);
@@ -118,6 +118,21 @@ test('AAP stderr producers match exact stderr consumers while completion stays s
   assert.ok(launcher.indexOf('if ($code -ne 0) { exit $code }') < launcher.indexOf("$err -notmatch 'CAPABILITY_AAP_CASE"));
 });
 
+test('parent wait diagnostics distinguish zero budget and actual wait errors without deadline extension', () => {
+  const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(probe, /deadline.min\(probe_started \+ Duration::from_secs\(8\)\)/);
+  assert.ok(probe.indexOf('require_wait_budget(remaining)?') < probe.indexOf('let waited ='));
+  assert.match(probe, /classify_probe_wait\(waited, wait_native\)\?/);
+  for (const marker of ['CAPABILITY_PROBE_PHASE', 'CAPABILITY_PROBE_LAUNCH', 'CAPABILITY_PROBE_WAIT_BEGIN', 'CAPABILITY_PROBE_WAIT_END']) assert.ok(source.includes(marker));
+  assert.match(probe, /waited == u32::MAX/);
+  assert.match(probe, /GetExitCodeProcess/);
+  assert.match(lifecycle, /let previous = unsafe \{ ResumeThread/);
+  assert.match(lifecycle, /CAPABILITY_PROBE_RESUME case=\{\} previous=\{\} native=\{\}/);
+  assert.match(lifecycle, /previous != 1/);
+  assert.match(source, /fn wait_classification_distinguishes_budget_timeout_api_failure_and_completion/);
+  assert.doesNotMatch(probe, /remaining == 0 \|\| waited != WAIT_OBJECT_0/);
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
@@ -154,7 +169,7 @@ test('timeout receipt distinguishes timed waits from synchronous startup', () =>
 
 test('timeout waits for post-open committed readiness bound to owned PID and nonce', () => {
   const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
-  assert.match(probe, /deadline.min\(Instant::now\(\) \+ Duration::from_secs\(8\)\)/);
+  assert.match(probe, /deadline.min\(probe_started \+ Duration::from_secs\(8\)\)/);
   assert.ok(probe.indexOf('ready.wait(') < probe.indexOf('let remaining ='));
   assert.match(probe, /info.dwProcessId/);
   assert.match(source, /FILE_SHARE_READ \| FILE_SHARE_WRITE\)/);
