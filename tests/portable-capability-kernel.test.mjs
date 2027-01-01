@@ -103,6 +103,21 @@ test('owner-approved AAP observation uses exact READ controls without a false LP
   assert.match(launcher, /aap-read-observed lpac_flag=not_queried installed_lpac=not_tested/);
 });
 
+test('AAP stderr producers match exact stderr consumers while completion stays stdout', () => {
+  const producer = source.match(/eprintln!\("(CAPABILITY_AAP_CASE[^"\n]+)"/);
+  assert.ok(producer, 'AAP cases must be produced on stderr');
+  for (const [sandbox, userAllowed] of [['false', 'true'], ['true', 'false']]) {
+    const marker = producer[1].replace('{}', sandbox).replace('{}', userAllowed);
+    assert.ok(launcher.includes(`$err -notmatch '${marker}'`), 'consume exact AAP marker from stderr');
+    assert.ok(!launcher.includes(`$out -notmatch '${marker}'`), 'stdout cannot stand in for stderr');
+  }
+  const completion = source.match(/println!\("(CAPABILITY_KERNEL_APPCONTAINER_COMPLETE[^"\n]+)"/);
+  assert.ok(completion);
+  assert.ok(launcher.includes(`$out -notmatch '${completion[1]}'`));
+  assert.match(launcher, /\$out -notmatch 'test result: ok/);
+  assert.ok(launcher.indexOf('if ($code -ne 0) { exit $code }') < launcher.indexOf("$err -notmatch 'CAPABILITY_AAP_CASE"));
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
