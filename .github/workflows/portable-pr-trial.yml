@@ -161,8 +161,37 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
 
       - name: Build Portable ZIP and prove its exact copied SQLCipher runtime
+        id: portable_package
         timeout-minutes: 5
+        env:
+          TUARI_PORTABLE_DIAGNOSTICS_DIR: ${{ runner.temp }}/tuari-rename-raw-${{ github.run_id }}-${{ github.run_attempt }}
         run: pnpm --filter @tuari/desktop portable:only
+
+      - name: Sanitize bounded rename failure metadata only
+        id: rename_summary
+        if: failure() && steps.portable_package.outcome == 'failure'
+        env:
+          RENAME_RAW_JSON: ${{ runner.temp }}/tuari-rename-raw-${{ github.run_id }}-${{ github.run_attempt }}/portable-rename-failure.json
+          RENAME_SUMMARY_JSON: ${{ runner.temp }}/tuari-rename-summary-${{ github.run_id }}-${{ github.run_attempt }}.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath $env:RENAME_RAW_JSON -PathType Leaf) {
+            node scripts/ci/portable-rename-summary.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            'available=true' >> $env:GITHUB_OUTPUT
+          } else {
+            'Rename failure metadata unavailable; original package failure remains.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload sanitized rename JSON only after package failure
+        if: failure() && steps.portable_package.outcome == 'failure' && steps.rename_summary.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Portable-rename-metadata-PR693-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-rename-summary-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Check exact Portable ZIP in Windows Shell
         id: shell

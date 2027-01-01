@@ -1081,3 +1081,35 @@ actual capture/transform compatibility still needs target CI. The original
 four semantic validators are unchanged; no schema allowance is preemptively
 added. Workflow permissions, UNVERIFIED/runtime-skipped policy and all other
 gates remain unchanged. No local build/binary download/native operation ran.
+
+### One bounded rename-metadata observation
+
+ArtifactCI53082400631 passed the copied-runtime SQLCipher proof and observed
+its owned process close0, then candidate-directory rename failed EPERM through
+the existing four attempts. Staging was not reached; this is not evidence
+against the trusted Node identity gate. Source inspection found no duplicate
+real Portable build in desktop build followed by portable:only. Actual handle,
+attribute or concurrent destination cause remains unproven; no retry expansion
+or guessed publication workaround is included.
+
+The parent approved one existing JSON-only diagnostic observation. Set the
+builder's existing TUARI_PORTABLE_DIAGNOSTICS_DIR to a unique runner-temp
+run/attempt directory. Do not invoke the WPR packaging wrapper. If that package
+step fails and its exact existing failure JSON exists, reduce it to bounded
+allowlisted metadata before upload. Raw report stays runner-local. The summary
+contains candidate/destination roles and existence/directory/read-only/reparse
+booleans before proof/before rename/after failure, allowlisted error code and
+numeric errno, fixed file-owner query status and at most32 numeric PIDs with
+candidate-resource roles. No absolute path, command line, app/process name,
+raw error message, data, credentials or full descriptor is uploaded.
+
+Only the sanitized <=16KiB JSON is uploaded on actual package failure plus
+successful summary creation. Missing/invalid diagnostics do not turn the
+package failure into success. The default success-only ZIP/proof/staging steps
+remain blocked after failure; no ZIP/ETL/WPR trace or broad wildcard is added.
+No permissions or retry/deadline changes. Restart Manager covers explicit
+files, not directory handles; an empty owner list does not prove no handle.
+A passing subsequent rename is not a retrospective root-cause finding.
+Focused sanitizer/source guards check redaction/selection/failure boundaries.
+No local native packaging/handle query ran. Parent fresh review precedes one
+changed-head evidence run; P2/volume/runtime/merge gates remain unchanged.

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, open
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { summarizeRename } from '../scripts/ci/portable-rename-summary.mjs';
 import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs, bindWorkflowAuthority, validateTrustedSetupNode } from '../scripts/ci/portable-pr-trial.mjs';
 
 const trustedSetup = { sha256: 'd'.repeat(64), size: 123, version: 'v22.24.0', platform: 'win32', arch: 'x64' };
@@ -274,6 +275,39 @@ test('trusted runtime outputs precede project code and constrain execution', () 
   assert.ok(helper.indexOf('packaged Node must match trusted setup-node BEFORE execution') < helper.indexOf("execFileSync(node, ['--version']"));
 });
 
+test('rename failure upload is JSON-only and preserves failure and successful-package gates', () => {
+  assert.match(workflow, /TUARI_PORTABLE_DIAGNOSTICS_DIR:.*tuari-rename-raw-/);
+  assert.match(workflow, /if: failure\(\) && steps.portable_package.outcome == 'failure' && steps.rename_summary.outputs.available == 'true'/);
+  assert.match(workflow, /Test-Path -LiteralPath \$env:RENAME_RAW_JSON -PathType Leaf/);
+  const upload = workflow.slice(workflow.indexOf('- name: Upload sanitized rename JSON'), workflow.indexOf('- name: Check exact Portable ZIP'));
+  assert.match(upload, /path:.*tuari-rename-summary-.*\.json/);
+  assert.doesNotMatch(upload, /\.zip|\.etl|\*\*|include-hidden/);
+  assert.doesNotMatch(workflow, /portable-packaging-capture|wpr\.exe|Start-Process.*wpr|continue-on-error/);
+});
+
+test('rename summary excludes raw paths, names, commands and error payloads', () => {
+  const root = path.resolve(tmpdir(), 'owned-portable-build');
+  const candidate = path.join(root, '.tmp-Tuari-portable');
+  const destination = path.join(root, 'Tuari-portable');
+  const resource = path.join(candidate, 'bin/node.exe');
+  const value = summarizeRename({ event: 'portable-candidate-rename-failed', source: candidate, destination,
+    nativeError: { code: 'EPERM', errno: -4048, message: 'secret-command-password' },
+    beforeProof: { paths: [{ path: candidate, exists: true, kind: 'directory', attributes: 'Directory' }] },
+    afterProofBeforeRename: { paths: [{ path: destination, exists: false }] },
+    immediateFailureSnapshot: { paths: [{ path: candidate, exists: true }], restartManager: { status: 'queried', owners: [
+      { pid: 123, resource, appName: 'private-app', processName: 'private-command', commandLine: 'secret-command-password' },
+      { pid: 456, resource: path.join(tmpdir(), 'outside-owner-data') },
+    ] } },
+  }, root);
+  const text = JSON.stringify(value);
+  assert.doesNotMatch(text, /secret-command-password|private-app|private-command|outside-owner-data/);
+  assert.ok(!text.includes(root));
+  assert.deepEqual(value.fileOwners, [{ pid: 123, role: 'candidate-resource' }]);
+  assert.equal(value.beforeRename.paths[0].exists, false);
+  assert.match(value.directoryHandleCoverage, /not-covered/);
+  assert.throws(() => summarizeRename({ event: 'portable-candidate-rename-failed', source: '/foreign', destination }, root));
+});
+
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {
   assert.match(workflow, /on:\n  pull_request:/);
   assert.doesNotMatch(workflow, /pull_request_target|workflow_dispatch|workflow_run|secrets\.|contents: write|actions: write|id-token: write|environment:/);
@@ -284,7 +318,7 @@ test('artifact workflow is same-repo pull_request only, read-only, pinned and ex
   assert.match(workflow, /cancel-in-progress: true/);
   assert.match(workflow, /timeout-minutes: 45/);
   const actions = [...workflow.matchAll(/uses: ([^\s#]+)/g)].map((match) => match[1]);
-  assert.equal(actions.length, 5);
+  assert.equal(actions.length, 6);
   for (const action of actions) assert.match(action, /@[0-9a-f]{40}$/);
   assert.doesNotMatch(workflow, /gh release|git tag|git push|tauri-action|continue-on-error|\|\| true|version =|config.version|allow-plaintext|--no-verify/);
 });
@@ -298,7 +332,7 @@ test('build-only route preserves existing scripts/proofs and uploads only after 
   assert.match(workflow, /check-portable-zip-shell.ps1/);
   assert.match(workflow, /LEGACY_SMOKE_NOT_APPLICABLE_NEW_PORTABLE_PROTOCOL/);
   assert.doesNotMatch(workflow, /node scripts\/smoke\/installer-smoke|Start-Process|--installer/);
-  assert.ok(workflow.indexOf('execFileSync(process.execPath') < workflow.indexOf('uses: actions/upload-artifact'));
+  assert.ok(workflow.indexOf('execFileSync(process.execPath') < workflow.lastIndexOf('uses: actions/upload-artifact'));
   assert.match(workflow, /--no-replace-objects/);
   assert.match(workflow, /tuari-committed-stager-/);
   assert.match(workflow, /name: UNVERIFIED-Portable-PR693-/);
