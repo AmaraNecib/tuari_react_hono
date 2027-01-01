@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, openSync, readSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle } from '../scripts/ci/portable-pr-trial.mjs';
@@ -67,6 +67,73 @@ test('staged bytes, names, sizes, source identity and upload surface fail closed
     change(input);
     assert.throws(() => verifyBundle(input.directory, sha));
   }
+});
+
+function replacementRace(input, victim) {
+  const outside = path.join(input.directory, 'outside-race-control');
+  writeFileSync(outside, 'outside bytes must never be read');
+  let reads = 0;
+  let raced = false;
+  const operations = {
+    openFile(file, flags) {
+      if (file !== victim) return openSync(file, flags);
+      raced = true;
+      renameSync(victim, `${victim}.original`);
+      try {
+        symlinkSync(outside, victim, 'file');
+        return openSync(victim, flags);
+      } catch (error) {
+        if (error.code === 'ELOOP') throw error; // Real no-follow rejection.
+        if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) throw error;
+        // On Windows without symlink privilege, inject only open's resolved
+        // descriptor. All fstat/identity/read checks still use real OS files.
+        return openSync(outside, constants.O_RDONLY);
+      }
+    },
+    readFile(...args) { reads++; return readSync(...args); },
+  };
+  return { operations, raced: () => raced, reads: () => reads };
+}
+
+test('regular-to-symlink replacement between lstat and open is rejected before outside reads', () => {
+  const input = fixture();
+  const race = replacementRace(input, path.join(input.directory, input.name));
+  assert.throws(() => digestFile(path.join(input.directory, input.name), race.operations));
+  assert.equal(race.raced(), true);
+  assert.equal(race.reads(), 0);
+});
+
+test('bounded manifest read binds validation and bytes to the same descriptor', () => {
+  const input = fixture();
+  const race = replacementRace(input, path.join(input.directory, 'manifest.json'));
+  assert.throws(() => verifyBundle(input.directory, sha, race.operations));
+  assert.equal(race.raced(), true);
+  assert.equal(race.reads(), 0);
+});
+
+test('same-handle hashing rejects size changes and path replacement during reads', () => {
+  for (const replacement of [false, true]) {
+    const input = fixture();
+    const target = path.join(input.directory, input.name);
+    let changed = false;
+    assert.throws(() => digestFile(target, {
+      readFile(...args) {
+        const count = readSync(...args);
+        if (count > 0 && !changed) {
+          if (replacement) renameSync(target, `${target}.original`);
+          writeFileSync(target, 'changed');
+          changed = true;
+        }
+        return count;
+      },
+    }));
+    assert.equal(changed, true);
+  }
+  const input = fixture();
+  writeFileSync(path.join(input.directory, 'manifest.json'), 'x'.repeat(32 * 1024 + 1));
+  let reads = 0;
+  assert.throws(() => verifyBundle(input.directory, sha, { readFile(...args) { reads++; return readSync(...args); } }));
+  assert.equal(reads, 0, 'over-budget manifest must fail before reading');
 });
 
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {

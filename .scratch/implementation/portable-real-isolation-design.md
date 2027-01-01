@@ -911,3 +911,36 @@ requires separate safe provisioning authority and remains a gate. WebView,
 packaged startup/rapid relaunch, DB/crash lifetime, current-head hosted/CI and
 effective protection also remain independent gates. This workflow grants no
 runtime verification, publication, release or merge waiver.
+
+### Bind artifact validation and reads to one opened descriptor
+
+The independent60fcfe08 artifact review found one P2: pathname lstat followed
+by a separate open could hash a replacement symlink target. The manifest had
+the same check/read pattern. Both now share a small private bounded file-read
+routine, not a new configurable filesystem framework.
+
+Before reading any bytes, compare bigint lstat identity/metadata with fstat
+of the opened descriptor and a second pathname lstat. Require regular,
+non-symlink, single-link, nonempty objects with a stable nonzero inode and a
+bounded safe size. Unix opens add O_NOFOLLOW/O_NONBLOCK; Windows does not claim
+those flags prevent following. On Windows a replaced target may be opened,
+but its descriptor/path identity must match before any byte is read. Changes
+fail closed. Hash and manifest reads use that exact descriptor, count bytes
+against the validated size, then require matching descriptor/path identity,
+mode/link/size and nanosecond modification/change timestamps after reading.
+Manifest remains bounded32KiB; hashing keeps1MiB chunks and safe-integer size.
+
+Focused tests inject only the open/read operations at the real OS seam. They
+swap an owned regular path for a real symlink where supported. Without Windows
+symlink privilege, the injected open returns the real outside descriptor that
+following would produce. Actual fstat/lstat checks and reads are not mocked.
+Both digest and manifest cases must reject with zero reads of outside bytes.
+Other tests mutate file size or replace the path during reads and require
+failure, and oversized manifests fail before reading. Small ordinary temporary
+file fixtures do not execute applications, builds or native security operations.
+
+Malicious same-user code remains outside the broader trust guarantee; these
+checks do not claim an atomic Windows pathname lock or prevent later changes
+after validation/upload. They close the reviewed read/hash binding error and
+keep changed input from successful staging. Workflow permissions/source
+identity/UNVERIFIED policy and every normal acceptance gate remain unchanged.

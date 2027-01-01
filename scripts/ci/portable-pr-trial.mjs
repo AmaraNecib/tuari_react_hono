@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { constants, copyFileSync, lstatSync, mkdirSync, openSync, closeSync, readSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, openSync, closeSync, readSync, fstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -19,17 +19,44 @@ export function validateIdentity({ event, repository, sourceSha, actualSha }) {
   return sourceSha;
 }
 
-export function digestFile(file) {
-  const info = lstatSync(file);
-  assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && info.size > 0, 'require nonempty regular single-link artifact');
-  const hash = createHash('sha256');
-  const fd = openSync(file, 'r');
+function readValidatedFile(file, maxBytes, onChunk, { openFile = openSync, readFile = readSync } = {}) {
+  const checked = lstatSync(file, { bigint: true });
+  const regular = (info) => assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1n
+    && info.ino > 0n && info.size > 0n && info.size <= BigInt(maxBytes), 'require bounded nonempty regular single-link file with stable identity');
+  const unchanged = (actual, expected) => {
+    regular(actual);
+    for (const field of ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs']) {
+      assert.equal(actual[field], expected[field], `file changed: ${field}`);
+    }
+  };
+  regular(checked);
+  // Windows does not supply portable O_NOFOLLOW semantics. On that platform
+  // validate the opened descriptor and pathname identity before reading bytes.
+  const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openFile(file, flags);
   try {
-    const buffer = Buffer.alloc(1024 * 1024);
+    const opened = fstatSync(fd, { bigint: true });
+    unchanged(opened, checked);
+    unchanged(lstatSync(file, { bigint: true }), opened);
+    const buffer = Buffer.alloc(Math.min(1024 * 1024, maxBytes + 1));
+    let total = 0;
     let count;
-    while ((count = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, count));
+    while ((count = readFile(fd, buffer, 0, Math.min(buffer.length, maxBytes - total + 1), null)) > 0) {
+      total += count;
+      assert.ok(total <= Number(opened.size), 'file grew beyond validated size');
+      onChunk(buffer.subarray(0, count));
+    }
+    assert.equal(total, Number(opened.size), 'file byte count changed');
+    unchanged(fstatSync(fd, { bigint: true }), opened);
+    unchanged(lstatSync(file, { bigint: true }), opened);
+    return total;
   } finally { closeSync(fd); }
-  return { sha256: hash.digest('hex'), size: info.size };
+}
+
+export function digestFile(file, operations) {
+  const hash = createHash('sha256');
+  const size = readValidatedFile(file, Number.MAX_SAFE_INTEGER, (chunk) => hash.update(chunk), operations);
+  return { sha256: hash.digest('hex'), size };
 }
 
 export function createManifest({ sourceSha, workflowSha, eventMergeSha, runId, runAttempt, repository, zip, runtime, workflowDigest }) {
@@ -56,12 +83,12 @@ export function createManifest({ sourceSha, workflowSha, eventMergeSha, runId, r
   };
 }
 
-export function verifyBundle(directory, expectedSourceSha) {
+export function verifyBundle(directory, expectedSourceSha, operations) {
   assert.match(expectedSourceSha, shaPattern);
   const manifestPath = path.join(directory, 'manifest.json');
-  const metadata = lstatSync(manifestPath);
-  assert.ok(metadata.isFile() && !metadata.isSymbolicLink() && metadata.size <= 32 * 1024);
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const chunks = [];
+  readValidatedFile(manifestPath, 32 * 1024, (chunk) => chunks.push(Buffer.from(chunk)), operations);
+  const manifest = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   assert.deepEqual(manifest, createManifest(manifest), 'manifest policy or identity schema mismatch');
   assert.equal(manifest.acceptance, ACCEPTANCE);
   assert.equal(manifest.signed, false);
