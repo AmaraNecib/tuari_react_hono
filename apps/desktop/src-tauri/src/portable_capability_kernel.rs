@@ -1,12 +1,14 @@
 //! Explicit disposable-CI kernel opens. No production profile admission changes.
 use super::*;
+#[path = "portable_aap_control.rs"]
+mod aap_control;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    GetLastError, SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE,
+    GetLastError, SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ,
+    GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -494,13 +496,8 @@ fn inspect_probe_token(
             native: 0,
         });
     }
-    // This fixture claims standard AppContainer only, not Edge's actual LPAC token.
-    if token_number(token, TokenIsLessPrivilegedAppContainer)? != 0 {
-        return Err(Failure {
-            operation: "unexpected LPAC mode",
-            native: 0,
-        });
-    }
+    // Owner-approved claim: public AppContainer launch plus observed AAP access.
+    // No supported LPAC flag query is established; do not fabricate that result.
     let integrity = token_bytes(token, TokenIntegrityLevel)?;
     let integrity_sid = unsafe {
         (*(integrity.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()))
@@ -522,7 +519,7 @@ fn inspect_probe_token(
         });
     }
     eprintln!(
-        "CAPABILITY_TOKEN integrity_rid={} appcontainer={} lpac=false expected_user_match=true",
+        "CAPABILITY_TOKEN integrity_rid={} appcontainer={} lpac_flag=not_queried installed_lpac=not_tested expected_user_match=true",
         integrity_rid, sandbox
     );
     let groups = token_bytes(token, TokenGroups)?;
@@ -867,6 +864,7 @@ fn run_probe(
         ("TUARI_DISPOSABLE_CAPABILITY_PROOF", "1".to_string()),
         ("TUARI_CAPABILITY_PROBE", "1".to_string()),
         ("TUARI_CAPABILITY_BEHAVIOR", behavior.to_string()),
+        ("TUARI_AAP_READ", u32::from(identity_index == 0).to_string()),
         ("TUARI_CAPABILITY_USER", user_text),
         (
             "TUARI_CAPABILITY_TARGET",
@@ -1011,7 +1009,10 @@ fn run_probe(
             native: exit,
         });
     }
-    eprintln!("CAPABILITY_CASE user_match=true nonadmin=true appcontainer={} lpac=false capability_match={} target_allowed={} control_pass=true", capability.is_some(), capability.is_some(), target_allow);
+    eprintln!("CAPABILITY_CASE user_match=true nonadmin=true appcontainer={} lpac_flag=not_queried installed_lpac=not_tested capability_match={} target_allowed={} control_pass=true", capability.is_some(), capability.is_some(), target_allow);
+    if identity_index == 0 {
+        eprintln!("CAPABILITY_AAP_CASE appcontainer={} aap_control_allowed=true user_only_allowed={} lpac_flag=not_queried installed_lpac=not_tested", capability.is_some(), capability.is_none());
+    }
     Ok(())
 }
 
@@ -1169,6 +1170,15 @@ fn capability_open_probe() {
             native: 0,
         })?);
         open_matrix(&control, true)?;
+        if std::env::var("TUARI_AAP_READ").as_deref() == Ok("1") {
+            aap_control::observe(
+                control.parent().ok_or(Failure {
+                    operation: "AAP control base",
+                    native: 0,
+                })?,
+                sandbox,
+            )?;
+        }
         open_matrix(
             &target.parent().ok_or(Failure {
                 operation: "probe target directory",
@@ -1254,6 +1264,7 @@ fn required_capability_kernel_proof() {
             let directory = require_target_descriptor(&private, coordinator.identities[0].sid_ptr(), exact.as_ptr().cast_mut().cast())?;
             Ok((directory, require_inherited_child(&private.join("child.txt"), coordinator.identities[0].sid_ptr(), exact.as_ptr().cast_mut().cast())?))
         })?;
+        let aap = as_identity(&coordinator.identities[0], || aap_control::Controls::create(&base, coordinator.identities[0].sid_ptr()))?;
         // Both owner-context and foreign-context processes use actual primary tokens.
         for (identity, capability, allow) in [(0, None, true), (1, None, false),
             (0, Some(exact.as_slice()), true), (1, Some(exact.as_slice()), false), (0, Some(wrong.as_slice()), false)] {
@@ -1269,6 +1280,8 @@ fn required_capability_kernel_proof() {
                 || std::fs::read(private.join("child.txt")).map_err(|_| Failure { operation: "private preservation read", native: 0 })? != b"synthetic private bytes preserved" {
                 return Err(Failure { operation: "fixture byte or security preservation", native: 0 });
             }
+            aap.verify(coordinator.identities[0].sid_ptr())?;
+            aap.cleanup()?;
             // Remove only these exact synthetic objects while their owner token is alive.
             std::fs::remove_file(private.join("child.txt")).map_err(|_| Failure { operation: "private fixture cleanup", native: 0 })?;
             std::fs::remove_dir(&private).map_err(|_| Failure { operation: "private directory cleanup", native: 0 })?;
@@ -1288,5 +1301,5 @@ fn required_capability_kernel_proof() {
     }
     std::fs::remove_dir(&base).expect("empty fixture cleanup");
     assert!(coordinator.cleaned, "cleanup must precede success");
-    println!("CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned lpac-not-tested");
+    println!("CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned aap-read-observed lpac_flag=not_queried installed_lpac=not_tested");
 }

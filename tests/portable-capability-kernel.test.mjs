@@ -7,6 +7,7 @@ const source = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capa
 const lifecycle = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_coordinator.rs', import.meta.url), 'utf8');
 const launcher = readFileSync(new URL('../scripts/ci/windows-capability-kernel-proof.ps1', import.meta.url), 'utf8');
 const privileges = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_privileges.rs', import.meta.url), 'utf8');
+const aap = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_aap_control.rs', import.meta.url), 'utf8');
 
 test('approved privilege mutation is isolated to the dedicated coordinator pair', () => {
   assert.match(privileges, /OpenProcessToken\(\s*GetCurrentProcess\(\),\s*TOKEN_QUERY \| TOKEN_ADJUST_PRIVILEGES/);
@@ -77,15 +78,41 @@ test('token query diagnostics preserve exact API errors without fallback or priv
   assert.doesNotMatch(query, /sid_text|TOKEN_QUERY.*password|std::env|return Ok\(Vec::new\(\)\)/);
 });
 
+test('owner-approved AAP observation uses exact READ controls without a false LPAC classifier', () => {
+  assert.match(source, /mod aap_control/);
+  assert.match(source, /aap_control::Controls::create/);
+  assert.match(source, /aap.verify\(coordinator.identities\[0\].sid_ptr\(\)\)\?/);
+  assert.match(source, /aap.cleanup\(\)\?/);
+  assert.match(source, /aap_control::observe/);
+  assert.match(aap, /FILE_SHARE_READ,/);
+  assert.match(aap, /DACL_SECURITY_INFORMATION\s*\| PROTECTED_DACL_SECURITY_INFORMATION\s*\| LABEL_SECURITY_INFORMATION/);
+  assert.match(aap, /GetSecurityDescriptorOwner/);
+  assert.match(aap, /GetSecurityDescriptorSacl/);
+  assert.match(aap, /FILE_ATTRIBUTE_REPARSE_POINT/);
+  assert.match(aap, /nNumberOfLinks != 1/);
+  assert.match(aap, /validate_grants\(&grants, directory, aap\)\?/);
+  assert.match(aap, /validate_label\(/);
+  assert.match(aap, /read_open\(&base.join\("aap-read\/user.txt"\), !sandbox\)\?/);
+  assert.match(aap, /read_open\(&base.join\("aap-read\/aap.txt"\), true\)\?/);
+  assert.match(aap, /fn descriptor_rejects_broad_duplicate_capability_and_mutated_grants/);
+  assert.match(aap, /fn mic_and_actual_read_outcomes_fail_closed_without_lpactype_guessing/);
+  assert.match(aap, /validate_read_outcome\(false, error.native, allow\)\?/);
+  assert.doesNotMatch(aap, /TokenIsLessPrivilegedAppContainer|lpac=false|SetTokenInformation|AdjustTokenPrivileges|GENERIC_WRITE/);
+  assert.match(launcher, /CAPABILITY_AAP_CASE appcontainer=false aap_control_allowed=true user_only_allowed=true/);
+  assert.match(launcher, /CAPABILITY_AAP_CASE appcontainer=true aap_control_allowed=true user_only_allowed=false/);
+  assert.match(launcher, /aap-read-observed lpac_flag=not_queried installed_lpac=not_tested/);
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
-  for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer', 'TokenIsLessPrivilegedAppContainer']) assert.ok(source.includes(symbol));
+  for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
   assert.match(source, /probe has administrator group/);
   assert.match(source, /SECURITY_CAPABILITIES/);
   assert.match(source, /PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES/);
   assert.match(source, /CreateProcessWithTokenW/);
-  assert.match(source, /lpac-not-tested/);
-  assert.match(source, /unexpected LPAC mode/);
+  assert.match(source, /lpac_flag=not_queried installed_lpac=not_tested/);
+  assert.doesNotMatch(source, /TokenIsLessPrivilegedAppContainer|lpac=false|unexpected LPAC mode/);
+  assert.doesNotMatch(launcher, /lpac=false|lpac-not-tested/);
   assert.match(source, /std::process::exit\(77\)/);
   assert.match(source, /exit != if behavior == "exit" \{ 88 \} else \{ 77 \}/);
   assert.match(source, /CAPABILITY_WINDOWS_KERNEL_FILE_VERSION/);
