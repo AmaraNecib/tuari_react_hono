@@ -6,6 +6,31 @@ import { summarizeFailure, validateDiagnosticsDirectory } from '../scripts/ci/ca
 const source = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_kernel.rs', import.meta.url), 'utf8');
 const lifecycle = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_coordinator.rs', import.meta.url), 'utf8');
 const launcher = readFileSync(new URL('../scripts/ci/windows-capability-kernel-proof.ps1', import.meta.url), 'utf8');
+const privileges = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_privileges.rs', import.meta.url), 'utf8');
+
+test('approved privilege mutation is isolated to the dedicated coordinator pair', () => {
+  assert.match(privileges, /OpenProcessToken\(\s*GetCurrentProcess\(\),\s*TOKEN_QUERY \| TOKEN_ADJUST_PRIVILEGES/);
+  assert.match(privileges, /!hosted_opt_in\(\) \|\| std::env::var_os\("TUARI_CAPABILITY_PROBE"\).is_some\(\)/);
+  assert.match(privileges, /\[SE_BACKUP_NAME, SE_RESTORE_NAME\]/);
+  assert.match(privileges, /matches.len\(\) != 1/);
+  assert.match(privileges, /AdjustTokenPrivileges/);
+  assert.match(privileges, /ERROR_NOT_ALL_ASSIGNED/);
+  assert.match(privileges, /let status = unsafe \{ GetLastError\(\) \}/);
+  assert.doesNotMatch(privileges, /LsaAddAccountRights|SetTokenInformation|SE_DEBUG_NAME|SE_CREATE_TOKEN_NAME|SE_ASSIGNPRIMARYTOKEN_NAME/);
+  assert.match(lifecycle, /privileges::with_profile_privileges\(\|\| self.execute/);
+  assert.match(source, /super::privileges::require_probe_privileges_disabled\(token\)\?/);
+});
+
+test('privilege snapshot restoration precedes return and preserves failure', () => {
+  assert.match(privileges, /self.restore\(\)\?;[\s\S]*match result/);
+  assert.match(privileges, /actual == self.prior && failure.is_none\(\)/);
+  assert.match(privileges, /proof privilege restoration unproved/);
+  assert.match(privileges, /CAPABILITY_PRIVILEGE_RESTORE_UNPROVED/);
+  assert.match(privileges, /fn panic_restores_before_resuming_and_success_restores_before_return/);
+  assert.match(privileges, /fn absent_pair_fails_before_set_and_partial_enable_rolls_back/);
+  assert.match(privileges, /PairGuard::enable\(api\).is_err\(\)/);
+  assert.match(privileges, /fn restoration_failure_overrides_success_and_keeps_guard_armed/);
+});
 
 test('actual opens use independent positive controls, three access requests and exact denied status', () => {
   assert.match(source, /for rights in \[GENERIC_READ, GENERIC_WRITE, DELETE\]/);

@@ -392,6 +392,7 @@ fn inspect_probe_token(
     sandbox: bool,
     capability: Option<PSID>,
 ) -> Result<()> {
+    super::privileges::require_probe_privileges_disabled(token)?;
     let actual = token_bytes(token, TokenUser)?;
     if unsafe { EqualSid((*(actual.as_ptr().cast::<TOKEN_USER>())).User.Sid, user) } == 0 {
         return Err(Failure {

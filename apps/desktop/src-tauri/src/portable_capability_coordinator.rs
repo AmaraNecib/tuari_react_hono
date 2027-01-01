@@ -1150,10 +1150,10 @@ impl Coordinator {
     }
     // Always explicit, including a panic/timeout reported by a probe. Drop is fallback only.
     pub(super) fn run<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        self.execute(|coordinator| {
+        privileges::with_profile_privileges(|| self.execute(|coordinator| {
             coordinator.prepare()?;
             body(coordinator)
-        })
+        }))
     }
     fn execute<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
@@ -1191,6 +1191,8 @@ impl Drop for Coordinator {
     }
 }
 
+#[path = "portable_capability_privileges.rs"]
+mod privileges;
 #[path = "portable_capability_kernel.rs"]
 mod kernel_matrix;
 
