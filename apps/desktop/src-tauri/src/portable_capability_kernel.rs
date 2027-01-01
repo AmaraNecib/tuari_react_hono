@@ -723,6 +723,8 @@ fn run_probe(
 ) -> Result<()> {
     let probe_deadline = deadline.min(Instant::now() + Duration::from_secs(8));
     let identity = &coordinator.identities[identity_index];
+    let source_token = identity.token()?;
+    super::privileges::require_probe_privileges_disabled(source_token)?;
     let mut readiness = if behavior == "timeout" {
         Some(Readiness::create(base, identity.sid_ptr())?)
     } else {
@@ -837,7 +839,7 @@ fn run_probe(
         };
     if unsafe {
         CreateProcessWithTokenW(
-            identity.token()?.as_raw_handle(),
+            source_token.as_raw_handle(),
             0,
             wide(exe).as_ptr(),
             command.as_mut_ptr(),

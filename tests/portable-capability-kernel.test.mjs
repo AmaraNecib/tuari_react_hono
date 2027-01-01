@@ -19,6 +19,10 @@ test('approved privilege mutation is isolated to the dedicated coordinator pair'
   assert.doesNotMatch(privileges, /LsaAddAccountRights|SetTokenInformation|SE_DEBUG_NAME|SE_CREATE_TOKEN_NAME|SE_ASSIGNPRIMARYTOKEN_NAME/);
   assert.match(lifecycle, /privileges::with_profile_privileges\(\|\| self.execute/);
   assert.match(source, /super::privileges::require_probe_privileges_disabled\(token\)\?/);
+  const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.ok(probe.indexOf('require_probe_privileges_disabled(source_token)?') >= 0);
+  assert.ok(probe.indexOf('require_probe_privileges_disabled(source_token)?') < probe.indexOf('CreateProcessWithTokenW('));
+  assert.match(probe, /CreateProcessWithTokenW\(\s*source_token.as_raw_handle\(\)/);
 });
 
 test('privilege snapshot restoration precedes return and preserves failure', () => {
