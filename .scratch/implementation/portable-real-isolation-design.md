@@ -751,3 +751,33 @@ execution remains pending CI, with installed windows-sys declarations checked
 but no local native compiler/security operation. Root cause stays unknown
 until a concrete case and installed-rights observation are available. P2 and
 all production predicates/prerequisites/account cleanup remain unchanged.
+
+### Correct the observed MAXIMUM_ALLOWED request-flag boundary
+
+CI53064673021 at5c0ce663 established case909/index9 failed before production
+prepare because installed World grants lacked the requested0x02000000 bit.
+The preceding nine real forbidden-grant cases passed both readback retention
+and production rejection. This is an observed fixture precondition defect,
+not a production bypass or universal claim that every Windows kernel strips
+this request flag. Primary ACCESS_MASK documentation identifies MAXIMUM_ALLOWED
+separately from ordinary specific/standard file permissions.
+
+The parent approved a test-only correction: retain all nine genuine file,
+delete, metadata/security and generic-write/all negatives unchanged. Move the
+request flag to its own same-owned-handle readback boundary. If retained, the
+existing production validator must reject and create no child. If absent,
+independently require the entire active installed World grant is a subset of
+known read/traverse plus directory-create, with directory-create actually
+present; any other bit fails. Only then require actual production admission,
+new-private descriptor protection, prepare_state/audit and stable root identity.
+Both branches preserve ancestor descriptor/identity and outside sentinel bytes
+and descriptor. No arbitrary unknown permission or blanket skip is introduced.
+
+A pure test rejects dangerous/reserved bits in the independent stripped-rights
+oracle; it does not fabricate a kernel-stored unknown right or substitute for
+production native proof. A red-first source guard requires both request-flag
+outcomes and actual readback. Production policy, deadlines, accounts/cleanup,
+Linux/CI fixtures, dependencies and lease/P2 protocol are unchanged. Existing
+CreateWellKnownSid calls retain the reviewed null_mut arguments. New target
+execution remains pending independent review and CI; no local native operation
+or compiler was run. P2 availability remains open.

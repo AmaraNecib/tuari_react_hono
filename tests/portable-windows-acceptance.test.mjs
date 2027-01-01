@@ -102,6 +102,16 @@ test("forbidden ancestor oracle verifies installed World grants before claiming 
   assert.match(source, /fixtureGrantRetention/);
 });
 
+test("MAXIMUM_ALLOWED request boundary independently tests retained and safe-stripped outcomes", () => {
+  const boundary = source.slice(source.indexOf("fn maximum_allowed_request_boundary("), source.indexOf("fn assert_new_private_descriptor("));
+  assert.match(boundary, /installed_world_allow_mask\(&handle\)/);
+  assert.match(boundary, /if retained/);
+  assert.match(boundary, /stripped_request_leaves_only_safe_ancestor_rights\(installed\)/);
+  assert.match(boundary, /production retains request flag must reject/);
+  assert.match(boundary, /safe stripped-request ancestor must admit/);
+  assert.match(source, /maximum_allowed_request_boundary\(base, user\)/);
+});
+
 test("account APIs remain in a dual-gated test helper with native identity and cleanup assertions", () => {
   assert.match(source, /GITHUB_ACTIONS/);
   assert.match(source, /RUNNER_ENVIRONMENT/);

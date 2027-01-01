@@ -1000,6 +1000,91 @@ fn fixture_grant_oracle_requires_real_rights_not_directory_create_only() {
     assert!(expected_file_grant_retained(FILE_ALL_ACCESS, 0x10000000));
 }
 
+fn stripped_request_leaves_only_safe_ancestor_rights(installed: u32) -> bool {
+    // Independent test policy oracle: no request, reserved, file-create,
+    // replacement, security, metadata-write or generic-write/all permissions.
+    const READ_AND_DIRECTORY_CREATE: u32 =
+        0x0012_00a9 | 0x8000_0000 | 0x2000_0000 | FILE_ADD_SUBDIRECTORY;
+    installed & !READ_AND_DIRECTORY_CREATE == 0 && installed & FILE_ADD_SUBDIRECTORY != 0
+}
+
+#[test]
+fn stripped_request_boundary_never_accepts_an_unknown_or_dangerous_grant() {
+    assert!(stripped_request_leaves_only_safe_ancestor_rights(
+        FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | FILE_ADD_SUBDIRECTORY
+    ));
+    for forbidden in [
+        FILE_ADD_FILE,
+        FILE_DELETE_CHILD,
+        DELETE,
+        FILE_WRITE_EA,
+        FILE_WRITE_ATTRIBUTES,
+        WRITE_DAC,
+        WRITE_OWNER,
+        0x40000000,
+        0x10000000,
+        0x02000000,
+        0x04000000,
+    ] {
+        assert!(!stripped_request_leaves_only_safe_ancestor_rights(
+            FILE_ADD_SUBDIRECTORY | forbidden
+        ));
+    }
+    assert!(!stripped_request_leaves_only_safe_ancestor_rights(0));
+}
+
+fn maximum_allowed_request_boundary(base: &Path, user: &str) {
+    stage(909);
+    let parent = base.join("maximum-allowed-request-boundary");
+    platform::create_dir(&parent, user).unwrap();
+    security(&parent, user, "(A;;GRGX;;;WD)(A;;0x02000004;;;WD)");
+    let handle = platform::open(&parent, false, false, false).unwrap();
+    let identity = platform::identity(&handle).unwrap();
+    let before = descriptor_bytes(&parent);
+    let sentinel = parent.join("outside-sentinel");
+    let mut file = platform::create_file(&sentinel, user).unwrap();
+    file.write_all(b"request-boundary-original").unwrap();
+    drop(file);
+    let sentinel_sd = descriptor_bytes(&sentinel);
+    let installed = installed_world_allow_mask(&handle);
+    let retained = installed & 0x02000000 != 0;
+    FIXTURE_GRANT_RETENTION.store(
+        if retained { 2 } else { 1 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let child = parent.join("data");
+    if retained {
+        assert!(
+            TrustedPortableRoot::prepare(&child).is_err(),
+            "production retains request flag must reject"
+        );
+        assert!(!child.exists());
+    } else {
+        // CI53064673021 observed removal of this request flag. Do not infer
+        // universal stripping: read the actual installed World grant every run.
+        assert!(
+            stripped_request_leaves_only_safe_ancestor_rights(installed),
+            "stripped request must leave only independently checked safe ancestor rights"
+        );
+        let root = TrustedPortableRoot::prepare(&child)
+            .expect("safe stripped-request ancestor must admit");
+        assert_new_private_descriptor(root.path(), user);
+        root.prepare_state().unwrap();
+        root.audit_existing().unwrap();
+        assert_eq!(
+            TrustedPortableRoot::prepare(&child).unwrap().id(),
+            root.id()
+        );
+    }
+    assert_eq!(descriptor_bytes(&parent), before);
+    assert_eq!(platform::identity(&handle).unwrap(), identity);
+    assert_eq!(
+        std::fs::read(&sentinel).unwrap(),
+        b"request-boundary-original"
+    );
+    assert_eq!(descriptor_bytes(&sentinel), sentinel_sd);
+}
+
 fn assert_new_private_descriptor(path: &Path, user: &str) {
     let file = platform::open(path, false, false, false).unwrap();
     platform::validate(&file, path, user, true, file.metadata().unwrap().is_dir()).unwrap();
@@ -1074,10 +1159,9 @@ fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
     let original_sd = descriptor_bytes(&sentinel);
     // Existing-component adoption must fail unchanged, including an actual-user
     // leaf whose DACL is unsafe. FILE_ADD_FILE is deliberately not accepted.
-    // The final MAXIMUM_ALLOWED case is a distinct request-flag retention
-    // boundary, not a claim that it is an ordinary grantable file permission.
+    // These nine cases are real file/security grants, not request flags.
     for (index, mask) in [
-        2u32, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000, 0x40000000, 0x10000000, 0x02000000,
+        2u32, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000, 0x40000000, 0x10000000,
     ]
     .into_iter()
     .enumerate()
@@ -1108,6 +1192,7 @@ fn ancestor_create_only_regressions(base: &Path, user: &str) -> PathBuf {
         assert_eq!(descriptor_bytes(&unsafe_parent), before);
         assert_eq!(platform::identity(&handle).unwrap(), identity);
     }
+    maximum_allowed_request_boundary(base, user);
     stage(910);
     let file_only = base.join("file-create-only-ancestor");
     platform::create_dir(&file_only, user).unwrap();
