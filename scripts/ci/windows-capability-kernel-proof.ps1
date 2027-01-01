@@ -42,7 +42,9 @@ try {
   $tasks.Add($process.StandardOutput.BaseStream.CopyToAsync($stdoutFile))
   $tasks.Add($process.StandardError.BaseStream.CopyToAsync($stderrFile))
   $timedOut = -not $process.WaitForExit(150000)
-  # All kill, reap, pipe drain and asynchronous close share this ONE 5s budget.
+  # One 5s budget limits timed waits for reap, pipe drain and async close.
+  # Synchronous process startup and filesystem calls are not preemptible here;
+  # the existing three-minute hosted CI step is the outer containment boundary.
   $settle = [Diagnostics.Stopwatch]::StartNew()
   if ($timedOut) {
     $killOut = New-ExclusiveLog 'owned-timeout-reap.stdout.log'
@@ -84,6 +86,8 @@ try {
     ownedKillStarted = $killStarted; ownedKillReaped = $killReaped; ownedKillExit = $killExit
     streamsDrained = $drained; streamCloseComplete = $closeComplete
     sharedReapBudgetMs = 5000; sharedReapElapsedMs = $settle.ElapsedMilliseconds
+    budgetScope = 'timed-waits-only'; synchronousStartupBounded = $false
+    outerContainment = 'hosted-CI-step-three-minutes-not-cleanup-proof'
     partialLogs = 'stdout.log,stderr.log'; cleanupProvedByLauncher = $false
   }
   $receiptFile = New-ExclusiveLog 'launcher-result.json'

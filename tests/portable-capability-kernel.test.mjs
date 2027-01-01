@@ -60,6 +60,11 @@ test('owned timeout and unexpected-exit probes cannot evade explicit cleanup', (
   assert.match(source, /assert!\(coordinator.cleaned/);
 });
 
+test('timeout receipt distinguishes timed waits from synchronous startup', () => {
+  assert.match(launcher, /budgetScope = 'timed-waits-only'; synchronousStartupBounded = \$false/);
+  assert.match(launcher, /outerContainment = 'hosted-CI-step-three-minutes-not-cleanup-proof'/);
+});
+
 test('timeout persists streaming logs and a drain/reap receipt before exit124', () => {
   assert.match(launcher, /\[IO.FileMode\]::CreateNew/);
   assert.match(launcher, /\[IO.FileOptions\]::WriteThrough/);
