@@ -2,6 +2,9 @@
 use super::*;
 #[path = "portable_aap_control.rs"]
 mod aap_control;
+#[path = "portable_desktop_prerequisite.rs"]
+mod desktop_prerequisite;
+const EXPLICIT_DESKTOP: &str = "winsta0\\default";
 #[path = "portable_probe_status.rs"]
 mod probe_status;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -847,6 +850,9 @@ fn run_probe(
     let probe_deadline = deadline.min(probe_started + Duration::from_secs(8));
     let context = (identity_index as u32) * 2 + u32::from(capability.is_some());
     let identity = &coordinator.identities[identity_index];
+    if identity_index == 0 && capability.is_none() && behavior == "matrix" {
+        desktop_prerequisite::inspect(identity, EXPLICIT_DESKTOP)?;
+    }
     let mut diagnostic_status =
         if identity_index == 0 && capability.is_none() && behavior == "matrix" {
             Some(as_identity(identity, || {
@@ -894,7 +900,7 @@ fn run_probe(
     let mut startup = STARTUPINFOEXW::default();
     // Explicit desktop prevents WithToken from automatically granting the user
     // inherited desktop/window-station ACLs. Missing existing access is failure.
-    let desktop = wide("winsta0\\default");
+    let desktop = wide(EXPLICIT_DESKTOP);
     startup.StartupInfo.lpDesktop = desktop.as_ptr().cast_mut();
     startup.StartupInfo.cb = if attrs.is_some() {
         std::mem::size_of::<STARTUPINFOEXW>()

@@ -149,6 +149,22 @@ test('diagnostic stages are first ordinary matrix only and snapshot precedes fai
   for (const stage of [1, 2, 3, 4, 5, 6]) assert.ok(source.includes(`probe_status::mark(&mut diagnostic_status, ${stage})`));
 });
 
+test('first ordinary launch diagnoses the explicit desktop without shared-object mutation', () => {
+  const query = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_desktop_prerequisite.rs', import.meta.url), 'utf8');
+  assert.match(source, /desktop_prerequisite::inspect\(identity, EXPLICIT_DESKTOP\)\?/);
+  assert.match(source, /let desktop = wide\(EXPLICIT_DESKTOP\)/);
+  const launch = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.ok(launch.indexOf('desktop_prerequisite::inspect') < launch.indexOf('CreateProcessWithTokenW('));
+  for (const api of ['GetProcessWindowStation', 'OpenWindowStationW', 'OpenDesktopW', 'GetUserObjectSecurity', 'GetUserObjectInformationW', 'DuplicateTokenEx', 'TokenImpersonation', 'AccessCheck', 'CloseDesktop', 'CloseWindowStation']) assert.ok(query.includes(api));
+  assert.match(query, /require_name\(current, "WinSta0"\)\?/);
+  assert.match(query, /require_name\(desktop.raw, "Default"\)\?/);
+  assert.match(query, /discretionary_only=true/);
+  assert.match(query, /fn discretionary_decision_distinguishes_query_failure_partial_denial_and_allowed/);
+  assert.doesNotMatch(query, /SetUserObjectSecurity|SetProcessWindowStation|SetThreadDesktop|CreateWindowStation|CreateDesktop|ImpersonateLoggedOnUser|AdjustTokenPrivileges/);
+  const cargo = readFileSync(new URL('../apps/desktop/src-tauri/Cargo.toml', import.meta.url), 'utf8');
+  assert.match(cargo, /"Win32_System_StationsAndDesktops"/);
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
