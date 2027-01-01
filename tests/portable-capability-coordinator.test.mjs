@@ -56,7 +56,11 @@ test('owned probe jobs are contained before resume and cleanup gates profile del
 test('explicit run cleans caught failures; Drop is a secondary fallback', () => {
   const run = native.slice(native.indexOf('fn execute<T>'), native.indexOf('impl Drop for Coordinator'));
   assert.ok(run.indexOf('catch_unwind') < run.indexOf('self.cleanup()'));
-  assert.match(run, /errors.into_iter\(\).next\(\)/);
+  assert.match(run, /settle_cleanup\(outcome, report\)/);
+  assert.match(native, /report.errors.into_iter\(\).next\(\)/);
+  assert.match(native, /ProfileCleanupState::ObserveAbsence/);
+  assert.match(native, /CAPABILITY_PROOF_UNRESOLVED_CLEANUP_IDENTITY/);
+  assert.match(native, /account identity capture cannot be retried/);
   assert.match(native, /empty_supervisor_cleans_after_probe_failure_without_native_operations/);
   assert.match(native, /empty_supervisor_cleans_after_caught_probe_panic_without_native_operations/);
   assert.match(native, /if self.identities.is_empty\(\) && self.probes.is_empty\(\)/);

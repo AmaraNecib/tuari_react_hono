@@ -47,16 +47,118 @@ impl Drop for NetBuffer {
         unsafe { NetApiBufferFree(self.0.cast()) };
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileCleanupState {
+    Unowned,
+    DeleteNeeded,
+    ObserveAbsence,
+    Complete,
+}
+impl ProfileCleanupState {
+    fn pending(self) -> bool {
+        matches!(self, Self::DeleteNeeded | Self::ObserveAbsence)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FolderObservation {
+    Absent,
+    Present,
+}
+fn advance_profile_cleanup(
+    state: &mut ProfileCleanupState,
+    mut delete: impl FnMut() -> Result<()>,
+    mut observe: impl FnMut() -> Result<FolderObservation>,
+) -> Result<()> {
+    if *state == ProfileCleanupState::DeleteNeeded {
+        delete()?;
+        // Save success before observation. A failed observation must never re-delete.
+        *state = ProfileCleanupState::ObserveAbsence;
+    }
+    if *state == ProfileCleanupState::ObserveAbsence {
+        match observe()? {
+            FolderObservation::Absent => *state = ProfileCleanupState::Complete,
+            FolderObservation::Present => {
+                return Err(Failure {
+                    operation: "sandbox folder still present",
+                    native: 0,
+                })
+            }
+        }
+    }
+    Ok(())
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum UnresolvedCleanup {
+    AccountIdentityUnbound { slot: usize },
+}
+#[derive(Default)]
+pub(super) struct CleanupReport {
+    errors: Vec<Failure>,
+    unresolved: Vec<UnresolvedCleanup>,
+}
+fn settle_cleanup<T>(outcome: Result<T>, report: CleanupReport) -> Result<T> {
+    if !report.unresolved.is_empty() {
+        if let Err(error) = &outcome {
+            eprintln!(
+                "capability pre-cleanup failure operation={} native={}",
+                error.operation, error.native
+            );
+        }
+        for issue in &report.unresolved {
+            eprintln!("CAPABILITY_PROOF_UNRESOLVED_CLEANUP_IDENTITY {issue:?}");
+        }
+        return Err(Failure {
+            operation: "unresolved account identity requires hosted-job disposal",
+            native: 1,
+        });
+    }
+    if let Some(error) = report.errors.into_iter().next() {
+        return Err(error);
+    }
+    outcome
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdentityBinding {
+    Unattempted,
+    Uncertain,
+    Bound,
+}
+fn acquire_identity_baseline<T>(
+    binding: &mut IdentityBinding,
+    acquire: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if *binding != IdentityBinding::Unattempted {
+        return Err(Failure {
+            operation: "account identity capture cannot be retried",
+            native: 0,
+        });
+    }
+    *binding = IdentityBinding::Uncertain;
+    let value = acquire()?;
+    *binding = IdentityBinding::Bound;
+    Ok(value)
+}
+fn account_cleanup_authority(
+    created: bool,
+    identity_binding: IdentityBinding,
+    slot: usize,
+) -> std::result::Result<(), UnresolvedCleanup> {
+    if created && identity_binding != IdentityBinding::Bound {
+        Err(UnresolvedCleanup::AccountIdentityUnbound { slot })
+    } else {
+        Ok(())
+    }
+}
 struct Profile {
     name: Vec<u16>,
-    // True only after this attempt started a non-adopting creation call.
-    cleanup_required: bool,
+    state: ProfileCleanupState,
     folder: Option<PathBuf>,
 }
 struct Identity {
     name: Vec<u16>,
     created: bool,
     sid: Vec<u64>,
+    identity_binding: IdentityBinding,
     token: Option<OwnedHandle>,
     profile: Profile,
 }
@@ -95,7 +197,8 @@ impl Identity {
                 native: code,
             });
         }
-        if self.sid.is_empty()
+        if self.identity_binding != IdentityBinding::Bound
+            || self.sid.is_empty()
             || unsafe {
                 EqualSid(
                     (*(raw.cast::<USER_INFO_4>())).usri4_user_sid,
@@ -141,33 +244,37 @@ impl Identity {
             });
         }
         self.created = true;
-        let mut raw = std::ptr::null_mut();
-        let code = unsafe { NetUserGetInfo(std::ptr::null(), self.name.as_ptr(), 4, &mut raw) };
-        let _buffer = NetBuffer(raw);
-        if code != 0 {
-            return Err(Failure {
-                operation: "capture created account identity",
-                native: code,
-            });
-        }
-        let sid = unsafe { (*(raw.cast::<USER_INFO_4>())).usri4_user_sid };
-        if unsafe { IsValidSid(sid) } == 0 {
-            return Err(Failure {
-                operation: "invalid created account identity",
-                native: 0,
-            });
-        }
-        let length = unsafe { GetLengthSid(sid) };
-        if length == 0 || length > 256 {
-            return Err(Failure {
-                operation: "created account SID length",
-                native: 0,
-            });
-        }
-        self.sid = vec![0; (length as usize + 7) / 8];
-        if unsafe { CopySid(length, self.sid_ptr(), sid) } == 0 {
-            return Err(failure("copy created identity"));
-        }
+        let name = &self.name;
+        self.sid = acquire_identity_baseline(&mut self.identity_binding, || {
+            let mut raw = std::ptr::null_mut();
+            let code = unsafe { NetUserGetInfo(std::ptr::null(), name.as_ptr(), 4, &mut raw) };
+            let _buffer = NetBuffer(raw);
+            if code != 0 {
+                return Err(Failure {
+                    operation: "capture created account identity",
+                    native: code,
+                });
+            }
+            let sid = unsafe { (*(raw.cast::<USER_INFO_4>())).usri4_user_sid };
+            if unsafe { IsValidSid(sid) } == 0 {
+                return Err(Failure {
+                    operation: "invalid created account identity",
+                    native: 0,
+                });
+            }
+            let length = unsafe { GetLengthSid(sid) };
+            if length == 0 || length > 256 {
+                return Err(Failure {
+                    operation: "created account SID length",
+                    native: 0,
+                });
+            }
+            let mut captured_sid = vec![0u64; (length as usize + 7) / 8];
+            if unsafe { CopySid(length, captured_sid.as_mut_ptr().cast(), sid) } == 0 {
+                return Err(failure("copy created identity"));
+            }
+            Ok(captured_sid)
+        })?;
         let mut token = std::ptr::null_mut();
         if unsafe {
             LogonUserW(
@@ -479,10 +586,11 @@ impl Coordinator {
                 name: wide(format!("tc{nonce:016x}{role}")),
                 created: false,
                 sid: Vec::new(),
+                identity_binding: IdentityBinding::Unattempted,
                 token: None,
                 profile: Profile {
                     name: wide(format!("tuari.capability.{nonce:016x}.{role}")),
-                    cleanup_required: false,
+                    state: ProfileCleanupState::Unowned,
                     folder: None,
                 },
             });
@@ -574,7 +682,7 @@ impl Coordinator {
                 }
             })?;
             identity.profile.folder = Some(folder);
-            identity.profile.cleanup_required = true;
+            identity.profile.state = ProfileCleanupState::DeleteNeeded;
             let result = as_identity(identity, || {
                 let mut sid = std::ptr::null_mut();
                 let code = unsafe {
@@ -601,7 +709,7 @@ impl Coordinator {
                 Err(error) => {
                     // An existing profile is never ours to adopt or delete.
                     if error.native == 0x800700b7 {
-                        identity.profile.cleanup_required = false;
+                        identity.profile.state = ProfileCleanupState::Unowned;
                     }
                     return Err(error);
                 }
@@ -609,72 +717,88 @@ impl Coordinator {
         }
         Ok(())
     }
-    pub(super) fn cleanup(&mut self) -> Vec<Failure> {
-        let mut errors = Vec::new();
+    pub(super) fn cleanup(&mut self) -> CleanupReport {
+        let mut report = CleanupReport::default();
         if self.identities.is_empty() && self.probes.is_empty() {
             self.cleaned = true;
-            return errors;
+            return report;
         }
-        // Never delete accounts/profiles while a failed earlier revert may remain.
         if unsafe { RevertToSelf() } == 0 {
-            errors.push(failure("cleanup identity revert"));
-            return errors;
+            report.errors.push(failure("cleanup identity revert"));
+            return report;
         }
         for probe in &mut self.probes {
             if let Err(error) = probe.stop() {
-                errors.push(error);
+                report.errors.push(error);
             }
         }
         if self.probes.iter().any(|probe| !probe.reaped) {
-            return errors;
+            return report;
         }
         self.probes.clear();
-        for identity in self.identities.iter_mut().rev() {
-            if identity.profile.cleanup_required {
+        for (slot, identity) in self.identities.iter_mut().enumerate().rev() {
+            if let Err(unresolved) =
+                account_cleanup_authority(identity.created, identity.identity_binding, slot)
+            {
+                // No later SID query may adopt a possibly replaced account.
+                report.unresolved.push(unresolved);
+                continue;
+            }
+            if identity.profile.state.pending() {
+                let mut progress = identity.profile.state;
                 let result = as_identity(identity, || {
-                    let code = unsafe { DeleteAppContainerProfile(identity.profile.name.as_ptr()) };
-                    if code < 0 {
-                        return Err(Failure {
-                            operation: "delete owned sandbox profile",
-                            native: code as u32,
-                        });
-                    }
-                    if let Some(folder) = &identity.profile.folder {
-                        match std::fs::symlink_metadata(folder) {
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            _ => {
+                    advance_profile_cleanup(
+                        &mut progress,
+                        || {
+                            let code = unsafe {
+                                DeleteAppContainerProfile(identity.profile.name.as_ptr())
+                            };
+                            if code < 0 {
                                 return Err(Failure {
-                                    operation: "sandbox folder absence unconfirmed",
-                                    native: 0,
-                                })
+                                    operation: "delete owned sandbox profile",
+                                    native: code as u32,
+                                });
                             }
-                        }
-                    } else {
-                        return Err(Failure {
-                            operation: "sandbox folder identity unavailable after partial setup",
-                            native: 0,
-                        });
-                    }
-                    Ok(())
+                            Ok(())
+                        },
+                        || {
+                            let folder = identity.profile.folder.as_ref().ok_or(Failure {
+                                operation:
+                                    "sandbox folder identity unavailable after partial setup",
+                                native: 0,
+                            })?;
+                            match std::fs::symlink_metadata(folder) {
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    Ok(FolderObservation::Absent)
+                                }
+                                Ok(_) => Ok(FolderObservation::Present),
+                                Err(error) => Err(Failure {
+                                    operation: "sandbox folder absence unconfirmed",
+                                    native: error.raw_os_error().unwrap_or(0) as u32,
+                                }),
+                            }
+                        },
+                    )
                 });
+                // Retain successful deletion even if observation, panic or revert failed.
+                identity.profile.state = progress;
                 if let Err(error) = result {
                     let revert_failed = error.operation == "profile identity revert";
-                    errors.push(error);
+                    report.errors.push(error);
                     if revert_failed {
-                        return errors;
+                        return report;
                     }
                     continue;
                 }
-                identity.profile.cleanup_required = false;
             }
             if identity.created {
                 if let Err(error) = identity.verify_account() {
-                    errors.push(error);
+                    report.errors.push(error);
                     continue;
                 }
                 let code = unsafe { NetUserDel(std::ptr::null(), identity.name.as_ptr()) };
                 if code != 0 {
-                    errors.push(Failure {
+                    report.errors.push(Failure {
                         operation: "delete owned ordinary account",
                         native: code,
                     });
@@ -685,19 +809,20 @@ impl Coordinator {
                         identity.created = false;
                         identity.token = None;
                     }
-                    _ => errors.push(Failure {
+                    _ => report.errors.push(Failure {
                         operation: "ordinary account absence unconfirmed",
                         native: 0,
                     }),
                 }
             }
         }
-        self.cleaned = errors.is_empty()
+        self.cleaned = report.errors.is_empty()
+            && report.unresolved.is_empty()
             && self
                 .identities
                 .iter()
-                .all(|identity| !identity.created && !identity.profile.cleanup_required);
-        errors
+                .all(|identity| !identity.created && !identity.profile.state.pending());
+        report
     }
     // Always explicit, including a panic/timeout reported by a probe. Drop is fallback only.
     pub(super) fn run<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -708,23 +833,25 @@ impl Coordinator {
     }
     fn execute<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
-        let errors = self.cleanup();
-        if let Some(error) = errors.into_iter().next() {
-            return Err(error);
-        }
-        match outcome {
+        let report = self.cleanup();
+        let outcome = match outcome {
             Ok(value) => value,
             Err(_) => Err(Failure {
                 operation: "coordinated probe panicked",
                 native: 0,
             }),
-        }
+        };
+        settle_cleanup(outcome, report)
     }
 }
 impl Drop for Coordinator {
     fn drop(&mut self) {
         if !self.cleaned {
-            for error in self.cleanup() {
+            let report = self.cleanup();
+            for issue in report.unresolved {
+                eprintln!("CAPABILITY_PROOF_UNRESOLVED_CLEANUP_IDENTITY {issue:?}");
+            }
+            for error in report.errors {
                 eprintln!(
                     "capability lifecycle cleanup operation={} native={}",
                     error.operation, error.native
@@ -737,6 +864,179 @@ impl Drop for Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn delete_success_observation_error_retries_only_observation() {
+        let deletes = Cell::new(0);
+        let observations = Cell::new(0);
+        let mut state = ProfileCleanupState::DeleteNeeded;
+        let first = advance_profile_cleanup(
+            &mut state,
+            || {
+                deletes.set(deletes.get() + 1);
+                Ok(())
+            },
+            || {
+                observations.set(observations.get() + 1);
+                Err(Failure {
+                    operation: "injected observation error",
+                    native: 5,
+                })
+            },
+        );
+        assert_eq!(first.unwrap_err().native, 5);
+        assert_eq!(state, ProfileCleanupState::ObserveAbsence);
+        advance_profile_cleanup(
+            &mut state,
+            || panic!("successful profile delete must not be repeated"),
+            || {
+                observations.set(observations.get() + 1);
+                Ok(FolderObservation::Absent)
+            },
+        )
+        .unwrap();
+        assert_eq!((deletes.get(), observations.get()), (1, 2));
+        assert_eq!(state, ProfileCleanupState::Complete);
+    }
+    #[test]
+    fn present_and_inaccessible_folder_never_complete_cleanup() {
+        let mut state = ProfileCleanupState::ObserveAbsence;
+        let present = advance_profile_cleanup(
+            &mut state,
+            || panic!("no re-delete"),
+            || Ok(FolderObservation::Present),
+        );
+        assert_eq!(
+            present.unwrap_err().operation,
+            "sandbox folder still present"
+        );
+        let denied = advance_profile_cleanup(
+            &mut state,
+            || panic!("no re-delete"),
+            || {
+                Err(Failure {
+                    operation: "injected denied",
+                    native: 5,
+                })
+            },
+        );
+        assert_eq!(denied.unwrap_err().native, 5);
+        assert_eq!(state, ProfileCleanupState::ObserveAbsence);
+        advance_profile_cleanup(
+            &mut state,
+            || panic!("no re-delete"),
+            || Ok(FolderObservation::Absent),
+        )
+        .unwrap();
+        assert_eq!(state, ProfileCleanupState::Complete);
+    }
+    #[test]
+    fn failed_delete_retries_delete_without_observing_early() {
+        let mut state = ProfileCleanupState::DeleteNeeded;
+        let error = advance_profile_cleanup(
+            &mut state,
+            || {
+                Err(Failure {
+                    operation: "injected delete failure",
+                    native: 32,
+                })
+            },
+            || panic!("observation cannot follow a failed delete"),
+        );
+        assert_eq!(error.unwrap_err().native, 32);
+        assert_eq!(state, ProfileCleanupState::DeleteNeeded);
+        advance_profile_cleanup(&mut state, || Ok(()), || Ok(FolderObservation::Absent)).unwrap();
+        assert_eq!(state, ProfileCleanupState::Complete);
+    }
+    #[test]
+    fn post_delete_observer_panic_preserves_delete_success() {
+        let mut state = ProfileCleanupState::DeleteNeeded;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            advance_profile_cleanup(
+                &mut state,
+                || Ok(()),
+                || panic!("injected observation panic"),
+            )
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(state, ProfileCleanupState::ObserveAbsence);
+        advance_profile_cleanup(
+            &mut state,
+            || panic!("no re-delete"),
+            || Ok(FolderObservation::Absent),
+        )
+        .unwrap();
+        assert_eq!(state, ProfileCleanupState::Complete);
+    }
+    #[test]
+    fn unowned_or_complete_profile_never_calls_native_boundaries() {
+        for mut state in [ProfileCleanupState::Unowned, ProfileCleanupState::Complete] {
+            advance_profile_cleanup(
+                &mut state,
+                || panic!("unowned delete"),
+                || panic!("unneeded observation"),
+            )
+            .unwrap();
+        }
+    }
+    #[test]
+    fn sid_capture_uncertainty_is_typed_and_forbids_rebinding_or_name_only_delete() {
+        for failure_stage in 0..3 {
+            let mut binding = IdentityBinding::Unattempted;
+            let visited = Cell::new(0);
+            let captured: Result<Vec<u64>> = acquire_identity_baseline(&mut binding, || {
+                for stage in 0..3 {
+                    visited.set(visited.get() + 1);
+                    if stage == failure_stage {
+                        return Err(Failure {
+                            operation: "injected SID API boundary",
+                            native: stage,
+                        });
+                    }
+                }
+                Ok(vec![1])
+            });
+            assert_eq!(captured.unwrap_err().native, failure_stage);
+            assert_eq!(visited.get(), failure_stage + 1);
+            assert_eq!(binding, IdentityBinding::Uncertain);
+            assert_eq!(
+                account_cleanup_authority(true, binding, 1),
+                Err(UnresolvedCleanup::AccountIdentityUnbound { slot: 1 })
+            );
+            let retry: Result<Vec<u64>> = acquire_identity_baseline(&mut binding, || {
+                panic!("later identity must not be adopted")
+            });
+            assert_eq!(
+                retry.unwrap_err().operation,
+                "account identity capture cannot be retried"
+            );
+        }
+        let mut binding = IdentityBinding::Unattempted;
+        assert_eq!(
+            acquire_identity_baseline(&mut binding, || Ok(vec![7])).unwrap(),
+            vec![7]
+        );
+        assert_eq!(binding, IdentityBinding::Bound);
+        assert!(account_cleanup_authority(true, binding, 0).is_ok());
+        assert!(account_cleanup_authority(false, IdentityBinding::Unattempted, 0).is_ok());
+    }
+    #[test]
+    fn unresolved_identity_overrides_successful_probe_outcome() {
+        let report = CleanupReport {
+            errors: Vec::new(),
+            unresolved: vec![UnresolvedCleanup::AccountIdentityUnbound { slot: 0 }],
+        };
+        let result = settle_cleanup(Ok(()), report);
+        assert_eq!(
+            result.unwrap_err(),
+            Failure {
+                operation: "unresolved account identity requires hosted-job disposal",
+                native: 1
+            }
+        );
+    }
+
     #[test]
     fn empty_supervisor_cleans_after_probe_failure_without_native_operations() {
         let mut coordinator = Coordinator {
