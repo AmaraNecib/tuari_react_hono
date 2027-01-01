@@ -56,7 +56,49 @@ jobs:
         env:
           TRIAL_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
           TRIAL_INPUT_RECEIPT: ${{ runner.temp }}/tuari-pr-inputs-${{ github.run_id }}-${{ github.run_attempt }}.json
-        run: node scripts/ci/portable-pr-trial.mjs identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync } from 'node:fs';
+          import path from 'node:path';
+          const expected = {
+            sourceSha: '${{ github.event.pull_request.head.sha }}',
+            repository: '${{ github.repository }}',
+            headRepository: '${{ github.event.pull_request.head.repo.full_name }}',
+            pullRequest: 693,
+            workflowSha: '${{ github.workflow_sha }}',
+            eventMergeSha: '${{ github.sha }}',
+            runId: '${{ github.run_id }}',
+            runAttempt: '${{ github.run_attempt }}',
+            runnerTemp: ${{ toJSON(runner.temp) }}
+          };
+          for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
+          for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
+            TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
+            GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,
+            RUNNER_TEMP: expected.runnerTemp, TRIAL_OUTPUT_DIR: path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`) };
+          for (const [key, value] of Object.entries(values)) if (process.env[key] !== undefined) {
+            const paths = key === 'RUNNER_TEMP' || key === 'TRIAL_OUTPUT_DIR';
+            if ((paths ? path.resolve(process.env[key]) : process.env[key]) !== (paths ? path.resolve(value) : value)) throw new Error('Step environment disagrees with immutable context');
+          }
+          const directory = mkdtempSync(path.join(expected.runnerTemp, 'tuari-committed-stager-'));
+          expected.eventPath = path.join(directory, 'event.json');
+          const event = { pull_request: { number: 693, head: { sha: expected.sourceSha, repo: { full_name: expected.repository } } } };
+          writeFileSync(expected.eventPath, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
+          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', expected.sourceSha], { timeout: 60000 });
+          const source = execFileSync('git', ['--no-replace-objects', 'show', `${expected.sourceSha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
+          const script = path.join(directory, 'stage.mjs');
+          writeFileSync(script, source, { flag: 'wx' });
+          execFileSync(process.execPath, [script, 'identity', JSON.stringify(expected)], {
+            stdio: 'inherit', timeout: 120000,
+            env: { ...process.env, ...values, GITHUB_EVENT_PATH: expected.eventPath }
+          });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test artifact identity and privilege policy
         run: node --test tests/portable-pr-trial.test.mjs
@@ -117,14 +159,40 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { mkdtempSync, writeFileSync } from 'node:fs';
           import path from 'node:path';
-          const sha = process.env.TRIAL_SOURCE_SHA;
-          if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid immutable PR head');
-          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', sha], { timeout: 60000 });
-          const source = execFileSync('git', ['--no-replace-objects', 'show', `${sha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
-          const directory = mkdtempSync(path.join(process.env.RUNNER_TEMP, 'tuari-committed-stager-'));
+          const expected = {
+            sourceSha: '${{ github.event.pull_request.head.sha }}',
+            repository: '${{ github.repository }}',
+            headRepository: '${{ github.event.pull_request.head.repo.full_name }}',
+            pullRequest: 693,
+            workflowSha: '${{ github.workflow_sha }}',
+            eventMergeSha: '${{ github.sha }}',
+            runId: '${{ github.run_id }}',
+            runAttempt: '${{ github.run_attempt }}',
+            runnerTemp: ${{ toJSON(runner.temp) }}
+          };
+          for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
+          for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
+            TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
+            GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,
+            RUNNER_TEMP: expected.runnerTemp, TRIAL_OUTPUT_DIR: path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`) };
+          for (const [key, value] of Object.entries(values)) if (process.env[key] !== undefined) {
+            const paths = key === 'RUNNER_TEMP' || key === 'TRIAL_OUTPUT_DIR';
+            if ((paths ? path.resolve(process.env[key]) : process.env[key]) !== (paths ? path.resolve(value) : value)) throw new Error('Step environment disagrees with immutable context');
+          }
+          const directory = mkdtempSync(path.join(expected.runnerTemp, 'tuari-committed-stager-'));
+          expected.eventPath = path.join(directory, 'event.json');
+          const event = { pull_request: { number: 693, head: { sha: expected.sourceSha, repo: { full_name: expected.repository } } } };
+          writeFileSync(expected.eventPath, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
+          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', expected.sourceSha], { timeout: 60000 });
+          const source = execFileSync('git', ['--no-replace-objects', 'show', `${expected.sourceSha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
           const script = path.join(directory, 'stage.mjs');
           writeFileSync(script, source, { flag: 'wx' });
-          execFileSync(process.execPath, [script, 'stage'], { stdio: 'inherit', timeout: 120000 });
+          execFileSync(process.execPath, [script, 'stage', JSON.stringify(expected)], {
+            stdio: 'inherit', timeout: 120000,
+            env: { ...process.env, ...values, GITHUB_EVENT_PATH: expected.eventPath }
+          });
           '@
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

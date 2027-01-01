@@ -1018,3 +1018,31 @@ staging must still reject against committed objects. Correct format transforms
 and strict LF/CRLF checkout equivalents still pass. A focused red run against
 the preserved9a6b14a9 helper demonstrates the receipt attack; no local build or
 native security operation runs. UNVERIFIED and every runtime/merge gate remain.
+
+### Make workflow-context authority literal and reconstruct the event
+
+The d6f77858 review held publication over SHA/event authority. Its claim that
+GITHUB_ENV overrides an explicit step.env value was overstated: step-level
+values have higher precedence. This change does not present that hypothetical
+override as an observed GitHub exploit. The old mutable event-file dependency
+and implicit metadata sourcing still warranted an explicit authority boundary.
+
+Both prebuild and staging inline steps now embed the PR head, repository/head
+repository, workflow/merge SHA, run/attempt and runner-temp context directly
+from safe workflow expressions. They validate SHA/numeric/repository syntax,
+assert corresponding environment values agree, then exclusively create a fresh
+outside-checkout minimal event JSON with read-only mode before Git fsck/show
+or execution. No title/body/arbitrary PR text enters executable source. The
+committed stager receives expected context as a JSON argument and a rebuilt
+child environment. Its binder rejects source/workflow/run/output disagreements
+and replaces any old event path with the new trusted event. Staged manifest
+metadata and output location use that reconstructed context, not build claims.
+
+Committed Git baseline and four transform validators are unchanged. Tests
+forge SHA/run/output environment and a mutable event file; mismatches reject
+or the old file is ignored in favor of the fresh expected event. Source guards
+require both literal inline contexts, environment agreement and fresh event
+creation before Git. These tests verify code wiring, not GitHub precedence by
+simulation. No absolute protection against concurrent same-user/system binary
+replacement is claimed. Workflow permissions, UNVERIFIED status and all
+runtime/unsupported-volume/P2/merge gates remain unchanged.

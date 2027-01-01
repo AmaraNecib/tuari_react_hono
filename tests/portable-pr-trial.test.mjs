@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, open
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs } from '../scripts/ci/portable-pr-trial.mjs';
+import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs, bindWorkflowAuthority } from '../scripts/ci/portable-pr-trial.mjs';
 
 const sha = 'a'.repeat(40);
 const other = 'b'.repeat(40);
@@ -212,6 +212,35 @@ test('committed baseline permits only strict text LF/CRLF equivalence', () => {
   assert.equal(result.transforms.length, 0);
   writeFileSync(path.join(f.root, 'src/immutable.ts'), Buffer.from([0xff, 0x00, 0x61]));
   assert.throws(() => validateBuildInputs(f.snapshot, f.files, f.sourceSha, f.root));
+});
+
+test('immutable authority rejects forged environment and replaces mutable event input', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'tuari-authority-'));
+  const fresh = path.join(directory, 'fresh-event.json');
+  const forged = path.join(directory, 'build-mutated-event.json');
+  writeFileSync(fresh, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
+  writeFileSync(forged, JSON.stringify({ pull_request: { number: 693, head: { sha: other, repo: { full_name: 'owner/repo' } } } }));
+  const expected = { sourceSha: sha, workflowSha: other, eventMergeSha: 'c'.repeat(40), repository: 'owner/repo', headRepository: 'owner/repo', pullRequest: 693,
+    runId: '123', runAttempt: '2', runnerTemp: directory, eventPath: fresh };
+  for (const env of [{ TRIAL_SOURCE_SHA: other }, { GITHUB_RUN_ID: '999' }, { TRIAL_WORKFLOW_SHA: sha }, { TRIAL_OUTPUT_DIR: path.join(directory, 'forged') }]) {
+    assert.throws(() => bindWorkflowAuthority(expected, env));
+  }
+  const bound = bindWorkflowAuthority(expected, { GITHUB_EVENT_PATH: forged });
+  assert.equal(bound.GITHUB_EVENT_PATH, fresh);
+  assert.equal(bound.GITHUB_RUN_ID, '123');
+  assert.equal(validateIdentity({ event: JSON.parse(readFileSync(bound.GITHUB_EVENT_PATH)), repository: bound.GITHUB_REPOSITORY,
+    sourceSha: bound.TRIAL_SOURCE_SHA, actualSha: sha }), sha);
+});
+
+test('trusted bootstrap embeds immutable contexts and creates fresh event before Git execution', () => {
+  assert.equal([...workflow.matchAll(/sourceSha: '\$\{\{ github.event.pull_request.head.sha \}\}'/g)].length, 2);
+  assert.equal([...workflow.matchAll(/repository: '\$\{\{ github.repository \}\}'/g)].length, 2);
+  assert.doesNotMatch(workflow, /const sha = process.env.TRIAL_SOURCE_SHA|readFileSync\(process.env.GITHUB_EVENT_PATH/);
+  assert.match(workflow, /Step environment disagrees with immutable context/);
+  assert.match(workflow, /flag: 'wx', mode: 0o400/);
+  assert.ok(workflow.indexOf('writeFileSync(expected.eventPath') < workflow.indexOf("'fsck'"));
+  assert.match(workflow, /JSON.stringify\(expected\)/);
+  assert.match(workflow, /env: \{ \.\.\.process.env, \.\.\.values, GITHUB_EVENT_PATH: expected.eventPath \}/);
 });
 
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {

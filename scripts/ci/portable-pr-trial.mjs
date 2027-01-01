@@ -230,6 +230,26 @@ export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = 
     trackedFileCount: files.length, transforms, actualCargo: fingerprint(path.join(root, CARGO)), actualRuntimeConfig: fingerprint(path.join(root, RUNTIME_CONFIG)) };
 }
 
+export function bindWorkflowAuthority(expected, env) {
+  assert.equal(expected.pullRequest, 693);
+  for (const field of ['sourceSha', 'workflowSha', 'eventMergeSha']) assert.match(expected[field], shaPattern);
+  assert.match(expected.repository, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
+  assert.equal(expected.headRepository, expected.repository);
+  for (const field of ['runId', 'runAttempt']) assert.match(expected[field], /^[1-9][0-9]*$/);
+  assert.ok(path.isAbsolute(expected.runnerTemp) && path.isAbsolute(expected.eventPath));
+  const output = path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`);
+  const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
+    TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
+    GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt, RUNNER_TEMP: expected.runnerTemp,
+    TRIAL_OUTPUT_DIR: output };
+  for (const [key, value] of Object.entries(values)) if (env[key] !== undefined) {
+    const pathValue = key === 'RUNNER_TEMP' || key === 'TRIAL_OUTPUT_DIR';
+    assert.equal(pathValue ? path.resolve(env[key]) : env[key], pathValue ? path.resolve(value) : value, `workflow authority mismatch: ${key}`);
+  }
+  return { ...env, ...values, GITHUB_EVENT_PATH: expected.eventPath, GITHUB_EVENT_NAME: 'pull_request',
+    TRIAL_INPUT_RECEIPT: path.join(expected.runnerTemp, `tuari-pr-inputs-${expected.runId}-${expected.runAttempt}.json`) };
+}
+
 function currentIdentity(env, requireClean = true) {
   assert.equal(env.GITHUB_EVENT_NAME, 'pull_request');
   assert.equal(env.GITHUB_ACTIONS, 'true');
@@ -274,13 +294,15 @@ function stage(env) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const expected = JSON.parse(process.argv[3]);
+  const env = bindWorkflowAuthority(expected, process.env);
   if (process.argv[2] === 'identity') {
-    const sourceSha = currentIdentity(process.env);
+    const sourceSha = currentIdentity(env);
     parseCargo(readText(CARGO)); // Prove existing stdlib parser availability before any build.
     const snapshot = captureBuildInputs(trackedFiles(), sourceSha);
-    writeFileSync(process.env.TRIAL_INPUT_RECEIPT, JSON.stringify(snapshot), { flag: 'wx' });
+    writeFileSync(env.TRIAL_INPUT_RECEIPT, JSON.stringify(snapshot), { flag: 'wx' });
     console.log(`Exact clean PR source captured: ${sourceSha}; tracked inputs=${snapshot.files.length}`);
   }
-  else if (process.argv[2] === 'stage') stage(process.env);
+  else if (process.argv[2] === 'stage') stage(env);
   else throw new Error('Expected identity or stage');
 }
