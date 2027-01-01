@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { summarizeFailure } from '../scripts/ci/capability-failure-summary.mjs';
 const source = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_kernel.rs', import.meta.url), 'utf8');
 const lifecycle = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_coordinator.rs', import.meta.url), 'utf8');
 const launcher = readFileSync(new URL('../scripts/ci/windows-capability-kernel-proof.ps1', import.meta.url), 'utf8');
@@ -63,6 +64,54 @@ test('owned timeout and unexpected-exit probes cannot evade explicit cleanup', (
 test('timeout receipt distinguishes timed waits from synchronous startup', () => {
   assert.match(launcher, /budgetScope = 'timed-waits-only'; synchronousStartupBounded = \$false/);
   assert.match(launcher, /outerContainment = 'hosted-CI-step-three-minutes-not-cleanup-proof'/);
+});
+
+test('timeout waits for post-open committed readiness bound to owned PID and nonce', () => {
+  const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(probe, /deadline.min\(Instant::now\(\) \+ Duration::from_secs\(8\)\)/);
+  assert.ok(probe.indexOf('ready.wait(') < probe.indexOf('let remaining ='));
+  assert.match(probe, /info.dwProcessId/);
+  assert.match(source, /FILE_SHARE_READ \| FILE_SHARE_WRITE\)/);
+  assert.match(source, /readiness_committed\(&bytes\[\.\.length\], &expected\)/);
+  assert.match(source, /probe exited before post-open readiness/);
+  assert.match(source, /readiness left insufficient timeout budget/);
+  const child = source.slice(source.indexOf('fn capability_open_probe('));
+  assert.ok(child.indexOf('open_matrix(&control, true)') < child.indexOf('signal_post_open_readiness()'));
+  assert.ok(child.lastIndexOf('open_matrix(', child.indexOf('signal_post_open_readiness()')) >= 0);
+  assert.match(source, /readiness_requires_committed_owned_pid_and_attempt_nonce_without_native_operations/);
+});
+
+test('failure summary outputs only approved bounded scalar diagnostics', () => {
+  const summary = summarizeFailure({ launcherTimedOut: true, nativeReaped: false, nativeExit: 'password-secret', arbitrary: 'C:/owner/private', ownedKillExit: 1 },
+    'CAPABILITY_KERNEL_PROOF_FAILED operation=profile folder query native=2147942402\nC:/owner/private account=raw-SID password-secret',
+    'CAPABILITY_CLEANUP_REPORT cleaned=false errors=1 unresolved=0\nCAPABILITY_PROOF_UNRESOLVED_CLEANUP_IDENTITY');
+  assert.equal(summary.cleanup, 'UNKNOWN'); assert.equal(summary.status, 'COORDINATOR_TIMEOUT');
+  assert.deepEqual(summary.nativeFailureCodes, [2147942402]); assert.equal(summary.nativeExit, null);
+  assert.equal(summary.reportedCleanupErrors, 1);
+  assert.doesNotMatch(JSON.stringify(summary), /password-secret|C:\/owner\/private|raw-SID/);
+  assert.equal(summarizeFailure(null).cleanup, 'UNKNOWN');
+});
+
+test('only exact sanitized failure JSON survives hosted disposal', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.match(launcher, /diagnostics-directory=\$attempt/);
+  assert.ok(launcher.indexOf('diagnostics-directory=$attempt') < launcher.indexOf('$process.Start()'));
+  const upload = workflow.slice(workflow.indexOf('- name: Preserve approved capability failure JSON only'), workflow.indexOf('- name: Clean private Linux ACL fixture'));
+  assert.match(upload, /failure\(\).*steps.capability_proof.outcome == 'failure'/);
+  assert.match(upload, /path: \$\{\{ steps.capability_diagnostics.outputs.summary-path \}\}/);
+  assert.match(upload, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
+  assert.match(upload, /retention-days: 3/);
+  assert.doesNotMatch(upload, /stdout|stderr|launcher-result|\*\*|include-hidden|\.zip/);
+  const reducer = readFileSync(new URL('../scripts/ci/capability-failure-summary.mjs', import.meta.url), 'utf8');
+  assert.match(reducer, /64 \* 1024/); assert.match(reducer, /16 \* 1024/);
+  assert.match(reducer, /approved-diagnostics.json/); assert.match(reducer, /flag: 'wx'/);
+});
+
+test('precreation missing path is not accepted as postcreation existence', () => {
+  assert.match(lifecycle, /precreation_profile_folder\(profile_folder\(sid\)\)/);
+  assert.match(lifecycle, /created profile folder unavailable/);
+  assert.match(lifecycle, /precreation_only_accepts_exact_missing_profile_query_not_postcreation/);
+  assert.match(lifecycle, /CAPABILITY_CLEANUP_REPORT cleaned=/);
 });
 
 test('timeout persists streaming logs and a drain/reap receipt before exit124', () => {

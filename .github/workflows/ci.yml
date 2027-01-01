@@ -209,6 +209,7 @@ jobs:
         run: ./scripts/ci/windows-portable-acceptance.ps1
 
       - name: Required disposable AppContainer capability kernel proof
+        id: capability_proof
         if: runner.os == 'Windows'
         timeout-minutes: 3
         env:
@@ -216,6 +217,22 @@ jobs:
         # Explicit owner-approved two-account/profile proof. Failure prevents any
         # acceptance claim; coordinator-kill cleanup is unproved, disposal only.
         run: ./scripts/ci/windows-capability-kernel-proof.ps1
+
+      - name: Reduce approved capability failure diagnostics
+        id: capability_diagnostics
+        if: failure() && runner.os == 'Windows' && steps.capability_proof.outcome == 'failure' && steps.capability_proof.outputs.diagnostics-directory != ''
+        env:
+          CAPABILITY_DIAGNOSTICS_DIRECTORY: ${{ steps.capability_proof.outputs.diagnostics-directory }}
+        run: node scripts/ci/capability-failure-summary.mjs
+
+      - name: Preserve approved capability failure JSON only
+        if: failure() && runner.os == 'Windows' && steps.capability_proof.outcome == 'failure' && steps.capability_diagnostics.outputs.summary-path != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: capability-kernel-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.capability_diagnostics.outputs.summary-path }}
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Clean private Linux ACL fixture
         if: always() && runner.os == 'Linux' && env.TUARI_LINUX_ACL_FIXTURE_STATE != ''

@@ -98,13 +98,13 @@ pub(super) struct CleanupReport {
     unresolved: Vec<UnresolvedCleanup>,
 }
 fn settle_cleanup<T>(outcome: Result<T>, report: CleanupReport) -> Result<T> {
+    if let Err(error) = &outcome {
+        eprintln!(
+            "CAPABILITY_KERNEL_ORIGINAL_FAILURE operation={} native={}",
+            error.operation, error.native
+        );
+    }
     if !report.unresolved.is_empty() {
-        if let Err(error) = &outcome {
-            eprintln!(
-                "capability pre-cleanup failure operation={} native={}",
-                error.operation, error.native
-            );
-        }
         for issue in &report.unresolved {
             eprintln!("CAPABILITY_PROOF_UNRESOLVED_CLEANUP_IDENTITY {issue:?}");
         }
@@ -415,6 +415,15 @@ fn as_identity<T>(identity: &Identity, operation: impl FnOnce() -> Result<T>) ->
             operation: "profile operation panicked",
             native: 0,
         }),
+    }
+}
+fn precreation_profile_folder(result: Result<PathBuf>) -> Result<Option<PathBuf>> {
+    match result {
+        Ok(folder) => Ok(Some(folder)),
+        Err(error) if error.operation == "profile folder query" && error.native == 0x80070002 => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 fn profile_folder(sid: PSID) -> Result<PathBuf> {
@@ -749,18 +758,23 @@ impl Coordinator {
                         native: code as u32,
                     });
                 }
-                let folder = profile_folder(sid);
+                let folder = precreation_profile_folder(profile_folder(sid));
                 unsafe { FreeSid(sid) };
                 let folder = folder?;
-                match std::fs::symlink_metadata(&folder) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(folder),
-                    _ => Err(Failure {
-                        operation: "refuse existing or unqueryable profile storage",
-                        native: 0,
-                    }),
+                if let Some(path) = &folder {
+                    match std::fs::symlink_metadata(path) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        _ => {
+                            return Err(Failure {
+                                operation: "refuse existing or unqueryable profile storage",
+                                native: 0,
+                            })
+                        }
+                    }
                 }
+                Ok(folder)
             })?;
-            identity.profile.folder = Some(folder);
+            identity.profile.folder = folder;
             identity.profile.state = ProfileCleanupState::DeleteNeeded;
             let result = as_identity(identity, || {
                 let mut sid = std::ptr::null_mut();
@@ -780,11 +794,25 @@ impl Coordinator {
                         native: code as u32,
                     });
                 }
+                // A missing folder is allowed ONLY before creation. Once the
+                // native create succeeds, this query and actual directory must exist.
+                let folder = profile_folder(sid);
                 unsafe { FreeSid(sid) };
-                Ok(())
+                let folder = folder?;
+                let metadata = std::fs::symlink_metadata(&folder).map_err(|_| Failure {
+                    operation: "created profile folder unavailable",
+                    native: 0,
+                })?;
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    return Err(Failure {
+                        operation: "created profile folder shape",
+                        native: 0,
+                    });
+                }
+                Ok(folder)
             });
             match result {
-                Ok(()) => {}
+                Ok(folder) => identity.profile.folder = Some(folder),
                 Err(error) => {
                     // An existing profile is never ours to adopt or delete.
                     if error.native == 0x800700b7 {
@@ -921,6 +949,12 @@ impl Coordinator {
     fn execute<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
         let report = self.cleanup();
+        eprintln!(
+            "CAPABILITY_CLEANUP_REPORT cleaned={} errors={} unresolved={}",
+            self.cleaned,
+            report.errors.len(),
+            report.unresolved.len()
+        );
         let outcome = match outcome {
             Ok(value) => value,
             Err(_) => Err(Failure {
@@ -956,6 +990,28 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn precreation_only_accepts_exact_missing_profile_query_not_postcreation() {
+        let absent = Failure {
+            operation: "profile folder query",
+            native: 0x80070002,
+        };
+        assert_eq!(precreation_profile_folder(Err(absent)).unwrap(), None);
+        assert!(precreation_profile_folder(Err(Failure {
+            operation: "profile folder query",
+            native: 0x80070005
+        }))
+        .is_err());
+        assert!(precreation_profile_folder(Err(Failure {
+            operation: "created profile folder unavailable",
+            native: 0x80070002
+        }))
+        .is_err());
+        assert_eq!(
+            precreation_profile_folder(Ok(PathBuf::from("owned-fixture"))).unwrap(),
+            Some(PathBuf::from("owned-fixture"))
+        );
+    }
     #[test]
     fn delete_success_observation_error_retries_only_observation() {
         let deletes = Cell::new(0);

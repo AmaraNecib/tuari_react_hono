@@ -9,6 +9,10 @@ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 Set-Location -LiteralPath $repo
 $attempt = Join-Path $env:RUNNER_TEMP ('tuari-capability-result-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $attempt -ErrorAction Stop | Out-Null
+# Set before launch so a failed/timed-out step still exposes only its unique
+# synthetic directory to the failure-only sanitizer (never a raw upload).
+if ($attempt.Contains("`n") -or $attempt.Contains("`r")) { throw 'Invalid attempt path.' }
+[IO.File]::AppendAllText($env:GITHUB_OUTPUT, "diagnostics-directory=$attempt`n")
 function New-ExclusiveLog([string]$Name) {
   # Buffer size 1 disables managed buffering. WriteThrough preserves completed
   # writes even if a descendant holds a pipe past our remaining drain budget.
@@ -83,6 +87,7 @@ try {
   try { $closeComplete = [Threading.Tasks.Task]::WhenAll($closes.ToArray()).Wait((Remaining-ReapMilliseconds)) } catch { $closeComplete = $false }
   $receipt = [ordered]@{
     launcherTimedOut = $timedOut; nativeReaped = $nativeReaped
+    nativeExit = if ($nativeReaped) { $process.ExitCode } else { $null }
     ownedKillStarted = $killStarted; ownedKillReaped = $killReaped; ownedKillExit = $killExit
     streamsDrained = $drained; streamCloseComplete = $closeComplete
     sharedReapBudgetMs = 5000; sharedReapElapsedMs = $settle.ElapsedMilliseconds

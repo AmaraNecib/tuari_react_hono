@@ -1,6 +1,7 @@
 //! Explicit disposable-CI kernel opens. No production profile admission changes.
 use super::*;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -576,6 +577,139 @@ impl Drop for Attributes {
     }
 }
 
+fn readiness_committed(bytes: &[u8], expected: &[u8]) -> Result<bool> {
+    if bytes.len() >= 128 {
+        return Err(Failure {
+            operation: "oversized readiness signal",
+            native: 0,
+        });
+    }
+    if bytes.last() != Some(&b'!') {
+        return Ok(false);
+    }
+    if bytes != expected {
+        return Err(Failure {
+            operation: "wrong owned-child readiness identity",
+            native: 0,
+        });
+    }
+    Ok(true)
+}
+struct Readiness {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    nonce: String,
+}
+impl Readiness {
+    fn create(base: &Path, owner: PSID) -> Result<Self> {
+        let nonce = format!(
+            "{:016x}{:016x}",
+            rand::random::<u64>(),
+            rand::random::<u64>()
+        );
+        let path = base.join(format!("ready-{nonce}.bin"));
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .map_err(|_| Failure {
+                operation: "exclusive readiness file",
+                native: 0,
+            })?;
+        let result = Self {
+            path,
+            file: Some(file),
+            nonce,
+        };
+        install_sd(
+            &result.path,
+            &format!(
+                "D:P(A;;GRGW;;;{})(A;;FA;;;SY)(A;;FA;;;BA)",
+                sid_text(owner)?
+            ),
+        )?;
+        Ok(result)
+    }
+    fn wait(&mut self, process: &OwnedHandle, pid: u32, probe_deadline: Instant) -> Result<()> {
+        let expected = format!("ready:{}:{pid}!", self.nonce).into_bytes();
+        loop {
+            if probe_deadline.saturating_duration_since(Instant::now())
+                <= Duration::from_millis(1000)
+            {
+                return Err(Failure {
+                    operation: "post-open readiness missing within probe budget",
+                    native: 258,
+                });
+            }
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != 258 {
+                return Err(Failure {
+                    operation: "probe exited before post-open readiness",
+                    native: 0,
+                });
+            }
+            let file = self.file.as_mut().expect("retained readiness handle");
+            file.seek(SeekFrom::Start(0)).map_err(|_| Failure {
+                operation: "readiness seek",
+                native: 0,
+            })?;
+            let mut bytes = [0u8; 128];
+            let length = file.read(&mut bytes).map_err(|_| Failure {
+                operation: "readiness bounded read",
+                native: 0,
+            })?;
+            if readiness_committed(&bytes[..length], &expected)? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+impl Drop for Readiness {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path); // Exact attempt-owned file only.
+    }
+}
+fn signal_post_open_readiness() -> Result<()> {
+    let path = std::env::var_os("TUARI_CAPABILITY_READY_PATH").ok_or(Failure {
+        operation: "readiness path missing",
+        native: 0,
+    })?;
+    let nonce = std::env::var("TUARI_CAPABILITY_READY_NONCE").map_err(|_| Failure {
+        operation: "readiness nonce missing",
+        native: 0,
+    })?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Failure {
+            operation: "readiness nonce malformed",
+            native: 0,
+        });
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| Failure {
+            operation: "owned child readiness open",
+            native: 0,
+        })?;
+    let payload = format!("ready:{nonce}:{}", unsafe { GetCurrentProcessId() });
+    file.write_all(payload.as_bytes()).map_err(|_| Failure {
+        operation: "readiness payload",
+        native: 0,
+    })?;
+    file.sync_all().map_err(|_| Failure {
+        operation: "readiness flush",
+        native: 0,
+    })?;
+    file.write_all(b"!").map_err(|_| Failure {
+        operation: "readiness commit",
+        native: 0,
+    })?;
+    Ok(())
+}
 fn run_probe(
     coordinator: &mut Coordinator,
     identity_index: usize,
@@ -586,7 +720,13 @@ fn run_probe(
     deadline: Instant,
     behavior: &str,
 ) -> Result<()> {
+    let probe_deadline = deadline.min(Instant::now() + Duration::from_secs(8));
     let identity = &coordinator.identities[identity_index];
+    let mut readiness = if behavior == "timeout" {
+        Some(Readiness::create(base, identity.sid_ptr())?)
+    } else {
+        None
+    };
     let user_text = sid_text(identity.sid_ptr())?;
     let mut package = std::ptr::null_mut();
     let package_status = unsafe {
@@ -663,6 +803,13 @@ fn run_probe(
             })?,
         ),
     ]);
+    if let Some(ready) = &readiness {
+        variables.insert(
+            "TUARI_CAPABILITY_READY_PATH",
+            ready.path.to_string_lossy().into_owned(),
+        );
+        variables.insert("TUARI_CAPABILITY_READY_NONCE", ready.nonce.clone());
+    }
     if let Some(value) = capability {
         variables.insert(
             "TUARI_CAPABILITY_EXPECTED",
@@ -725,7 +872,20 @@ fn run_probe(
         capability.map(|value| value.as_ptr().cast_mut().cast()),
     )?;
     coordinator.resume_probe(index)?;
-    let remaining = deadline
+    if let Some(ready) = &mut readiness {
+        ready.wait(
+            &coordinator.probes[index].process,
+            info.dwProcessId,
+            probe_deadline,
+        )?;
+        if probe_deadline.saturating_duration_since(Instant::now()) < Duration::from_millis(1000) {
+            return Err(Failure {
+                operation: "readiness left insufficient timeout budget",
+                native: 258,
+            });
+        }
+    }
+    let remaining = probe_deadline
         .saturating_duration_since(Instant::now())
         .as_millis()
         .min(if behavior == "timeout" { 1000 } else { 8000 }) as u32;
@@ -814,6 +974,17 @@ fn report_windows_version() -> Result<()> {
 }
 
 #[test]
+fn readiness_requires_committed_owned_pid_and_attempt_nonce_without_native_operations() {
+    let expected = b"ready:0123456789abcdef0123456789abcdef:123!";
+    assert!(!readiness_committed(b"", expected).unwrap());
+    assert!(!readiness_committed(b"ready:0123456789abcdef0123456789abcdef:123", expected).unwrap());
+    assert!(readiness_committed(expected, expected).unwrap());
+    assert!(readiness_committed(b"ready:0123456789abcdef0123456789abcdef:999!", expected).is_err());
+    assert!(readiness_committed(b"ready:ffffffffffffffffffffffffffffffff:123!", expected).is_err());
+    assert!(readiness_committed(&[b'!'; 128], expected).is_err());
+}
+
+#[test]
 #[ignore = "Disposable hosted CI explicit sandbox/account opt-in only"]
 fn capability_open_probe() {
     if !hosted_opt_in() || std::env::var("TUARI_CAPABILITY_PROBE").as_deref() != Ok("1") {
@@ -897,9 +1068,12 @@ fn capability_open_probe() {
     match std::env::var("TUARI_CAPABILITY_BEHAVIOR").as_deref() {
         Ok("matrix") => std::process::exit(77),
         Ok("exit") => std::process::exit(88),
-        Ok("timeout") => loop {
-            std::thread::sleep(Duration::from_secs(1));
-        },
+        Ok("timeout") => {
+            signal_post_open_readiness().expect("post-open owned-child readiness");
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
         _ => panic!("unknown exact probe behavior"),
     }
 }
