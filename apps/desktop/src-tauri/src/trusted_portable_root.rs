@@ -847,7 +847,6 @@ mod tests;
 #[path = "portable_windows_acceptance.rs"]
 mod windows_acceptance;
 #[cfg(all(test, windows))]
-#[allow(dead_code)] // Dormant supervisor slice; no native proof entry is wired yet.
 #[path = "portable_capability_coordinator.rs"]
 mod capability_coordinator;
 

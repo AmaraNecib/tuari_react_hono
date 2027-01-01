@@ -1,4 +1,4 @@
-//! Dormant CI-only lifecycle slice. No kernel-matrix acceptance is implemented.
+//! Explicit disposable-CI lifecycle. The nested kernel matrix is opt-in only.
 //! The caller must keep this coordinator outside every crashable probe process.
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -11,6 +11,7 @@ use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Shell::{DeleteProfileW, GetUserProfileDirectoryW};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Failure {
@@ -161,6 +162,8 @@ struct Identity {
     identity_binding: IdentityBinding,
     token: Option<OwnedHandle>,
     profile: Profile,
+    ordinary_profile_state: ProfileCleanupState,
+    ordinary_profile_folder: Option<PathBuf>,
 }
 impl Identity {
     fn sid_ptr(&self) -> PSID {
@@ -454,6 +457,80 @@ fn profile_folder(sid: PSID) -> Result<PathBuf> {
     unsafe { CoTaskMemFree(folder.cast()) };
     result
 }
+fn cleanup_ordinary_profile(identity: &mut Identity) -> Result<()> {
+    if identity.ordinary_profile_state == ProfileCleanupState::Complete {
+        return Ok(());
+    }
+    if identity.ordinary_profile_folder.is_none() {
+        if let Some(token) = &identity.token {
+            let mut length = 0;
+            unsafe {
+                GetUserProfileDirectoryW(token.as_raw_handle(), std::ptr::null_mut(), &mut length)
+            };
+            if length > 0 && length <= 32768 {
+                let mut text = vec![0u16; length as usize];
+                if unsafe {
+                    GetUserProfileDirectoryW(token.as_raw_handle(), text.as_mut_ptr(), &mut length)
+                } != 0
+                {
+                    if let Some(end) = text.iter().position(|unit| *unit == 0) {
+                        identity.ordinary_profile_folder = Some(PathBuf::from(
+                            String::from_utf16(&text[..end]).map_err(|_| Failure {
+                                operation: "ordinary profile path encoding",
+                                native: 0,
+                            })?,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut raw_sid = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(identity.sid_ptr(), &mut raw_sid) } == 0 {
+        return Err(failure("ordinary profile identity"));
+    }
+    let confirmed_missing = std::cell::Cell::new(false);
+    let result = advance_profile_cleanup(
+        &mut identity.ordinary_profile_state,
+        || {
+            if unsafe { DeleteProfileW(raw_sid, std::ptr::null(), std::ptr::null()) } == 0 {
+                let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                if code == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND
+                    || code == windows_sys::Win32::Foundation::ERROR_PATH_NOT_FOUND
+                {
+                    confirmed_missing.set(true);
+                } else {
+                    return Err(Failure {
+                        operation: "delete exact ordinary user profile",
+                        native: code,
+                    });
+                }
+            }
+            Ok(())
+        },
+        || {
+            if confirmed_missing.get() {
+                return Ok(FolderObservation::Absent);
+            }
+            let folder = identity.ordinary_profile_folder.as_ref().ok_or(Failure {
+                operation: "ordinary profile absence identity unavailable",
+                native: 0,
+            })?;
+            match std::fs::symlink_metadata(folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(FolderObservation::Absent)
+                }
+                Ok(_) => Ok(FolderObservation::Present),
+                Err(error) => Err(Failure {
+                    operation: "ordinary profile absence unconfirmed",
+                    native: error.raw_os_error().unwrap_or(0) as u32,
+                }),
+            }
+        },
+    );
+    unsafe { LocalFree(raw_sid.cast()) };
+    result
+}
 struct Probe {
     process: OwnedHandle,
     thread: OwnedHandle,
@@ -588,6 +665,8 @@ impl Coordinator {
                 sid: Vec::new(),
                 identity_binding: IdentityBinding::Unattempted,
                 token: None,
+                ordinary_profile_state: ProfileCleanupState::DeleteNeeded,
+                ordinary_profile_folder: None,
                 profile: Profile {
                     name: wide(format!("tuari.capability.{nonce:016x}.{role}")),
                     state: ProfileCleanupState::Unowned,
@@ -796,6 +875,14 @@ impl Coordinator {
                     report.errors.push(error);
                     continue;
                 }
+                if let Err(error) = cleanup_ordinary_profile(identity) {
+                    report.errors.push(error);
+                    continue;
+                }
+                if let Err(error) = identity.verify_account() {
+                    report.errors.push(error);
+                    continue;
+                }
                 let code = unsafe { NetUserDel(std::ptr::null(), identity.name.as_ptr()) };
                 if code != 0 {
                     report.errors.push(Failure {
@@ -860,6 +947,9 @@ impl Drop for Coordinator {
         }
     }
 }
+
+#[path = "portable_capability_kernel.rs"]
+mod kernel_matrix;
 
 #[cfg(test)]
 mod tests {

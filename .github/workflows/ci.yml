@@ -208,6 +208,15 @@ jobs:
         # The preceding normal test step stays unchanged and is also required.
         run: ./scripts/ci/windows-portable-acceptance.ps1
 
+      - name: Required disposable AppContainer capability kernel proof
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        env:
+          TUARI_DISPOSABLE_CAPABILITY_PROOF: "1"
+        # Explicit owner-approved two-account/profile proof. Failure prevents any
+        # acceptance claim; coordinator-kill cleanup is unproved, disposal only.
+        run: ./scripts/ci/windows-capability-kernel-proof.ps1
+
       - name: Clean private Linux ACL fixture
         if: always() && runner.os == 'Linux' && env.TUARI_LINUX_ACL_FIXTURE_STATE != ''
         timeout-minutes: 1

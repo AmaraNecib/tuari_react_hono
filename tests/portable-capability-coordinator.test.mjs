@@ -7,15 +7,14 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const read = (p) => readFileSync(path.join(root, p), 'utf8');
 const native = read('apps/desktop/src-tauri/src/portable_capability_coordinator.rs');
 
-test('partial supervisor is dormant and cannot emit native matrix acceptance', () => {
-  assert.doesNotMatch(native, /WINDOWS_.*COMPLETE|CAPABILITY_.*PASS|#\[ignore/);
-  assert.match(native, /Dormant CI-only lifecycle slice/);
-  for (const file of readdirSync(path.join(root, '.github/workflows'))) {
-    if (!file.endsWith('.yml')) continue;
-    assert.doesNotMatch(read(`.github/workflows/${file}`), /TUARI_DISPOSABLE_CAPABILITY_PROOF|portable_capability_coordinator|capability_coordinator/);
-  }
+test('native proof is test-only and has one separate hosted opt-in launcher', () => {
+  assert.doesNotMatch(native, /WINDOWS_.*COMPLETE|CAPABILITY_.*PASS/);
+  assert.match(native, /#\[path = "portable_capability_kernel.rs"\]/);
+  const matches = readdirSync(path.join(root, '.github/workflows')).filter((file) => file.endsWith('.yml') && /TUARI_DISPOSABLE_CAPABILITY_PROOF/.test(read(`.github/workflows/${file}`)));
+  assert.deepEqual(matches, ['ci.yml']);
   const registration = read('apps/desktop/src-tauri/src/trusted_portable_root.rs');
   assert.match(registration, /#\[cfg\(all\(test, windows\)\)\][\s\S]*?#\[path = "portable_capability_coordinator.rs"\]/);
+  assert.match(read('.github/workflows/ci.yml'), /Required disposable AppContainer capability kernel proof[\s\S]*?timeout-minutes: 3[\s\S]*?windows-capability-kernel-proof.ps1/);
 });
 
 test('native account and profile entry is disposable-only, not a normal test side effect', () => {
