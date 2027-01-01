@@ -110,7 +110,23 @@ jobs:
           TRIAL_WORKFLOW_SHA: ${{ github.workflow_sha }}
           TRIAL_EVENT_MERGE_SHA: ${{ github.sha }}
           TRIAL_OUTPUT_DIR: ${{ runner.temp }}/tuari-pr-trial-${{ github.run_id }}-${{ github.run_attempt }}
-        run: node scripts/ci/portable-pr-trial.mjs stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync } from 'node:fs';
+          import path from 'node:path';
+          const sha = process.env.TRIAL_SOURCE_SHA;
+          if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid immutable PR head');
+          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', sha], { timeout: 60000 });
+          const source = execFileSync('git', ['--no-replace-objects', 'show', `${sha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
+          const directory = mkdtempSync(path.join(process.env.RUNNER_TEMP, 'tuari-committed-stager-'));
+          const script = path.join(directory, 'stage.mjs');
+          writeFileSync(script, source, { flag: 'wx' });
+          execFileSync(process.execPath, [script, 'stage'], { stdio: 'inherit', timeout: 120000 });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload UNVERIFIED Portable ZIP and identity manifest only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

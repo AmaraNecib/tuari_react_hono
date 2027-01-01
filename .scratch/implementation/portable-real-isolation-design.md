@@ -985,3 +985,36 @@ missing manifest receipts reject. No local build/install/native operation ran.
 The strict schema equivalence can still reject a newly observed genuine
 semantic regeneration; that requires an explicit reviewed decision, not a
 second blind exemption. UNVERIFIED runtime status and all other gates remain.
+
+### Anchor staging to committed Git objects, not a writable receipt
+
+The independent9a6b14a9 review found a P1: a build subprocess could rewrite the
+runner-temp snapshot and changed files together, redefining its own baseline.
+The receipt is now output evidence only. At staging derive the complete path
+set, modes, blob IDs and original contents directly from the exact immutable
+PR head supplied by the workflow expression. Use git --no-replace-objects
+ls-tree/cat-file, reject symlinks/submodules/nonregular inputs, verify each blob
+ID against its ordinary Git blob digest, and derive source-input hashes/count
+from these committed bytes. Mutable index or receipt data cannot authorize a
+new path, source change or generator original.
+
+Working binary bytes must match exactly. The only checkout normalization is
+LF/CRLF equivalence on strict round-trippable UTF8 text without NUL, never Git
+working-tree filters, arbitrary whitespace or invalid-text replacement. The
+same four bounded generator validators now compare against HEAD originals.
+Version/features, unknown paths and schema semantics remain fail closed.
+
+An immutable inline workflow step checks the expected full SHA, runs Git fsck
+without replacements, reads that commit's stager blob and writes it exclusively
+to a fresh runner-temp directory before execution. It does not execute a
+build-mutated working-tree stager; this helper has only Node builtin imports.
+The cwd remains the source checkout, and the expected source/workflow/run
+values come from per-step workflow context, not the old receipt. No absolute
+malicious concurrent same-user/system-executable protection is claimed.
+
+Regression tests use tiny owned Git repositories. They rewrite tracked source
+or Cargo/schema originals and forge matching on-disk receipt digests/text;
+staging must still reject against committed objects. Correct format transforms
+and strict LF/CRLF checkout equivalents still pass. A focused red run against
+the preserved9a6b14a9 helper demonstrates the receipt attack; no local build or
+native security operation runs. UNVERIFIED and every runtime/merge gate remain.

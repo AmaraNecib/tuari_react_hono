@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, openSync, readSync, constants, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs } from '../scripts/ci/portable-pr-trial.mjs';
 
 const sha = 'a'.repeat(40);
@@ -155,7 +156,13 @@ function buildFixture() {
   };
   for (const [name, text] of Object.entries(contents)) { const file = path.join(root, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); }
   const files = Object.keys(contents).sort();
-  return { root, cargo, runtime, desktop, windows, files, contents, snapshot: captureBuildInputs(files, sha, root) };
+  const git = (args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 10000 });
+  git(['init', '-q']);
+  git(['config', 'core.autocrlf', 'false']);
+  git(['add', '--', ...files]);
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'owned fixture inputs']);
+  const sourceSha = git(['rev-parse', 'HEAD']).trim();
+  return { root, cargo, runtime, desktop, windows, files, contents, sourceSha, snapshot: captureBuildInputs(files, sourceSha, root) };
 }
 
 test('tracked input fingerprint permits only exact source-backed format transforms', () => {
@@ -163,7 +170,7 @@ test('tracked input fingerprint permits only exact source-backed format transfor
   writeFileSync(path.join(f.root, f.cargo), f.contents[f.cargo].replaceAll('=', ' = '));
   writeFileSync(path.join(f.root, f.runtime), JSON.stringify({ name: 'tuari-api-runtime', private: true }, null, 2));
   writeFileSync(path.join(f.root, f.desktop), JSON.stringify(JSON.parse(f.contents[f.desktop]), null, 2));
-  const receipt = validateBuildInputs(f.snapshot, f.files, sha, f.root);
+  const receipt = validateBuildInputs(f.snapshot, f.files, f.sourceSha, f.root);
   assert.equal(receipt.transforms.length, 3);
   assert.equal(receipt.trackedFileCount, f.files.length);
   assert.match(receipt.inputSha256, /^[0-9a-f]{64}$/);
@@ -177,7 +184,34 @@ test('source, Cargo features/version, unknown paths and generated semantic edits
     (f) => writeFileSync(path.join(f.root, f.runtime), '{"name":"untrusted-runtime","private":true}'),
     (f) => writeFileSync(path.join(f.root, f.desktop), '{"title":"CapabilityFile","definitions":{"safe":false}}'),
     (f) => f.files.push('unknown-generated.json'),
-  ]) { const f = buildFixture(); change(f); assert.throws(() => validateBuildInputs(f.snapshot, f.files, sha, f.root)); }
+  ]) { const f = buildFixture(); change(f); assert.throws(() => validateBuildInputs(f.snapshot, f.files, f.sourceSha, f.root)); }
+});
+
+test('forged receipt cannot authorize rewritten source or generator originals', () => {
+  for (const change of [
+    (f) => ['src/immutable.ts', 'unauthorized source'],
+    (f) => [f.cargo, f.contents[f.cargo].replace('0.1.0', '9.9.9')],
+    (f) => [f.desktop, '{"title":"forged schema"}'],
+  ]) {
+    const f = buildFixture();
+    const [file, content] = change(f);
+    writeFileSync(path.join(f.root, file), content);
+    const forged = structuredClone(f.snapshot);
+    forged.files = forged.files.map((entry) => entry.path === file ? { ...entry, ...digestFile(path.join(f.root, file)) } : entry);
+    forged.generatedBefore[file] = content;
+    const receipt = path.join(f.root, 'forged-receipt.json');
+    writeFileSync(receipt, JSON.stringify(forged));
+    assert.throws(() => validateBuildInputs(JSON.parse(readFileSync(receipt, 'utf8')), f.files, f.sourceSha, f.root));
+  }
+});
+
+test('committed baseline permits only strict text LF/CRLF equivalence', () => {
+  const f = buildFixture();
+  writeFileSync(path.join(f.root, f.cargo), f.contents[f.cargo].replaceAll('\n', '\r\n'));
+  const result = validateBuildInputs(null, f.files, f.sourceSha, f.root);
+  assert.equal(result.transforms.length, 0);
+  writeFileSync(path.join(f.root, 'src/immutable.ts'), Buffer.from([0xff, 0x00, 0x61]));
+  assert.throws(() => validateBuildInputs(f.snapshot, f.files, f.sourceSha, f.root));
 });
 
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {
@@ -204,7 +238,9 @@ test('build-only route preserves existing scripts/proofs and uploads only after 
   assert.match(workflow, /check-portable-zip-shell.ps1/);
   assert.match(workflow, /LEGACY_SMOKE_NOT_APPLICABLE_NEW_PORTABLE_PROTOCOL/);
   assert.doesNotMatch(workflow, /node scripts\/smoke\/installer-smoke|Start-Process|--installer/);
-  assert.ok(workflow.indexOf('portable-pr-trial.mjs stage') < workflow.indexOf('uses: actions/upload-artifact'));
+  assert.ok(workflow.indexOf('execFileSync(process.execPath') < workflow.indexOf('uses: actions/upload-artifact'));
+  assert.match(workflow, /--no-replace-objects/);
+  assert.match(workflow, /tuari-committed-stager-/);
   assert.match(workflow, /name: UNVERIFIED-Portable-PR693-/);
   assert.match(workflow, /if-no-files-found: error/);
   assert.match(workflow, /retention-days: 7/);

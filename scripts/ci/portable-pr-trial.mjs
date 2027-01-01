@@ -125,7 +125,10 @@ const GENERATED = [CARGO, RUNTIME_CONFIG, 'apps/desktop/src-tauri/gen/schemas/de
 function readText(file, limit = 4 * 1024 * 1024) {
   const chunks = [];
   readValidatedFile(file, limit, (chunk) => chunks.push(Buffer.from(chunk)), undefined, true);
-  return Buffer.concat(chunks).toString('utf8');
+  const bytes = Buffer.concat(chunks);
+  const text = bytes.toString('utf8');
+  assert.ok(!bytes.includes(0) && Buffer.from(text, 'utf8').equals(bytes), 'require strict UTF8 text without NUL');
+  return text;
 }
 function readBoundedJson(file, limit) { return JSON.parse(readText(file, limit)); }
 function canonical(value, depth = 0) {
@@ -148,21 +151,60 @@ function fingerprint(file) {
 function trackedFiles() {
   return execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }).split('\0').filter(Boolean).sort();
 }
-export function captureBuildInputs(files, sourceSha, root = process.cwd()) {
+function committedInputs(sourceSha, root) {
   assert.match(sourceSha, shaPattern);
-  assert.ok(files.length <= 10000);
-  return { sourceSha, files: files.map((file) => ({ path: file, ...fingerprint(path.join(root, file)) })),
-    generatedBefore: Object.fromEntries(GENERATED.map((file) => [file, readText(path.join(root, file))])) };
+  const git = (args, options = {}) => execFileSync('git', ['--no-replace-objects', '-C', root, ...args], { timeout: 20_000, maxBuffer: 512 * 1024 * 1024, ...options });
+  const entries = git(['ls-tree', '-r', '-z', '--full-tree', sourceSha], { encoding: 'utf8' }).split('\0').filter(Boolean).map((entry) => {
+    const match = /^(100644|100755) blob ([0-9a-f]{40})\t(.+)$/.exec(entry);
+    assert.ok(match && !path.isAbsolute(match[3]) && !match[3].split('/').includes('..'), 'unsupported committed input');
+    return { mode: match[1], blob: match[2], path: match[3] };
+  }).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  assert.ok(entries.length > 0 && entries.length <= 10000);
+  const batch = git(['cat-file', '--batch'], { input: entries.map((entry) => entry.blob).join('\n') + '\n' });
+  let offset = 0;
+  const generatedBefore = {};
+  const files = entries.map((entry) => {
+    const end = batch.indexOf(10, offset);
+    assert.ok(end >= offset);
+    const header = batch.subarray(offset, end).toString('ascii').split(' ');
+    assert.equal(header[0], entry.blob);
+    assert.equal(header[1], 'blob');
+    const size = Number(header[2]);
+    assert.ok(Number.isSafeInteger(size) && size >= 0 && size <= 256 * 1024 * 1024);
+    const bytes = batch.subarray(end + 1, end + 1 + size);
+    assert.equal(bytes.length, size);
+    assert.equal(createHash('sha1').update(`blob ${size}\0`).update(bytes).digest('hex'), entry.blob, 'committed blob identity mismatch');
+    assert.equal(batch[end + 1 + size], 10);
+    offset = end + size + 2;
+    const text = bytes.toString('utf8');
+    const isText = !bytes.includes(0) && Buffer.from(text, 'utf8').equals(bytes);
+    if (GENERATED.includes(entry.path)) { assert.ok(isText && size <= 4 * 1024 * 1024); generatedBefore[entry.path] = text; }
+    return { ...entry, sha256: createHash('sha256').update(bytes).digest('hex'), size,
+      lfSha256: isText ? createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex') : null };
+  });
+  assert.equal(offset, batch.length);
+  return { sourceSha, files, generatedBefore };
 }
-export function validateBuildInputs(snapshot, files, sourceSha, root = process.cwd()) {
-  assert.equal(snapshot.sourceSha, sourceSha);
-  assert.deepEqual(files, snapshot.files.map((item) => item.path), 'tracked input names changed');
+export function captureBuildInputs(files, sourceSha, root = process.cwd()) {
+  const baseline = committedInputs(sourceSha, root);
+  assert.deepEqual([...files].sort(), baseline.files.map((entry) => entry.path).sort());
+  return baseline;
+}
+export function validateBuildInputs(_untrustedReceipt, files, sourceSha, root = process.cwd()) {
+  // Re-read committed objects at staging. A build-written receipt is never authority.
+  const snapshot = committedInputs(sourceSha, root);
+  assert.deepEqual([...files].sort(), snapshot.files.map((item) => item.path).sort(), 'tracked input names changed');
+  files = snapshot.files.map((item) => item.path);
   const current = files.map((file) => ({ path: file, ...fingerprint(path.join(root, file)) }));
   const transforms = [];
   for (let index = 0; index < current.length; index++) {
     const after = current[index];
     const before = snapshot.files[index];
     if (after.sha256 === before.sha256 && after.size === before.size) continue;
+    if (before.lfSha256 !== null) {
+      const text = readText(path.join(root, after.path), 256 * 1024 * 1024);
+      if (createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex') === before.lfSha256) continue;
+    }
     assert.ok(GENERATED.includes(after.path), `unauthorized tracked input changed: ${after.path.slice(0, 256)}`);
     const text = readText(path.join(root, after.path));
     const prior = snapshot.generatedBefore[after.path];
@@ -193,18 +235,16 @@ function currentIdentity(env, requireClean = true) {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_OS, 'Windows');
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-  const actualSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10_000 }).trim();
+  const actualSha = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10_000 }).trim();
   const sourceSha = validateIdentity({ event, repository: env.GITHUB_REPOSITORY, sourceSha: env.TRIAL_SOURCE_SHA, actualSha });
-  execFileSync('git', ['diff', '--cached', '--quiet', 'HEAD', '--'], { timeout: 10_000 });
-  if (requireClean) execFileSync('git', ['diff', '--quiet', 'HEAD', '--'], { timeout: 10_000 });
+  execFileSync('git', ['--no-replace-objects', 'diff', '--cached', '--quiet', 'HEAD', '--'], { timeout: 10_000 });
+  if (requireClean) execFileSync('git', ['--no-replace-objects', 'diff', '--quiet', 'HEAD', '--'], { timeout: 10_000 });
   return sourceSha;
 }
 
 function stage(env) {
   const sourceSha = currentIdentity(env, false);
-  const snapshot = readBoundedJson(env.TRIAL_INPUT_RECEIPT, 4 * 1024 * 1024);
-  assert.equal(snapshot.sourceSha, sourceSha);
-  const buildTransforms = validateBuildInputs(snapshot, trackedFiles(), sourceSha);
+  const buildTransforms = validateBuildInputs(null, trackedFiles(), sourceSha);
   assert.ok(buildTransforms, 'validated build transform receipt required');
   const bundle = path.resolve('apps/desktop/src-tauri/target/release/bundle/portable');
   const zips = readdirSync(bundle).filter((name) => /^Tuari-portable(?:-new)?\.zip$/.test(name));
