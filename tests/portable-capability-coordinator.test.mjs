@@ -67,6 +67,26 @@ test('explicit run cleans caught failures; Drop is a secondary fallback', () => 
   assert.match(native, /0x800700b7/);
 });
 
+test('ordinary profile hive is explicitly loaded and retained before AppContainer creation', () => {
+  assert.match(native, /HiveState<windows_sys::Win32::Foundation::HANDLE>/);
+  assert.match(native, /LoadUserProfileW\(token, &mut info\)/);
+  assert.match(native, /UnloadUserProfile\(token, \*handle\)/);
+  assert.match(native, /PROFILEINFOW/);
+  assert.match(native, /PrivilegeCheck/);
+  assert.match(native, /SE_BACKUP_NAME/); assert.match(native, /SE_RESTORE_NAME/);
+  assert.doesNotMatch(native, /AdjustTokenPrivileges|CloseHandle\([^)]*hProfile|OwnedHandle::from_raw_handle\(info.hProfile/);
+  const prepare = native.slice(native.indexOf('fn prepare('), native.indexOf('pub(super) fn cleanup'));
+  assert.ok(prepare.indexOf('require_profile_load_privileges()') < prepare.indexOf('identity.create_account()'));
+  assert.ok(prepare.indexOf('identity.load_ordinary_hive()') < prepare.indexOf('CreateAppContainerProfile'));
+  const cleanup = native.slice(native.indexOf('pub(super) fn cleanup'), native.indexOf('// Always explicit'));
+  assert.ok(cleanup.indexOf('DeleteAppContainerProfile') < cleanup.indexOf('identity.unload_ordinary_hive()'));
+  assert.ok(cleanup.indexOf('identity.unload_ordinary_hive()') < cleanup.indexOf('cleanup_ordinary_profile(identity)'));
+  assert.ok(cleanup.indexOf('cleanup_ordinary_profile(identity)') < cleanup.indexOf('NetUserDel'));
+  assert.match(native, /require_unloaded_hive\(&identity.hive\)/);
+  assert.match(native, /OrdinaryHiveHandleUnbound/);
+  for (const name of ['failed_unload_retains_exact_hprofile_for_retry', 'failed_load_retains_returned_handle_or_explicit_uncertainty', 'successful_load_without_handle_and_load_panic_never_claim_cleanup', 'hive_uncertainty_overrides_successful_kernel_result']) assert.ok(native.includes(name));
+});
+
 test('only necessary existing locked package features change; no browser policy hook', () => {
   const cargo = read('apps/desktop/src-tauri/Cargo.toml');
   assert.match(cargo, /windows-sys = \{ version = "=0.61.2"/);

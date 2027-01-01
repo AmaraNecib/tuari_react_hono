@@ -10,8 +10,11 @@ use windows_sys::Win32::Security::Isolation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::SystemServices::PRIVILEGE_SET_ALL_NECESSARY;
 use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::UI::Shell::{DeleteProfileW, GetUserProfileDirectoryW};
+use windows_sys::Win32::UI::Shell::{
+    DeleteProfileW, GetUserProfileDirectoryW, LoadUserProfileW, UnloadUserProfile, PROFILEINFOW,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Failure {
@@ -91,6 +94,7 @@ fn advance_profile_cleanup(
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum UnresolvedCleanup {
     AccountIdentityUnbound { slot: usize },
+    OrdinaryHiveHandleUnbound { slot: usize },
 }
 #[derive(Default)]
 pub(super) struct CleanupReport {
@@ -155,6 +159,51 @@ struct Profile {
     state: ProfileCleanupState,
     folder: Option<PathBuf>,
 }
+#[derive(Debug, PartialEq, Eq)]
+enum HiveState<H> {
+    NotLoaded,
+    LoadUncertain,
+    Loaded(H),
+    Unloaded,
+}
+fn acquire_hive<H>(
+    state: &mut HiveState<H>,
+    load: impl FnOnce() -> (Option<H>, Result<()>),
+) -> Result<()> {
+    if !matches!(state, HiveState::NotLoaded) {
+        return Err(Failure {
+            operation: "ordinary hive load cannot be retried",
+            native: 0,
+        });
+    }
+    *state = HiveState::LoadUncertain;
+    let (handle, outcome) = load();
+    if let Some(handle) = handle {
+        *state = HiveState::Loaded(handle);
+    }
+    outcome?;
+    if !matches!(state, HiveState::Loaded(_)) {
+        return Err(Failure {
+            operation: "successful hive load omitted handle",
+            native: 0,
+        });
+    }
+    Ok(())
+}
+fn release_hive<H>(state: &mut HiveState<H>, unload: impl FnOnce(&H) -> Result<()>) -> Result<()> {
+    match state {
+        HiveState::Loaded(handle) => {
+            unload(handle)?;
+            *state = HiveState::Unloaded;
+            Ok(())
+        }
+        HiveState::NotLoaded | HiveState::Unloaded => Ok(()),
+        HiveState::LoadUncertain => Err(Failure {
+            operation: "ordinary hive state unknown requires disposal",
+            native: 1,
+        }),
+    }
+}
 struct Identity {
     name: Vec<u16>,
     created: bool,
@@ -164,6 +213,8 @@ struct Identity {
     profile: Profile,
     ordinary_profile_state: ProfileCleanupState,
     ordinary_profile_folder: Option<PathBuf>,
+    // userenv owns this handle; ONLY UnloadUserProfile closes it, never OwnedHandle.
+    hive: HiveState<windows_sys::Win32::Foundation::HANDLE>,
 }
 impl Identity {
     fn sid_ptr(&self) -> PSID {
@@ -213,6 +264,53 @@ impl Identity {
                 operation: "account ownership changed",
                 native: 0,
             });
+        }
+        Ok(())
+    }
+    fn load_ordinary_hive(&mut self) -> Result<()> {
+        self.verify_account()?;
+        let token = self.token()?.as_raw_handle();
+        let name = self.name.as_ptr();
+        acquire_hive(&mut self.hive, || {
+            let mut info = PROFILEINFOW {
+                dwSize: std::mem::size_of::<PROFILEINFOW>() as u32,
+                lpUserName: name.cast_mut(),
+                ..Default::default()
+            };
+            let loaded = unsafe { LoadUserProfileW(token, &mut info) };
+            // Retain any API-returned handle even on an abnormal failed call.
+            let handle = (!info.hProfile.is_null()).then_some(info.hProfile);
+            let outcome = if loaded == 0 {
+                Err(failure("load exact ordinary user hive"))
+            } else {
+                Ok(())
+            };
+            (handle, outcome)
+        })?;
+        eprintln!("CAPABILITY_ORDINARY_HIVE loaded=true retained_token=true");
+        Ok(())
+    }
+    fn unload_ordinary_hive(&mut self) -> Result<()> {
+        let token = if let Some(token) = &self.token {
+            token.as_raw_handle()
+        } else {
+            if matches!(self.hive, HiveState::NotLoaded | HiveState::Unloaded) {
+                return Ok(());
+            }
+            return Err(Failure {
+                operation: "hive owning token unavailable",
+                native: 0,
+            });
+        };
+        let was_loaded = matches!(self.hive, HiveState::Loaded(_));
+        release_hive(&mut self.hive, |handle| {
+            if unsafe { UnloadUserProfile(token, *handle) } == 0 {
+                return Err(failure("unload exact ordinary user hive"));
+            }
+            Ok(())
+        })?;
+        if was_loaded {
+            eprintln!("CAPABILITY_ORDINARY_HIVE unloaded=true");
         }
         Ok(())
     }
@@ -297,6 +395,93 @@ impl Identity {
         drop(password);
         verify_ordinary_token(self.token()?, self.sid_ptr())
     }
+}
+fn require_profile_load_privileges() -> Result<()> {
+    let mut raw = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut raw) }
+        == 0
+    {
+        return Err(failure("profile-load caller token prerequisite"));
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut admin_sid = [0u64; 9];
+    let mut length = std::mem::size_of_val(&admin_sid) as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            admin_sid.as_mut_ptr().cast(),
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(failure("profile-load administrator SID"));
+    }
+    let mut duplicate = std::ptr::null_mut();
+    if unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle(),
+            TOKEN_QUERY | TOKEN_IMPERSONATE,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &mut duplicate,
+        )
+    } == 0
+    {
+        return Err(failure("profile-load membership prerequisite"));
+    }
+    let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate) };
+    let mut member = 0;
+    if unsafe {
+        CheckTokenMembership(
+            duplicate.as_raw_handle(),
+            admin_sid.as_mut_ptr().cast(),
+            &mut member,
+        )
+    } == 0
+    {
+        return Err(failure("profile-load administrator membership"));
+    }
+    if member == 0 {
+        return Err(Failure {
+            operation: "profile-load requires existing administrative caller",
+            native: 1314,
+        });
+    }
+    for (name, operation) in [
+        (SE_BACKUP_NAME, "profile-load backup privilege not enabled"),
+        (
+            SE_RESTORE_NAME,
+            "profile-load restore privilege not enabled",
+        ),
+    ] {
+        let mut luid = windows_sys::Win32::Foundation::LUID::default();
+        if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
+            return Err(failure("profile-load privilege lookup"));
+        }
+        let mut privileges = PRIVILEGE_SET {
+            PrivilegeCount: 1,
+            Control: PRIVILEGE_SET_ALL_NECESSARY,
+            Privilege: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        let mut present = 0;
+        if unsafe { PrivilegeCheck(duplicate.as_raw_handle(), &mut privileges, &mut present) } == 0
+        {
+            return Err(failure("profile-load existing privilege check"));
+        }
+        if present == 0 {
+            return Err(Failure {
+                operation,
+                native: 1314,
+            });
+        }
+    }
+    eprintln!("CAPABILITY_PROFILE_LOAD_PREREQUISITES administrative=true backup_enabled=true restore_enabled=true");
+    Ok(())
 }
 fn verify_ordinary_token(token: &OwnedHandle, expected: PSID) -> Result<()> {
     let mut needed = 0;
@@ -466,7 +651,18 @@ fn profile_folder(sid: PSID) -> Result<PathBuf> {
     unsafe { CoTaskMemFree(folder.cast()) };
     result
 }
+fn require_unloaded_hive<H>(state: &HiveState<H>) -> Result<()> {
+    if matches!(state, HiveState::NotLoaded | HiveState::Unloaded) {
+        Ok(())
+    } else {
+        Err(Failure {
+            operation: "ordinary profile deletion requires unloaded hive",
+            native: 0,
+        })
+    }
+}
 fn cleanup_ordinary_profile(identity: &mut Identity) -> Result<()> {
+    require_unloaded_hive(&identity.hive)?;
     if identity.ordinary_profile_state == ProfileCleanupState::Complete {
         return Ok(());
     }
@@ -676,6 +872,7 @@ impl Coordinator {
                 token: None,
                 ordinary_profile_state: ProfileCleanupState::DeleteNeeded,
                 ordinary_profile_folder: None,
+                hive: HiveState::NotLoaded,
                 profile: Profile {
                     name: wide(format!("tuari.capability.{nonce:016x}.{role}")),
                     state: ProfileCleanupState::Unowned,
@@ -734,8 +931,10 @@ impl Coordinator {
                 native: 0,
             });
         }
+        require_profile_load_privileges()?;
         for identity in &mut self.identities {
             identity.create_account()?;
+            identity.load_ordinary_hive()?;
         }
         if unsafe { EqualSid(self.identities[0].sid_ptr(), self.identities[1].sid_ptr()) } != 0 {
             return Err(Failure {
@@ -903,6 +1102,16 @@ impl Coordinator {
                     report.errors.push(error);
                     continue;
                 }
+                if matches!(identity.hive, HiveState::LoadUncertain) {
+                    report
+                        .unresolved
+                        .push(UnresolvedCleanup::OrdinaryHiveHandleUnbound { slot });
+                    continue;
+                }
+                if let Err(error) = identity.unload_ordinary_hive() {
+                    report.errors.push(error);
+                    continue;
+                }
                 if let Err(error) = cleanup_ordinary_profile(identity) {
                     report.errors.push(error);
                     continue;
@@ -990,6 +1199,92 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn loaded_hive_is_retained_until_explicit_unload_and_not_generic_handle_drop() {
+        let mut state = HiveState::NotLoaded;
+        acquire_hive(&mut state, || (Some(17u32), Ok(()))).unwrap();
+        assert_eq!(state, HiveState::Loaded(17));
+        assert!(require_unloaded_hive(&state).is_err());
+        release_hive(&mut state, |handle| {
+            assert_eq!(*handle, 17);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(state, HiveState::Unloaded);
+        require_unloaded_hive(&state).unwrap();
+        release_hive(&mut state, |_| {
+            panic!("successful unload cannot be retried")
+        })
+        .unwrap();
+    }
+    #[test]
+    fn failed_unload_retains_exact_hprofile_for_retry() {
+        let mut state = HiveState::Loaded(23u32);
+        let first = release_hive(&mut state, |handle| {
+            assert_eq!(*handle, 23);
+            Err(Failure {
+                operation: "injected unload failure",
+                native: 5,
+            })
+        });
+        assert_eq!(first.unwrap_err().native, 5);
+        assert_eq!(state, HiveState::Loaded(23));
+        assert!(require_unloaded_hive(&state).is_err());
+        release_hive(&mut state, |handle| {
+            assert_eq!(*handle, 23);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(state, HiveState::Unloaded);
+    }
+    #[test]
+    fn failed_load_retains_returned_handle_or_explicit_uncertainty() {
+        for returned in [None, Some(31u32)] {
+            let mut state = HiveState::NotLoaded;
+            let result = acquire_hive(&mut state, || {
+                (
+                    returned,
+                    Err(Failure {
+                        operation: "injected profile load",
+                        native: 2,
+                    }),
+                )
+            });
+            assert_eq!(result.unwrap_err().native, 2);
+            if returned.is_some() {
+                assert_eq!(state, HiveState::Loaded(31));
+                release_hive(&mut state, |handle| {
+                    assert_eq!(*handle, 31);
+                    Ok(())
+                })
+                .unwrap();
+            } else {
+                assert_eq!(state, HiveState::LoadUncertain);
+                assert!(release_hive(&mut state, |_| panic!("no known handle")).is_err());
+            }
+            assert!(acquire_hive(&mut state, || panic!("never adopt a later hive")).is_err());
+        }
+    }
+    #[test]
+    fn successful_load_without_handle_and_load_panic_never_claim_cleanup() {
+        let mut state: HiveState<u32> = HiveState::NotLoaded;
+        assert!(acquire_hive(&mut state, || (None, Ok(()))).is_err());
+        assert_eq!(state, HiveState::LoadUncertain);
+        let mut state: HiveState<u32> = HiveState::NotLoaded;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            acquire_hive(&mut state, || panic!("injected load boundary"))
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(state, HiveState::LoadUncertain);
+    }
+    #[test]
+    fn hive_uncertainty_overrides_successful_kernel_result() {
+        let report = CleanupReport {
+            errors: Vec::new(),
+            unresolved: vec![UnresolvedCleanup::OrdinaryHiveHandleUnbound { slot: 1 }],
+        };
+        assert_eq!(settle_cleanup(Ok(()), report).unwrap_err().native, 1);
+    }
     #[test]
     fn precreation_only_accepts_exact_missing_profile_query_not_postcreation() {
         let absent = Failure {
