@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { summarizeFailure } from '../scripts/ci/capability-failure-summary.mjs';
+import path from 'node:path';
+import { summarizeFailure, validateDiagnosticsDirectory } from '../scripts/ci/capability-failure-summary.mjs';
 const source = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_kernel.rs', import.meta.url), 'utf8');
 const lifecycle = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_capability_coordinator.rs', import.meta.url), 'utf8');
 const launcher = readFileSync(new URL('../scripts/ci/windows-capability-kernel-proof.ps1', import.meta.url), 'utf8');
@@ -79,6 +80,28 @@ test('timeout waits for post-open committed readiness bound to owned PID and non
   assert.ok(child.indexOf('open_matrix(&control, true)') < child.indexOf('signal_post_open_readiness()'));
   assert.ok(child.lastIndexOf('open_matrix(', child.indexOf('signal_post_open_readiness()')) >= 0);
   assert.match(source, /readiness_requires_committed_owned_pid_and_attempt_nonce_without_native_operations/);
+});
+
+test('diagnostic directory matches producer N-format GUID and safely rejects other paths', () => {
+  const root = path.resolve('synthetic-runner-temp');
+  const name = 'tuari-capability-result-' + 'a1'.repeat(16);
+  assert.equal(validateDiagnosticsDirectory(path.join(root, name), root), path.join(root, name));
+  for (const invalid of [
+    path.join(root, 'tuari-capability-result-12345678-1234-1234-1234-123456789abc'),
+    path.join(root, 'tuari-capability-result-' + 'a'.repeat(36)),
+    path.join(root, 'tuari-capability-result-' + 'g'.repeat(32)),
+    root + path.sep + '..' + path.sep + path.basename(root) + path.sep + name,
+    path.join(root, 'child', name),
+    'relative/' + name,
+  ]) {
+    let error;
+    try { validateDiagnosticsDirectory(invalid, root); } catch (caught) { error = caught; }
+    assert.ok(error);
+    assert.equal(error.message, 'Invalid capability diagnostics directory');
+    assert.ok(!String(error).includes(invalid));
+  }
+  assert.throws(() => validateDiagnosticsDirectory(undefined, root), /Invalid capability diagnostics directory/);
+  assert.match(launcher, /Guid\]::NewGuid\(\).ToString\('N'\)/);
 });
 
 test('failure summary outputs only approved bounded scalar diagnostics', () => {

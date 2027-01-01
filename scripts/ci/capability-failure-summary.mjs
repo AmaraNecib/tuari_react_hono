@@ -19,6 +19,15 @@ function prefix(file, limit) {
     return { text: bytes.subarray(0, count).toString('utf8'), truncated: opened.size > BigInt(limit) };
   } finally { closeSync(fd); }
 }
+export function validateDiagnosticsDirectory(directoryInput, runnerTemp) {
+  const invalid = () => { throw new Error('Invalid capability diagnostics directory'); };
+  if (typeof directoryInput !== 'string' || typeof runnerTemp !== 'string' || !path.isAbsolute(directoryInput) || !path.isAbsolute(runnerTemp)) invalid();
+  // Producer uses Guid.ToString('N'): exactly 32 hex digits, no hyphens.
+  if (directoryInput.split(/[\\/]/).some((part) => part === '.' || part === '..')) invalid();
+  const directory = path.resolve(directoryInput);
+  if (path.dirname(directory) !== path.resolve(runnerTemp) || !/^tuari-capability-result-[0-9a-f]{32}$/i.test(path.basename(directory))) invalid();
+  return directory;
+}
 const flag = (value) => typeof value === 'boolean' ? value : null;
 const code = (value) => Number.isSafeInteger(value) && value >= -2147483648 && value <= 4294967295 ? value : null;
 export function summarizeFailure(receipt, stdout = '', stderr = '', truncated = false) {
@@ -44,9 +53,7 @@ export function summarizeFailure(receipt, stdout = '', stderr = '', truncated = 
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  const directory = path.resolve(process.env.CAPABILITY_DIAGNOSTICS_DIRECTORY);
-  assert.equal(path.dirname(directory), path.resolve(process.env.RUNNER_TEMP));
-  assert.match(path.basename(directory), /^tuari-capability-result-[0-9a-f-]{36}$/i);
+  const directory = validateDiagnosticsDirectory(process.env.CAPABILITY_DIAGNOSTICS_DIRECTORY, process.env.RUNNER_TEMP);
   const dir = lstatSync(directory); assert.ok(dir.isDirectory() && !dir.isSymbolicLink());
   const receiptInput = prefix(path.join(directory, 'launcher-result.json'), 16 * 1024);
   let receipt = null;
