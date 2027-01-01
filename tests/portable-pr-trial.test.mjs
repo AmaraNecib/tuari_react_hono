@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, openSync, readSync, constants } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, renameSync, symlinkSync, openSync, readSync, constants, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle } from '../scripts/ci/portable-pr-trial.mjs';
+import { ACCEPTANCE, SMOKE_REASON, createManifest, digestFile, validateIdentity, verifyBundle, captureBuildInputs, validateBuildInputs } from '../scripts/ci/portable-pr-trial.mjs';
 
 const sha = 'a'.repeat(40);
 const other = 'b'.repeat(40);
@@ -14,6 +14,7 @@ const workflow = readFileSync(new URL('../.github/workflows/portable-pr-trial.ym
 function manifest(zip) {
   return createManifest({ sourceSha: sha, workflowSha: other, eventMergeSha: 'c'.repeat(40),
     runId: '123', runAttempt: '2', repository: 'owner/repo', workflowDigest: 'f'.repeat(64), zip,
+    buildTransforms: { policy: 'exact-source-with-validated-format-transforms-v1', sourceSha: sha, inputSha256: 'f'.repeat(64), trackedFileCount: 1, transforms: [], actualCargo: { sha256: 'a'.repeat(64), size: 1 }, actualRuntimeConfig: { sha256: 'b'.repeat(64), size: 1 } },
     runtime: { nodeVersion: 'v22.24.0', node: { sha256: 'd'.repeat(64), size: 123 }, apiEntry: { sha256: 'e'.repeat(64), size: 456 } } });
 }
 
@@ -59,6 +60,7 @@ test('staged bytes, names, sizes, source identity and upload surface fail closed
     ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, runtime: { ...metadata.runtime, nodeVersion: 'v20.0.0' } })),
     ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, checks: { ...metadata.checks, nativeIsolation: 'passed' } })),
     ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, signed: true })),
+    ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, buildTransforms: null })),
     ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, runId: '0' })),
     ({ directory, metadata }) => writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify({ ...metadata, zip: { ...metadata.zip, sha256: 'not-a-digest' } })),
 
@@ -134,6 +136,48 @@ test('same-handle hashing rejects size changes and path replacement during reads
   let reads = 0;
   assert.throws(() => verifyBundle(input.directory, sha, { readFile(...args) { reads++; return readSync(...args); } }));
   assert.equal(reads, 0, 'over-budget manifest must fail before reading');
+});
+
+function buildFixture() {
+  const root = mkdtempSync(path.join(tmpdir(), 'tuari-build-inputs-'));
+  const cargo = 'apps/desktop/src-tauri/Cargo.toml';
+  const runtime = 'apps/desktop/src-tauri/bin/api-runtime/package.json';
+  const desktop = 'apps/desktop/src-tauri/gen/schemas/desktop-schema.json';
+  const windows = 'apps/desktop/src-tauri/gen/schemas/windows-schema.json';
+  const contents = {
+    [cargo]: '[package]\nname="app"\nversion="0.1.0"\n[dependencies]\ntauri={version="2.10.3",features=[]}\n[build-dependencies]\ntauri-build={version="2.5.6",features=[]}\n',
+    [runtime]: '{"name":"tuari-api-runtime","private":true}\n',
+    [desktop]: '{"title":"CapabilityFile","definitions":{"safe":true}}\n',
+    [windows]: '{"title":"CapabilityFile","definitions":{"safe":true}}\n',
+    'apps/desktop/src-tauri/tauri.conf.json': '{"version":"0.1.0"}',
+    'src/immutable.ts': 'export const value = 1;',
+    'empty-input': '',
+  };
+  for (const [name, text] of Object.entries(contents)) { const file = path.join(root, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); }
+  const files = Object.keys(contents).sort();
+  return { root, cargo, runtime, desktop, windows, files, contents, snapshot: captureBuildInputs(files, sha, root) };
+}
+
+test('tracked input fingerprint permits only exact source-backed format transforms', () => {
+  const f = buildFixture();
+  writeFileSync(path.join(f.root, f.cargo), f.contents[f.cargo].replaceAll('=', ' = '));
+  writeFileSync(path.join(f.root, f.runtime), JSON.stringify({ name: 'tuari-api-runtime', private: true }, null, 2));
+  writeFileSync(path.join(f.root, f.desktop), JSON.stringify(JSON.parse(f.contents[f.desktop]), null, 2));
+  const receipt = validateBuildInputs(f.snapshot, f.files, sha, f.root);
+  assert.equal(receipt.transforms.length, 3);
+  assert.equal(receipt.trackedFileCount, f.files.length);
+  assert.match(receipt.inputSha256, /^[0-9a-f]{64}$/);
+});
+
+test('source, Cargo features/version, unknown paths and generated semantic edits fail closed', () => {
+  for (const change of [
+    (f) => writeFileSync(path.join(f.root, 'src/immutable.ts'), 'unauthorized source'),
+    (f) => writeFileSync(path.join(f.root, f.cargo), f.contents[f.cargo].replace('0.1.0', '9.9.9')),
+    (f) => writeFileSync(path.join(f.root, f.cargo), f.contents[f.cargo].replace('features=[]', 'features=["devtools"]')),
+    (f) => writeFileSync(path.join(f.root, f.runtime), '{"name":"untrusted-runtime","private":true}'),
+    (f) => writeFileSync(path.join(f.root, f.desktop), '{"title":"CapabilityFile","definitions":{"safe":false}}'),
+    (f) => f.files.push('unknown-generated.json'),
+  ]) { const f = buildFixture(); change(f); assert.throws(() => validateBuildInputs(f.snapshot, f.files, sha, f.root)); }
 });
 
 test('artifact workflow is same-repo pull_request only, read-only, pinned and exact-head', () => {

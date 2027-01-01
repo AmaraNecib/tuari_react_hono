@@ -55,6 +55,7 @@ jobs:
       - name: Verify exact source and artifact-only authority
         env:
           TRIAL_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIAL_INPUT_RECEIPT: ${{ runner.temp }}/tuari-pr-inputs-${{ github.run_id }}-${{ github.run_attempt }}.json
         run: node scripts/ci/portable-pr-trial.mjs identity
 
       - name: Test artifact identity and privilege policy
@@ -105,6 +106,7 @@ jobs:
       - name: Stage and independently verify exact-source ZIP and manifest
         env:
           TRIAL_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIAL_INPUT_RECEIPT: ${{ runner.temp }}/tuari-pr-inputs-${{ github.run_id }}-${{ github.run_attempt }}.json
           TRIAL_WORKFLOW_SHA: ${{ github.workflow_sha }}
           TRIAL_EVENT_MERGE_SHA: ${{ github.sha }}
           TRIAL_OUTPUT_DIR: ${{ runner.temp }}/tuari-pr-trial-${{ github.run_id }}-${{ github.run_attempt }}

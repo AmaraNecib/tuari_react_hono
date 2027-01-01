@@ -944,3 +944,44 @@ checks do not claim an atomic Windows pathname lock or prevent later changes
 after validation/upload. They close the reviewed read/hash binding error and
 keep changed input from successful staging. Workflow permissions/source
 identity/UNVERIFIED policy and every normal acceptance gate remain unchanged.
+
+### Account for verified build formatting without abandoning source identity
+
+ArtifactCI53074920788 built the application and passed Portable/Shell proofs,
+but staging's post-build git-clean assertion rejected four tracked generator
+outputs. Parent confirmed exactly Cargo.toml, runtime package.json, and desktop/
+windows schema JSON. No other generated path is exempt.
+
+Before any install/build, require exact clean event HEAD and an unchanged git
+index, then snapshot fingerprints of ALL tracked files, including empty files,
+using the descriptor-bound reader. Save an exclusive runner-temp receipt with
+the original four generator texts. After build require the same HEAD/index and
+tracked path list. Every non-generator input must keep its exact bytes. Changed
+Cargo must retain complete TOML semantics, config version0.1.0 and empty managed
+features. Parse it through the existing Python >=3.11 stdlib tomllib, never a
+new parser package or unsafe comment/whitespace tokenizer. Missing tomllib fails
+the runner prerequisite. Sidecar package output must equal the exact existing
+build-sidecar JSON.stringify serialization. Both schemas must retain complete
+canonical JSON semantics; unknown semantic changes fail, not an arbitrary
+allowlist or OUT_DIR file claiming itself as independent truth.
+
+The source-backed writers are locked tauri-cli2.10.1 manifest rewriting and
+serialization, tauri-build2.5.6/tauri-utils2.8.3 schema generation, and the tracked
+sidecar script. This scope permits no version/debug-feature semantic change,
+no new generated paths, dependency mutation or source restore. The reviewed
+main Alpha route has no reusable robust transform validator; it is unchanged.
+
+Manifest now requires a validated transform receipt: source SHA, all-input
+fingerprint/count, bounded four-path before/after digests and validator kind,
+plus actual Cargo/runtime-config digests. Staging rechecks that receipt through
+the strict manifest schema. Unknown changes prevent upload and emit bounded
+static semantic-rejection reasons without dumping generated payloads. Snapshot
+reads remain bounded and descriptor-bound; no malicious same-user immutability
+claim or post-validation atomicity promise is added.
+
+Tests prove formatting-only Cargo/JSON and exact runtime serialization succeed,
+while source edits, versions/features, unknown paths, generated semantics and
+missing manifest receipts reject. No local build/install/native operation ran.
+The strict schema equivalence can still reject a newly observed genuine
+semantic regeneration; that requires an explicit reviewed decision, not a
+second blind exemption. UNVERIFIED runtime status and all other gates remain.
