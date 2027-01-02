@@ -96,6 +96,22 @@ export function DiagnosticsSettings() {
             </table>
           </div>
         )}
+        <div role="group" aria-labelledby="diagnostics-export-preview-title" className="mt-4 rounded-lg border border-line p-4">
+          <h3 id="diagnostics-export-preview-title" className="font-semibold">{t("settings.diagnostics.exportPreview.title")}</h3>
+          <p className="mt-2 text-sm text-muted-foreground">{t("settings.diagnostics.exportPreview.scope")}</p>
+          <h4 className="mt-3 text-sm font-medium">{t("settings.diagnostics.exportPreview.includedTitle")}</h4>
+          <ul aria-label={t("settings.diagnostics.exportPreview.includedTitle")} className="mt-1 list-disc ps-5 text-sm">
+            {(["eventFields", "categories", "runtimeMetadata", "configFlags"] as const).map((item) => (
+              <li key={item}>{t(`settings.diagnostics.exportPreview.${item}`)}</li>
+            ))}
+          </ul>
+          <h4 className="mt-3 text-sm font-medium">{t("settings.diagnostics.exportPreview.excludedTitle")}</h4>
+          <ul aria-label={t("settings.diagnostics.exportPreview.excludedTitle")} className="mt-1 list-disc ps-5 text-sm">
+            {(["secrets", "businessData", "rawPaths", "rawMessages"] as const).map((item) => (
+              <li key={item}>{t(`settings.diagnostics.exportPreview.${item}`)}</li>
+            ))}
+          </ul>
+        </div>
         <Button type="button" className="mt-4" disabled={saving} onClick={() => void saveBundle()}>
           {saving ? t("settings.diagnostics.saving") : t("settings.diagnostics.saveBundle")}
         </Button>
