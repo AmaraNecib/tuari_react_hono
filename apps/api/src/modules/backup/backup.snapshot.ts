@@ -24,6 +24,7 @@
  */
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
+import { assertPortableWorkerAdmission, retainPortableWorker } from "../../app/portable-workers";
 
 import { escapeSqliteString, SQLCIPHER_CONFIG_PRAGMAS } from "../../infrastructure/database/factory";
 
@@ -107,8 +108,13 @@ try {
       included.set(target, digest);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       try {
-        fs.linkSync(object, target);
-        attachments.linked++;
+        if (workerData.portable) {
+          fs.copyFileSync(object, target, fs.constants.COPYFILE_EXCL);
+          attachments.copied++;
+        } else {
+          fs.linkSync(object, target);
+          attachments.linked++;
+        }
       } catch (error) {
         if (!["EXDEV", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS"].includes(error.code)) throw error;
         fs.copyFileSync(object, target, fs.constants.COPYFILE_EXCL);
@@ -200,10 +206,13 @@ export const createWorkerSnapshotter = (
 
   return (outputPath: string) =>
     new Promise<BackupSnapshotResult>((resolve, reject) => {
+      const portable = process.env.TUARI_PORTABLE_RUNTIME === "1";
+      if (portable) assertPortableWorkerAdmission();
       const worker = new Worker(SNAPSHOT_WORKER_CODE, {
         eval: true,
         workerData: {
           modulePath,
+          portable,
           databasePath: options.databasePath,
           attachmentsRootPath: options.attachmentsRootPath,
           outputPath,
@@ -212,6 +221,8 @@ export const createWorkerSnapshotter = (
           vacuumSql: `VACUUM INTO '${escapeSqliteString(outputPath)}'`,
         },
       });
+
+      if (portable) retainPortableWorker(worker);
 
       // A hung output mount (an SMB share that never returns) would otherwise
       // leave this promise pending forever: no backup and, worse, no recorded

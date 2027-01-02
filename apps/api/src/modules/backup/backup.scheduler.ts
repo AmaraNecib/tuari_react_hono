@@ -39,6 +39,7 @@ export type StartupBackup = {
   onServerListening: () => void;
   /** Whether a run has already been scheduled (observability/tests). */
   hasScheduled: () => boolean;
+  stop: () => Promise<void>;
 };
 
 export const createStartupBackup = (
@@ -53,12 +54,15 @@ export const createStartupBackup = (
     options.log ?? ((message, cause) => console.error(message, cause));
 
   let scheduled = false;
+  let stopped = false;
+  let inFlight: Promise<unknown> | undefined;
 
   const start = () => {
-    if (scheduled) return;
+    if (scheduled || stopped) return;
     scheduled = true;
     schedule(() => {
-      void service
+      if (stopped) return;
+      inFlight = service
         .runDueBackup()
         .catch((error) => log("[backup] unexpected failure", error));
     });
@@ -74,5 +78,6 @@ export const createStartupBackup = (
       setTimer(start, fallbackDelayMs)?.unref?.();
     },
     hasScheduled: () => scheduled,
+    stop: async () => { stopped = true; await inFlight; },
   };
 };

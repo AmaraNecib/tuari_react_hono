@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDatabaseConnection } from "../../infrastructure/database/factory";
 import { createFifoLock } from "../../infrastructure/database/fifo-lock";
@@ -12,6 +12,12 @@ import { exactExpenseSchemaStatements } from "./expenses.exact-schema";
 const date = "2026-10-03T10:00:00.000Z";
 
 describe.each([["plain", ""], ["keyed", "528-isolated-fixture-key"]])("exact expense persistence: %s", (_driver, key) => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(date);
+  });
+  afterEach(() => vi.useRealTimers());
+
   it("preserves exact values, links and nullable history through reopen; failed audit is atomic", async () => {
     const path = join(mkdtempSync(join(tmpdir(), "tuari-528-")), "expense.sqlite");
     let db = createDatabaseConnection(path, key);

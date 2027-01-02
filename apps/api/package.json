@@ -9,8 +9,9 @@
     "start": "node dist/index.cjs",
     "auth:generate": "pnpm dlx @better-auth/cli@latest generate --config ./src/infrastructure/auth/auth.ts --yes",
     "lint": "eslint .",
-    "test": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && vitest run",
-    "test:coverage": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && vitest run --coverage",
+    "test": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && pnpm run test:node && vitest run",
+    "test:node": "node --experimental-strip-types --test --test-concurrency=1 --test-timeout=60000 tests/portable-lease.node.mjs tests/portable-parent-control.node.mjs",
+    "test:coverage": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && pnpm run test:node && vitest run --coverage",
     "typecheck": "node ../../scripts/dev/check-worktree-contracts.mjs --ownership-only ../.. && tsc --noEmit"
   },
   "dependencies": {

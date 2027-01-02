@@ -1,96 +1,34 @@
-import { serve } from "@hono/node-server";
+export {};
 
-import { createApp } from "./app/create-app";
-import { createSupportedInvoiceSettlementAppDependencies } from "./app/fresh-exact-dependencies";
-import { installShutdownHook } from "./app/shutdown";
-import { createAppConfig } from "./config";
-import { createStartupBackup } from "./modules/backup/backup.scheduler";
-
-import { createRuntimeSink, installRuntimeEvents } from "./infrastructure/observability/runtime-events";
-
-const eventSink = createRuntimeSink();
-installRuntimeEvents(eventSink);
-
-async function main() {
-  eventSink.emit({ severity: "info", source: "api", message: "startup", lifecycle: true });
-  // Single validated config — env + optional TUARI_CONFIG_FILE merge. Every
-  // consumer (server bind, transport security, dependencies) reads from this
-  // one injected AppConfig instead of separate env singletons.
-  const config = createAppConfig();
-
-  // Ordinary startup creates or opens the supported invoice-settlement profile.
-  // Unsupported or incompatible databases fail closed; startup never falls back.
-  eventSink.emit({ severity: "info", source: "api", message: "database initialization started", lifecycle: true });
-  const appDependencies = await createSupportedInvoiceSettlementAppDependencies({}, config);
-  eventSink.emit({ severity: "info", source: "api", message: "database initialization complete", lifecycle: true });
-
-  const app = createApp(appDependencies, {
-    allowedOrigins: config.allowedOrigins,
-    trustProxyHeaders: config.trustProxyHeaders,
-    authRateLimitMaxRequests: config.authRateLimitMaxRequests,
+// No application, observability or config import may run before Portable LEASED
+// and private provisioning. Installed startup retains its own entry.
+async function start() {
+  if (process.env.TUARI_PORTABLE_RUNTIME !== "1") {
+    await import("./installed-entry");
+    return;
+  }
+  const { installPortableCreationMask } = await import("./portable-permissions");
+  installPortableCreationMask();
+  const { startPortableBootstrap } = await import("./portable-lease");
+  const session = await startPortableBootstrap({
+    identity: {
+      userSidHex: process.env.TUARI_PORTABLE_USER ?? "",
+      rootId: process.env.TUARI_PORTABLE_ROOT_ID ?? "",
+      token: process.env.TUARI_PORTABLE_STARTUP_TOKEN ?? "",
+    },
+    input: process.stdin,
+    output: process.stdout,
+    timeoutMs: 15000,
   });
-
-  // Daily local backup (#430): the snapshot copies the whole database on a
-  // dedicated connection in a worker thread, so it never blocks the event loop
-  // or the readiness probe. It is still deferred to a later turn and gated on
-  // the first `/health` response so the copy never competes with boot.
-  // `createStartupBackup` owns that timing. It never throws, so a failure only
-  // shows up on the `backupStatus` read and the app stays usable.
-  const startupBackup = createStartupBackup(appDependencies.backupService);
-
-  const server = serve(
-    {
-      // The health probe is the desktop shell's readiness gate. Detect it here
-      // so the daily backup can be gated on the app proving readiness (see
-      // below) — the snapshot must never run on the path that answers it.
-      fetch: (request, env) => {
-        const response = app.fetch(request, env);
-        if (new URL(request.url).pathname === "/health") {
-          startupBackup.onHealthServed();
-        }
-        return response;
-      },
-      port: config.port,
-      hostname: config.host,
-    },
-    (info) => {
-      console.log(`API listening on http://${info.address}:${info.port}`);
-      // Fallback so a deployment nobody probes still takes its daily backup.
-      startupBackup.onServerListening();
-    },
-  );
-
-  // Graceful shutdown (issue #265): stop accepting requests (dropping idle
-  // keep-alive connections so close() does not hang on them), then close the
-  // shared database connection (better-sqlite3 checkpoints the WAL on
-  // last-connection close) before exiting. A force-exit timer guards against
-  // a stuck in-flight request keeping the process alive forever.
-  installShutdownHook({
-    stopServer: () =>
-      new Promise<void>((resolve) => {
-        // closeIdleConnections is present on the underlying http.Server but
-        // not declared on the hono ServerType — guard with a cast.
-        (server as unknown as { closeIdleConnections?: () => void }).closeIdleConnections?.()
-        server.close(() => resolve())
-      }),
-    close: appDependencies.close,
-  }, {
-    log: (message) => {
-      eventSink.emit({
-        severity: message.startsWith("Failed") || message.startsWith("Shutdown timed out") ? "error" : "info",
-        source: "api",
-        message,
-        lifecycle: true,
-      });
-      if (eventSink.degraded) {
-        try { console.error(message); } catch { /* Shutdown must continue if stderr is unavailable. */ }
-      }
-    },
-  });
+  const { reservePortableListener } = await import("./portable-listener");
+  const listener = await reservePortableListener();
+  process.env.API_HOST = "127.0.0.1";
+  process.env.API_PORT = String(listener.port);
+  process.env.BETTER_AUTH_URL = `http://127.0.0.1:${listener.port}`;
+  const { startPortableApplication } = await import("./portable-application");
+  await startPortableApplication(session, listener);
 }
-
-main().catch((error) => {
-  eventSink.emit({ severity: "error", source: "api", message: "startup failed", attributes: { error: error instanceof Error ? error.stack : String(error) } });
-  console.error("Failed to start API", error);
+void start().catch((error: unknown) => {
+  console.error("API startup failed", error instanceof Error ? error.message : "unknown failure");
   process.exit(1);
 });

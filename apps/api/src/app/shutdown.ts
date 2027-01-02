@@ -12,7 +12,7 @@
 
 export type ShutdownTargets = {
   /** Close the shared database connection (idempotent; flushes WAL). */
-  close: () => void;
+  close: () => Promise<void> | void;
   /** Stop accepting new requests (server.close()). */
   stopServer: () => Promise<void> | void;
 };
@@ -71,7 +71,7 @@ export function createShutdownHandler(
     }
 
     try {
-      targets.close();
+      await targets.close();
     } catch (error) {
       log(`Failed to close the database connection cleanly: ${error instanceof Error ? error.message : String(error)}`);
     }

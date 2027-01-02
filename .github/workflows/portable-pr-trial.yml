@@ -1,0 +1,280 @@
+name: PR693 UNVERIFIED Portable artifact
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/api/**'
+      - 'apps/web/**'
+      - 'packages/contracts/**'
+      - 'scripts/ci/**'
+      - 'scripts/smoke/**'
+      - 'scripts/packaging/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/portable-pr-trial.yml'
+      - 'tests/portable-pr-trial.test.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-pr-trial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-only:
+    name: Build-only UNVERIFIED owner trial
+    if: github.event.pull_request.number == 693 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact same-repository PR head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up pinned pnpm action
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Capture trusted setup-node identity before project code
+        id: trusted_node
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { openSync, fstatSync, readSync, closeSync, appendFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(process.version) || process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Unexpected setup-node runtime');
+          const fd = openSync(process.execPath, 'r');
+          const hash = createHash('sha256');
+          let before, total = 0;
+          try {
+            before = fstatSync(fd, { bigint: true });
+            if (!before.isFile() || before.size <= 0n || before.size > 268435456n) throw new Error('Invalid trusted runtime file');
+            const buffer = Buffer.alloc(1048576);
+            let count;
+            while ((count = readSync(fd, buffer, 0, buffer.length, null)) > 0) { total += count; hash.update(buffer.subarray(0, count)); }
+            const after = fstatSync(fd, { bigint: true });
+            for (const key of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']) if (after[key] !== before[key]) throw new Error('Trusted runtime changed during capture');
+            if (BigInt(total) !== before.size) throw new Error('Trusted runtime size mismatch');
+          } finally { closeSync(fd); }
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha256=${hash.digest('hex')}\nsize=${total}\nversion=${process.version}\nplatform=${process.platform}\narch=${process.arch}\n`);
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # reviewed stable action revision
+        with:
+          toolchain: stable
+
+      - name: Verify exact source and artifact-only authority
+        env:
+          TRIAL_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIAL_INPUT_RECEIPT: ${{ runner.temp }}/tuari-pr-inputs-${{ github.run_id }}-${{ github.run_attempt }}.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync } from 'node:fs';
+          import path from 'node:path';
+          const expected = {
+            sourceSha: '${{ github.event.pull_request.head.sha }}',
+            repository: '${{ github.repository }}',
+            headRepository: '${{ github.event.pull_request.head.repo.full_name }}',
+            pullRequest: 693,
+            workflowSha: '${{ github.workflow_sha }}',
+            eventMergeSha: '${{ github.sha }}',
+            runId: '${{ github.run_id }}',
+            runAttempt: '${{ github.run_attempt }}',
+            runnerTemp: ${{ toJSON(runner.temp) }},
+            setupNode: {
+              sha256: '${{ steps.trusted_node.outputs.sha256 }}',
+              size: '${{ steps.trusted_node.outputs.size }}',
+              version: '${{ steps.trusted_node.outputs.version }}',
+              platform: '${{ steps.trusted_node.outputs.platform }}',
+              arch: '${{ steps.trusted_node.outputs.arch }}'
+            }
+          };
+          for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
+          for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const runtime = expected.setupNode;
+          if (!/^[0-9a-f]{64}$/.test(runtime.sha256) || !/^[1-9][0-9]*$/.test(runtime.size) || Number(runtime.size) > 268435456) throw new Error('Invalid trusted runtime hash/size context');
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(runtime.version) || runtime.platform !== 'win32' || runtime.arch !== 'x64') throw new Error('Invalid trusted runtime version/platform context');
+          const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
+            TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
+            GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,
+            RUNNER_TEMP: expected.runnerTemp, TRIAL_OUTPUT_DIR: path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`) };
+          for (const [key, value] of Object.entries(values)) if (process.env[key] !== undefined) {
+            const paths = key === 'RUNNER_TEMP' || key === 'TRIAL_OUTPUT_DIR';
+            if ((paths ? path.resolve(process.env[key]) : process.env[key]) !== (paths ? path.resolve(value) : value)) throw new Error('Step environment disagrees with immutable context');
+          }
+          const directory = mkdtempSync(path.join(expected.runnerTemp, 'tuari-committed-stager-'));
+          expected.eventPath = path.join(directory, 'event.json');
+          const event = { pull_request: { number: 693, head: { sha: expected.sourceSha, repo: { full_name: expected.repository } } } };
+          writeFileSync(expected.eventPath, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
+          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', expected.sourceSha], { timeout: 60000 });
+          const source = execFileSync('git', ['--no-replace-objects', 'show', `${expected.sourceSha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
+          const script = path.join(directory, 'stage.mjs');
+          writeFileSync(script, source, { flag: 'wx' });
+          execFileSync(process.execPath, [script, 'identity', JSON.stringify(expected)], {
+            stdio: 'inherit', timeout: 120000,
+            env: { ...process.env, ...values, GITHUB_EVENT_PATH: expected.eventPath }
+          });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test artifact identity and privilege policy
+        run: node --test tests/portable-pr-trial.test.mjs
+
+      - name: Install locked dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared contracts
+        timeout-minutes: 5
+        run: pnpm --filter @tuari/contracts build
+
+      - name: Verify existing SQLCipher packaging proof tests
+        timeout-minutes: 5
+        run: pnpm check:sqlcipher-proof
+
+      - name: Build desktop through existing production script
+        timeout-minutes: 25
+        # Building NSIS is an existing build side effect. It is never executed
+        # or uploaded. No application or installer is launched by this route.
+        run: pnpm --filter @tuari/desktop build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+
+      - name: Build Portable ZIP and prove its exact copied SQLCipher runtime
+        id: portable_package
+        timeout-minutes: 5
+        env:
+          TUARI_PORTABLE_DIAGNOSTICS_DIR: ${{ runner.temp }}/tuari-rename-raw-${{ github.run_id }}-${{ github.run_attempt }}
+        run: pnpm --filter @tuari/desktop portable:only
+
+      - name: Sanitize bounded rename failure metadata only
+        id: rename_summary
+        if: failure() && steps.portable_package.outcome == 'failure'
+        env:
+          RENAME_RAW_JSON: ${{ runner.temp }}/tuari-rename-raw-${{ github.run_id }}-${{ github.run_attempt }}/portable-rename-failure.json
+          RENAME_SUMMARY_JSON: ${{ runner.temp }}/tuari-rename-summary-${{ github.run_id }}-${{ github.run_attempt }}.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath $env:RENAME_RAW_JSON -PathType Leaf) {
+            node scripts/ci/portable-rename-summary.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            'available=true' >> $env:GITHUB_OUTPUT
+          } else {
+            'Rename failure metadata unavailable; original package failure remains.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload sanitized rename JSON only after package failure
+        if: failure() && steps.portable_package.outcome == 'failure' && steps.rename_summary.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Portable-rename-metadata-PR693-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-rename-summary-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Check exact Portable ZIP in Windows Shell
+        id: shell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zips = @(Get-ChildItem -LiteralPath 'apps/desktop/src-tauri/target/release/bundle/portable' -Filter 'Tuari-portable*.zip' -File)
+          if ($zips.Count -ne 1) { throw 'Require exactly one newly built Portable ZIP.' }
+          & './scripts/smoke/check-portable-zip-shell.ps1' -ZipPath $zips[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record deliberately unverified runtime status
+        shell: pwsh
+        run: |
+          '### UNVERIFIED owner-test artifact only' >> $env:GITHUB_STEP_SUMMARY
+          'LEGACY_SMOKE_NOT_APPLICABLE_NEW_PORTABLE_PROTOCOL' >> $env:GITHUB_STEP_SUMMARY
+          'Build and exact-copied-runtime SQLCipher proof only. No app/installer launch, WebView proof, CI acceptance waiver, unsupported-volume waiver, release or merge authorization.' >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Stage and independently verify exact-source ZIP and manifest
+        env:
+          TRIAL_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIAL_INPUT_RECEIPT: ${{ runner.temp }}/tuari-pr-inputs-${{ github.run_id }}-${{ github.run_attempt }}.json
+          TRIAL_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          TRIAL_EVENT_MERGE_SHA: ${{ github.sha }}
+          TRIAL_OUTPUT_DIR: ${{ runner.temp }}/tuari-pr-trial-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --input-type=module -e @'
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync } from 'node:fs';
+          import path from 'node:path';
+          const expected = {
+            sourceSha: '${{ github.event.pull_request.head.sha }}',
+            repository: '${{ github.repository }}',
+            headRepository: '${{ github.event.pull_request.head.repo.full_name }}',
+            pullRequest: 693,
+            workflowSha: '${{ github.workflow_sha }}',
+            eventMergeSha: '${{ github.sha }}',
+            runId: '${{ github.run_id }}',
+            runAttempt: '${{ github.run_attempt }}',
+            runnerTemp: ${{ toJSON(runner.temp) }},
+            setupNode: {
+              sha256: '${{ steps.trusted_node.outputs.sha256 }}',
+              size: '${{ steps.trusted_node.outputs.size }}',
+              version: '${{ steps.trusted_node.outputs.version }}',
+              platform: '${{ steps.trusted_node.outputs.platform }}',
+              arch: '${{ steps.trusted_node.outputs.arch }}'
+            }
+          };
+          for (const key of ['sourceSha', 'workflowSha', 'eventMergeSha']) if (!/^[0-9a-f]{40}$/.test(expected[key])) throw new Error('Invalid immutable SHA');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expected.repository) || expected.headRepository !== expected.repository) throw new Error('Invalid immutable repository');
+          for (const key of ['runId', 'runAttempt']) if (!/^[1-9][0-9]*$/.test(expected[key])) throw new Error('Invalid immutable run identity');
+          const runtime = expected.setupNode;
+          if (!/^[0-9a-f]{64}$/.test(runtime.sha256) || !/^[1-9][0-9]*$/.test(runtime.size) || Number(runtime.size) > 268435456) throw new Error('Invalid trusted runtime hash/size context');
+          if (!/^v22\.[0-9]+\.[0-9]+$/.test(runtime.version) || runtime.platform !== 'win32' || runtime.arch !== 'x64') throw new Error('Invalid trusted runtime version/platform context');
+          const values = { TRIAL_SOURCE_SHA: expected.sourceSha, TRIAL_WORKFLOW_SHA: expected.workflowSha,
+            TRIAL_EVENT_MERGE_SHA: expected.eventMergeSha, GITHUB_REPOSITORY: expected.repository,
+            GITHUB_RUN_ID: expected.runId, GITHUB_RUN_ATTEMPT: expected.runAttempt,
+            RUNNER_TEMP: expected.runnerTemp, TRIAL_OUTPUT_DIR: path.join(expected.runnerTemp, `tuari-pr-trial-${expected.runId}-${expected.runAttempt}`) };
+          for (const [key, value] of Object.entries(values)) if (process.env[key] !== undefined) {
+            const paths = key === 'RUNNER_TEMP' || key === 'TRIAL_OUTPUT_DIR';
+            if ((paths ? path.resolve(process.env[key]) : process.env[key]) !== (paths ? path.resolve(value) : value)) throw new Error('Step environment disagrees with immutable context');
+          }
+          const directory = mkdtempSync(path.join(expected.runnerTemp, 'tuari-committed-stager-'));
+          expected.eventPath = path.join(directory, 'event.json');
+          const event = { pull_request: { number: 693, head: { sha: expected.sourceSha, repo: { full_name: expected.repository } } } };
+          writeFileSync(expected.eventPath, JSON.stringify(event), { flag: 'wx', mode: 0o400 });
+          execFileSync('git', ['--no-replace-objects', 'fsck', '--no-reflogs', '--no-dangling', expected.sourceSha], { timeout: 60000 });
+          const source = execFileSync('git', ['--no-replace-objects', 'show', `${expected.sourceSha}:scripts/ci/portable-pr-trial.mjs`], { timeout: 10000 });
+          const script = path.join(directory, 'stage.mjs');
+          writeFileSync(script, source, { flag: 'wx' });
+          execFileSync(process.execPath, [script, 'stage', JSON.stringify(expected)], {
+            stdio: 'inherit', timeout: 120000,
+            env: { ...process.env, ...values, GITHUB_EVENT_PATH: expected.eventPath }
+          });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload UNVERIFIED Portable ZIP and identity manifest only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: UNVERIFIED-Portable-PR693-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tuari-pr-trial-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 7

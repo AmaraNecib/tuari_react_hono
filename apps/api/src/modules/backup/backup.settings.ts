@@ -76,6 +76,9 @@ export function validateBackupsRootPath(
   }
 
   const path = resolve(trimmed);
+  if (process.env.TUARI_PORTABLE_RUNTIME === "1" && path !== resolve(process.env.APP_BACKUPS_ROOT ?? "")) {
+    return { success: false, error: "Portable backups must remain inside the validated Portable backups directory" };
+  }
 
   try {
     const existing = statSync(path, { throwIfNoEntry: false });
