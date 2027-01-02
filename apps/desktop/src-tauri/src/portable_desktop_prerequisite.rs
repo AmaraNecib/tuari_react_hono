@@ -2,6 +2,8 @@
 use super::*;
 use windows_sys::Win32::System::StationsAndDesktops::*;
 const STATION_SPECIFIC_ALL: u32 = 0x037f;
+// WINSTA_READATTRIBUTES: query metadata, not a descriptor or mutation right.
+const STATION_READ_ATTRIBUTES: u32 = 0x0002;
 fn invalid(operation: &'static str) -> Failure {
     Failure {
         operation,
@@ -226,7 +228,13 @@ pub(super) fn inspect(identity: &Identity, selected: &str) -> Result<()> {
         return Err(failure("desktop prerequisite process station"));
     }
     require_name(current, "WinSta0", NameStage::CurrentStation)?;
-    let raw = unsafe { OpenWindowStationW(wide("WinSta0").as_ptr(), 0, READ_CONTROL) };
+    let raw = unsafe {
+        OpenWindowStationW(
+            wide("WinSta0").as_ptr(),
+            0,
+            READ_CONTROL | STATION_READ_ATTRIBUTES,
+        )
+    };
     if raw.is_null() {
         return Err(failure("desktop prerequisite station open query"));
     }

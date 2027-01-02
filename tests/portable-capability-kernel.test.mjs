@@ -164,6 +164,8 @@ test('first ordinary launch diagnoses the explicit desktop without shared-object
   assert.match(query, /let native = if !returned/);
   assert.match(query, /fn name_query_validator_preserves_api_failure_and_never_uses_stale_structural_error/);
   assert.match(query, /validate_name_query\(/);
+  assert.match(query, /OpenWindowStationW\(\s*wide\("WinSta0"\).as_ptr\(\),\s*0,\s*READ_CONTROL \| STATION_READ_ATTRIBUTES/);
+  assert.match(query, /const STATION_READ_ATTRIBUTES: u32 = 0x0002/);
   assert.match(query, /discretionary_only=true/);
   assert.match(query, /fn discretionary_decision_distinguishes_query_failure_partial_denial_and_allowed/);
   assert.doesNotMatch(query, /SetUserObjectSecurity|SetProcessWindowStation|SetThreadDesktop|CreateWindowStation|CreateDesktop|ImpersonateLoggedOnUser|AdjustTokenPrivileges/);
