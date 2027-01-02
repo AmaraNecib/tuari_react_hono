@@ -174,6 +174,17 @@ test('private USER launch retains exact owned handles and release never claims n
   assert.match(cargo, /"Win32_Graphics_Gdi"/);
 });
 
+test('kernel probe uses the original test image while retaining the synthetic working directory', () => {
+  assert.match(source, /let exe = std::env::current_exe\(\).map_err/);
+  assert.doesNotMatch(source, /kernel-probe\.exe|copy synthetic probe image|std::fs::copy\(/);
+  const launch = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(launch, /CreateProcessWithTokenW\(\s*source_token.as_raw_handle\(\),\s*0,\s*wide\(exe\).as_ptr\(\)/);
+  assert.match(launch, /environment.as_ptr\(\).cast\(\),\s*wide\(base\).as_ptr\(\)/);
+  assert.match(launch, /--exact \{CHILD\} --ignored --nocapture/);
+  assert.match(source, /run_probe\(coordinator, identity, capability, &exe, &base/);
+  assert.match(source, /image_context=original_test_binary/);
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer', 'TokenAppContainerSid']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);

@@ -1478,8 +1478,10 @@ fn required_capability_kernel_proof() {
         let wrong_text = sid_text(wrong.as_ptr().cast_mut().cast())?;
         std::fs::create_dir(&base).map_err(|_| Failure { operation: "exclusive synthetic fixture", native: 0 })?;
         install_sd(&base, &format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;{foreign})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;{cap})(A;OICI;GRGX;;;{wrong_text})"))?;
-        let exe = base.join("kernel-probe.exe");
-        std::fs::copy(std::env::current_exe().map_err(|_| Failure { operation: "probe image source", native: 0 })?, &exe).map_err(|_| Failure { operation: "copy synthetic probe image", native: 0 })?;
+        // Preserve the built test image's dependency search context. Synthetic
+        // working directory and all control/target paths remain unchanged.
+        let exe = std::env::current_exe().map_err(|_| Failure { operation: "probe image source", native: 0 })?;
+        let _ = writeln!(std::io::stderr(), "CAPABILITY_PROBE_IMAGE image_context=original_test_binary");
         let control = base.join("control.txt");
         std::fs::write(&control, b"independent sandbox positive control").map_err(|_| Failure { operation: "control fixture", native: 0 })?;
         install_sd(&control, &format!("D:P(A;;FA;;;{owner})(A;;FA;;;{foreign})(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001301bf;;;{cap})(A;;0x001301bf;;;{wrong_text})"))?;
@@ -1527,7 +1529,7 @@ fn required_capability_kernel_proof() {
         );
     }
     // Remaining known synthetic files, no recursion or profile traversal.
-    for name in ["kernel-probe.exe", "control.txt"] {
+    for name in ["control.txt"] {
         std::fs::remove_file(base.join(name)).expect("exact fixture cleanup");
     }
     std::fs::remove_dir(&base).expect("empty fixture cleanup");
