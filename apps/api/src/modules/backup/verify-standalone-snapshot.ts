@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, opendir, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { BetterSqliteDatabase } from "../../types/sqlite";
@@ -21,9 +22,9 @@ export class PrivateSnapshotTempUnsupportedError extends Error {
   }
 }
 
-type SnapshotFile = { relativePath: string; sourcePath: string; size: number; identity: string };
+export type SnapshotFile = { relativePath: string; sourcePath: string; size: number; identity: string };
 
-async function createPrivateTempRoot(): Promise<string> {
+async function assertPrivateTempSupported(): Promise<string> {
   if (process.platform !== "linux") throw new PrivateSnapshotTempUnsupportedError();
   if (typeof process.getuid !== "function") throw new PrivateSnapshotTempUnsupportedError();
   const parentPath = resolve(tmpdir());
@@ -34,6 +35,12 @@ async function createPrivateTempRoot(): Promise<string> {
   if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (!parentIsOwnedPrivate && !parentIsRootSticky)) {
     throw new PrivateSnapshotTempUnsupportedError();
   }
+  return parentPath;
+}
+
+async function createPrivateTempRoot(parentPath: string): Promise<string> {
+  const uid = process.getuid?.();
+  if (uid === undefined) throw new PrivateSnapshotTempUnsupportedError();
   const privateRoot = await mkdtemp(join(parentPath, "tuari-verify-snapshot-"));
   try {
     const info = await lstat(privateRoot);
@@ -53,8 +60,47 @@ const within = (root: string, candidate: string): boolean => {
   return pathFromRoot.length > 0 && !pathFromRoot.startsWith(`..${sep}`) && pathFromRoot !== ".." && !isAbsolute(pathFromRoot);
 };
 
-const identity = (info: Awaited<ReturnType<typeof lstat>>): string =>
-  [info.dev, info.ino, info.mode, info.size, info.mtimeMs, info.ctimeMs].join(":");
+export const snapshotFileIdentity = (info: Awaited<ReturnType<typeof lstat>>): string =>
+  [info.dev, info.ino, info.mode, info.nlink, info.size, info.mtimeMs, info.ctimeMs].join(":");
+
+const SNAPSHOT_READ_CHUNK_BYTES = 64 * 1024;
+
+async function readDescriptorExactly(handle: FileHandle, output: Buffer, position: number): Promise<void> {
+  let offset = 0;
+  while (offset < output.length) {
+    const length = Math.min(SNAPSHOT_READ_CHUNK_BYTES, output.length - offset);
+    const result = await handle.read(output, offset, length, position + offset);
+    if (result.bytesRead === 0) throw new Error("Snapshot file was truncated during verification");
+    offset += result.bytesRead;
+  }
+}
+
+export async function readBoundedSnapshotFile(file: SnapshotFile): Promise<Buffer> {
+  if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > VERIFY_SNAPSHOT_LIMITS.maxBytes) {
+    throw new Error("Snapshot file exceeds the byte limit");
+  }
+  const noFollow = constants.O_NOFOLLOW;
+  if (process.platform === "linux" && typeof noFollow !== "number") throw new PrivateSnapshotTempUnsupportedError();
+  const flags = constants.O_RDONLY | (process.platform === "linux" ? noFollow : 0);
+  const handle = await open(file.sourcePath, flags);
+  try {
+    const before = await handle.stat();
+    if (!before.isFile() || before.nlink !== 1 || snapshotFileIdentity(before) !== file.identity || before.size !== file.size) {
+      throw new Error("Snapshot file changed before it was read");
+    }
+    const bytes = Buffer.alloc(file.size);
+    await readDescriptorExactly(handle, bytes, 0);
+    const extra = Buffer.alloc(1);
+    const growth = await handle.read(extra, 0, 1, file.size);
+    const after = await handle.stat();
+    if (growth.bytesRead !== 0 || snapshotFileIdentity(after) !== file.identity || after.size !== file.size) {
+      throw new Error("Snapshot file changed while it was read");
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
 
 async function enumerateSnapshot(snapshotPath: string, signal?: AbortSignal): Promise<{ files: SnapshotFile[]; bytes: number }> {
   signal?.throwIfAborted();
@@ -88,7 +134,7 @@ async function enumerateSnapshot(snapshotPath: string, signal?: AbortSignal): Pr
     if (files.length + 1 > VERIFY_SNAPSHOT_LIMITS.maxFiles) throw new Error("Snapshot exceeds the file-count limit");
     if (info.size < 0 || info.size > VERIFY_SNAPSHOT_LIMITS.maxBytes - bytes) throw new Error("Snapshot exceeds the byte limit");
     bytes += info.size;
-    files.push({ relativePath, sourcePath: absolutePath, size: info.size, identity: identity(info) });
+    files.push({ relativePath, sourcePath: absolutePath, size: info.size, identity: snapshotFileIdentity(info) });
   };
 
   const entries = await readEntries(root);
@@ -137,8 +183,8 @@ async function assertSameSnapshot(
     if (expected.get(file.relativePath) !== file.identity) throw new Error("Snapshot changed during verification");
     const copiedHash = copiedHashes?.get(file.relativePath);
     if (copiedHash) {
-      const currentBytes = await readFile(file.sourcePath);
-      if (currentBytes.byteLength !== file.size || createHash("sha256").update(currentBytes).digest("hex") !== copiedHash) {
+      const currentBytes = await readBoundedSnapshotFile(file);
+      if (createHash("sha256").update(currentBytes).digest("hex") !== copiedHash) {
         throw new Error("Snapshot bytes changed during verification");
       }
     }
@@ -152,8 +198,7 @@ async function copySnapshot(files: SnapshotFile[], privateRoot: string, signal?:
     const destination = join(privateRoot, ...file.relativePath.split("/"));
     if (!within(privateRoot, destination)) throw new Error("Snapshot path escaped the private copy");
     await mkdir(dirname(destination), { recursive: true });
-    const bytes = await readFile(file.sourcePath);
-    if (bytes.byteLength !== file.size) throw new Error("Snapshot file changed while it was copied");
+    const bytes = await readBoundedSnapshotFile(file);
     await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
     copiedHashes.set(file.relativePath, createHash("sha256").update(bytes).digest("hex"));
   }
@@ -173,11 +218,12 @@ export async function verifyStandaloneSnapshot(
   signal?: AbortSignal,
 ): Promise<StandaloneSnapshotVerification> {
   signal?.throwIfAborted();
+  const privateTempParent = await assertPrivateTempSupported();
   const absoluteSnapshotPath = resolve(snapshotPath);
   const before = await enumerateSnapshot(absoluteSnapshotPath, signal);
   const markerFile = before.files.find(file => file.relativePath === BACKUP_MARKER_FILE_NAME);
   if (!markerFile || markerFile.size > 64 * 1024) throw new Error("Snapshot marker is missing or exceeds 64 KiB");
-  const markerBytes = await readFile(join(absoluteSnapshotPath, BACKUP_MARKER_FILE_NAME));
+  const markerBytes = await readBoundedSnapshotFile(markerFile);
   const marker = parseSnapshotMarker(markerBytes.toString("utf8"));
   if (!marker) throw new Error("Snapshot marker is missing or invalid");
   if (marker.databaseFile !== BACKUP_DB_FILE_NAME) throw new Error("Snapshot database name is unsupported");
@@ -187,7 +233,7 @@ export async function verifyStandaloneSnapshot(
     return { status: "content-unverified-key-required", schemaVersion: marker.schemaVersion, reason: "encrypted snapshot requires APP_DB_KEY", applicationSchemaCompatibility: "not-checked" };
   }
 
-  const privateRoot = await createPrivateTempRoot();
+  const privateRoot = await createPrivateTempRoot(privateTempParent);
   let database: BetterSqliteDatabase | undefined;
   try {
     const copiedHashes = await copySnapshot(before.files, privateRoot, signal);

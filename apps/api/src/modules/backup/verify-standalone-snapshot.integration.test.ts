@@ -43,10 +43,8 @@ it("uses the production database factory on supported platforms", async () => {
     const privateRootsBefore = readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort();
     await expect(verifyStandaloneSnapshot(snapshot)).rejects.toBeInstanceOf(PrivateSnapshotTempUnsupportedError);
     expect(readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort()).toEqual(privateRootsBefore);
-  } else if (process.platform === "linux" || process.platform === "darwin") {
-    await expect(verifyStandaloneSnapshot(snapshot)).resolves.toMatchObject({ status: "checks-passed", databaseIntegrity: "ok" });
   } else {
-    await expect(verifyStandaloneSnapshot(snapshot)).rejects.toBeInstanceOf(PrivateSnapshotTempUnsupportedError);
+    await expect(verifyStandaloneSnapshot(snapshot)).resolves.toMatchObject({ status: "checks-passed", databaseIntegrity: "ok" });
   }
   expect(fingerprint(snapshot)).toEqual(before);
 });

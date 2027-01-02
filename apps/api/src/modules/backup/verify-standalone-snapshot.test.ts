@@ -1,23 +1,29 @@
 import { createHash, randomBytes } from "node:crypto";
-import { linkSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { appendFileSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import CipherDatabase from "better-sqlite3-multiple-ciphers";
 import PlainDatabase from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { escapeSqliteString, SQLCIPHER_CONFIG_PRAGMAS } from "../../infrastructure/database/factory";
 import { BACKUP_DB_FILE_NAME, BACKUP_MARKER_FILE_NAME } from "./backup.service";
-import { verifyStandaloneSnapshot } from "./verify-standalone-snapshot";
+import { readBoundedSnapshotFile, snapshotFileIdentity, verifyStandaloneSnapshot, type SnapshotFile } from "./verify-standalone-snapshot";
 
 const roots: string[] = [];
-const itPrivateTemp = process.platform === "win32" ? it.skip : it;
+const itPrivateTemp = process.platform === "linux" ? it : it.skip;
+const cipherRequire = createRequire(import.meta.url);
+const cipherAvailable = (() => {
+  try { cipherRequire.resolve("better-sqlite3-multiple-ciphers"); return true; }
+  catch { return false; }
+})();
+const loadCipherDatabase = () => cipherRequire("better-sqlite3-multiple-ciphers") as typeof PlainDatabase;
 const makeRoot = () => {
   const root = mkdtempSync(join(tmpdir(), "tuari-verify-test-"));
   roots.push(root);
   return root;
 };
 const open = (path: string, key = "") => {
-  const Driver = key ? CipherDatabase : PlainDatabase;
+  const Driver = key ? loadCipherDatabase() : PlainDatabase;
   const db = new Driver(path);
   if (key) {
     for (const pragma of SQLCIPHER_CONFIG_PRAGMAS) db.pragma(pragma);
@@ -67,6 +73,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+const recordFile = (sourcePath: string): SnapshotFile => {
+  const info = lstatSync(sourcePath);
+  return { relativePath: "tuari.sqlite", sourcePath, size: info.size, identity: snapshotFileIdentity(info) };
+};
+
 describe("verifyStandaloneSnapshot", () => {
   itPrivateTemp("checks a plain snapshot and leaves its files and metadata unchanged", async () => {
     const { snapshot } = makeSnapshot({ attachment: Buffer.from("synthetic attachment") });
@@ -83,16 +94,16 @@ describe("verifyStandaloneSnapshot", () => {
     expect(readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort()).toEqual(ownedBefore);
   });
 
-  it("reports encrypted content unverified when no key is supplied", async () => {
-    const key = randomBytes(32).toString("hex");
-    const { snapshot } = makeSnapshot({ encrypted: true, key });
+  itPrivateTemp("reports encrypted content unverified when no key is supplied", async () => {
+    const { snapshot } = makeSnapshot();
+    writeFileSync(join(snapshot, BACKUP_MARKER_FILE_NAME), marker({ encrypted: true }));
     const before = sourceFingerprint(snapshot);
     const openDatabase = () => { throw new Error("must not open encrypted content without a key"); };
     await expect(verifyStandaloneSnapshot(snapshot, "", openDatabase)).resolves.toMatchObject({ status: "content-unverified-key-required" });
     expect(sourceFingerprint(snapshot)).toEqual(before);
   });
 
-  itPrivateTemp("opens encrypted content with the supplied key and rejects a wrong key", async () => {
+  itPrivateTemp.skipIf(!cipherAvailable)("opens encrypted content with the supplied key and rejects a wrong key", async () => {
     const key = randomBytes(32).toString("hex");
     const { snapshot } = makeSnapshot({ encrypted: true, key });
     const before = sourceFingerprint(snapshot);
@@ -101,7 +112,7 @@ describe("verifyStandaloneSnapshot", () => {
     expect(sourceFingerprint(snapshot)).toEqual(before);
   });
 
-  it("rejects a missing or invalid marker and a missing database", async () => {
+  itPrivateTemp("rejects a missing or invalid marker and a missing database", async () => {
     const { snapshot, databasePath } = makeSnapshot();
     rmSync(join(snapshot, BACKUP_MARKER_FILE_NAME));
     await expect(verifyStandaloneSnapshot(snapshot, "", open)).rejects.toThrow(/marker/);
@@ -137,14 +148,35 @@ describe("verifyStandaloneSnapshot", () => {
     await expect(verifyStandaloneSnapshot(escape.snapshot, "", open)).rejects.toThrow(/escaped/);
   });
 
-  it("rejects unexpected source files before opening SQLite", async () => {
+  itPrivateTemp("rejects unexpected source files before opening SQLite", async () => {
     const { snapshot } = makeSnapshot();
     writeFileSync(join(snapshot, "tuari.sqlite-wal"), "unexpected");
     const openDatabase = () => { throw new Error("database must not open"); };
     await expect(verifyStandaloneSnapshot(snapshot, "", openDatabase)).rejects.toThrow(/Unexpected snapshot entry/);
   });
 
-  it("rejects an oversized attachment tree before opening SQLite", async () => {
+  it("rejects a file that grows after enumeration before reading its grown bytes", async () => {
+    const root = makeRoot();
+    const path = join(root, "tuari.sqlite");
+    writeFileSync(path, "bounded");
+    const record = recordFile(path);
+    appendFileSync(path, "-grew-after-enumeration");
+    await expect(readBoundedSnapshotFile(record)).rejects.toThrow(/changed before it was read/);
+  });
+
+  it("rejects replacement of a file after enumeration before reading replacement bytes", async () => {
+    const root = makeRoot();
+    const path = join(root, "tuari.sqlite");
+    const replacement = join(root, "replacement.sqlite");
+    writeFileSync(path, "original-size");
+    const record = recordFile(path);
+    writeFileSync(replacement, "replacement-size");
+    renameSync(path, join(root, "original.sqlite"));
+    renameSync(replacement, path);
+    await expect(readBoundedSnapshotFile(record)).rejects.toThrow(/changed before it was read/);
+  });
+
+  itPrivateTemp("rejects an oversized attachment tree before opening SQLite", async () => {
     const { snapshot } = makeSnapshot();
     mkdirSync(join(snapshot, "attachments"));
     const oversizedPath = join(snapshot, "attachments", "oversized.bin");
