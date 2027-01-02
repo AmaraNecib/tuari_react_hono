@@ -185,6 +185,21 @@ test('kernel probe uses the original test image while retaining the synthetic wo
   assert.match(source, /image_context=original_test_binary/);
 });
 
+test('single entry-exit control precedes matrix and makes no post-open claim', () => {
+  const child = source.slice(source.indexOf('fn capability_open_probe('));
+  const branch = child.indexOf('Ok("entry-exit")');
+  assert.ok(branch > child.indexOf('panic!("probe opt-in missing")'));
+  assert.ok(branch < child.indexOf('probe_status::Writer::optional()'));
+  assert.ok(branch < child.indexOf('OpenProcessToken('));
+  assert.match(child.slice(branch, child.indexOf('probe_status::Writer::optional()')), /std::process::exit\(88\)/);
+  assert.equal((source.match(/deadline, "entry-exit"\)/g) ?? []).length, 1);
+  assert.ok(source.indexOf('deadline, "entry-exit")') < source.indexOf('for (identity, capability, allow)'));
+  assert.doesNotMatch(source, /Ok\("exit"\)|deadline, "exit"\)/);
+  const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(probe, /opted_in_entry=true owned_exit=88 post_open=not_proven/);
+  assert.ok(probe.indexOf('post_open=not_proven') < probe.indexOf('CAPABILITY_CASE'));
+});
+
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
   for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer', 'TokenAppContainerSid']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
@@ -196,7 +211,7 @@ test('parent and child inspect actual primary token and standard AppContainer id
   assert.doesNotMatch(source, /TokenIsLessPrivilegedAppContainer|lpac=false|unexpected LPAC mode/);
   assert.doesNotMatch(launcher, /lpac=false|lpac-not-tested/);
   assert.match(source, /std::process::exit\(77\)/);
-  assert.match(source, /exit != if behavior == "exit" \{ 88 \} else \{ 77 \}/);
+  assert.match(source, /exit != if behavior == "entry-exit" \{ 88 \} else \{ 77 \}/);
   assert.match(source, /CAPABILITY_WINDOWS_KERNEL_FILE_VERSION/);
 });
 

@@ -1182,11 +1182,17 @@ fn run_probe(
     }
     let exit = observed_exit;
     coordinator.probes[index].stop()?;
-    if exit != if behavior == "exit" { 88 } else { 77 } {
+    if exit != if behavior == "entry-exit" { 88 } else { 77 } {
         return Err(Failure {
             operation: "probe kernel assertion or initialization failed",
             native: exit,
         });
+    }
+    if behavior == "entry-exit" {
+        eprintln!(
+            "CAPABILITY_ENTRY_CONTROL opted_in_entry=true owned_exit=88 post_open=not_proven"
+        );
+        return Ok(());
     }
     eprintln!("CAPABILITY_CASE user_match=true nonadmin=true appcontainer={} lpac_flag=not_queried installed_lpac=not_tested capability_match={} target_allowed={} control_pass=true", capability.is_some(), capability.is_some(), target_allow);
     if identity_index == 0 {
@@ -1316,6 +1322,13 @@ fn capability_open_probe() {
     if !hosted_opt_in() || std::env::var("TUARI_CAPABILITY_PROBE").as_deref() != Ok("1") {
         panic!("probe opt-in missing");
     }
+    // This one existing control proves entry only, before diagnostic or file work.
+    if matches!(
+        std::env::var("TUARI_CAPABILITY_BEHAVIOR").as_deref(),
+        Ok("entry-exit")
+    ) {
+        std::process::exit(88);
+    }
     let mut diagnostic_status = probe_status::Writer::optional();
     probe_status::mark(&mut diagnostic_status, 1);
     let result = (|| -> Result<()> {
@@ -1433,7 +1446,6 @@ fn capability_open_probe() {
             probe_status::mark(&mut diagnostic_status, 6);
             std::process::exit(77)
         }
-        Ok("exit") => std::process::exit(88),
         Ok("timeout") => {
             signal_post_open_readiness().expect("post-open owned-child readiness");
             loop {
@@ -1498,14 +1510,16 @@ fn required_capability_kernel_proof() {
             Ok((directory, require_inherited_child(&private.join("child.txt"), coordinator.identities[0].sid_ptr(), exact.as_ptr().cast_mut().cast())?))
         })?;
         let aap = as_identity(&coordinator.identities[0], || aap_control::Controls::create(&base, coordinator.identities[0].sid_ptr()))?;
+        // Reuse the single controlled-exit process as an entry-only oracle.
+        // No post-open completion is inferred; all matrix controls remain below.
+        run_probe(coordinator, 0, None, &exe, &base, true, deadline, "entry-exit")?;
         // Both owner-context and foreign-context processes use actual primary tokens.
         for (identity, capability, allow) in [(0, None, true), (1, None, false),
             (0, Some(exact.as_slice()), true), (1, Some(exact.as_slice()), false), (0, Some(wrong.as_slice()), false)] {
             run_probe(coordinator, identity, capability, &exe, &base, allow, deadline, "matrix")?;
         }
-        // Separate lifecycle oracles: exact controlled unexpected exit and a
-        // bounded live process timeout. Neither substitutes for the five opens.
-        run_probe(coordinator, 0, None, &exe, &base, true, deadline, "exit")?;
+        // The live timeout still requires its original post-open readiness.
+        // Entry-only exit above does not substitute for any of the five opens.
         run_probe(coordinator, 0, None, &exe, &base, true, deadline, "timeout")?;
         as_identity(&coordinator.identities[0], || {
             if descriptor(&private)? != directory_sd || descriptor(&private.join("child.txt"))? != file_sd
