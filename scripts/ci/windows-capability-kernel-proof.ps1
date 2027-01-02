@@ -119,7 +119,7 @@ try {
   if ($out -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
       $err -notmatch 'CAPABILITY_AAP_CASE appcontainer=false aap_control_allowed=true user_only_allowed=true lpac_flag=not_queried installed_lpac=not_tested' -or
       $err -notmatch 'CAPABILITY_AAP_CASE appcontainer=true aap_control_allowed=true user_only_allowed=false lpac_flag=not_queried installed_lpac=not_tested' -or
-      $out -notmatch 'CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned aap-read-observed lpac_flag=not_queried installed_lpac=not_tested') {
+      $out -notmatch 'CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned owned_user_handles_released=true namespace_absence=not_proven aap-read-observed lpac_flag=not_queried installed_lpac=not_tested') {
     throw 'Exact native matrix or cleanup completion missing.'
   }
 } catch {
