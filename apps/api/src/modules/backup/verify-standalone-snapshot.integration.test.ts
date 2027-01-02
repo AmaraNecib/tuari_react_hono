@@ -60,8 +60,23 @@ it("runs the CLI help and hides sentinel paths at the process boundary", () => {
   expect(help.stdout).toContain("Windows and other platforms fail closed.");
   expect(help.stdout).toContain("Application schema compatibility is not checked");
 
+  const { root, snapshot } = createSnapshot();
+  const before = fingerprint(snapshot);
+  const rootEntriesBefore = readdirSync(root).sort();
+  const verified = spawnSync(process.execPath, [tsxCli, cliPath, snapshot], { cwd: apiRoot, encoding: "utf8", env, timeout: 30_000 });
+  if (process.platform === "linux") {
+    expect(verified.status).toBe(0);
+    expect(verified.stdout.trim()).toBe("Snapshot checks passed: database integrity ok; schema marker 0; 0 attachments checked. Application schema compatibility was not checked.");
+    expect(verified.stderr).toBe("");
+  } else {
+    expect(verified.status).toBe(1);
+    expect(verified.stdout).toBe("");
+    expect(verified.stderr.trim()).toBe("Snapshot verification is unsupported on this platform. No restore was created.");
+  }
+  expect(fingerprint(snapshot)).toEqual(before);
+  expect(readdirSync(root).sort()).toEqual(rootEntriesBefore);
+
   const sentinel = "CUSTOMER_PATH_SENTINEL_82bf3c7a";
-  const { snapshot } = createSnapshot();
   const db = createDatabaseConnection(join(snapshot, BACKUP_DB_FILE_NAME), "");
   db.exec("CREATE TABLE expense_attachment (relative_path TEXT, byte_size INTEGER, sha256 TEXT)");
   db.prepare("INSERT INTO expense_attachment VALUES (?, 1, NULL)").run(`receipt/${sentinel}.bin`);
