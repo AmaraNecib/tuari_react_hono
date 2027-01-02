@@ -10,6 +10,7 @@ import { BACKUP_DB_FILE_NAME, BACKUP_MARKER_FILE_NAME } from "./backup.service";
 import { verifyStandaloneSnapshot } from "./verify-standalone-snapshot";
 
 const roots: string[] = [];
+const itPrivateTemp = process.platform === "win32" ? it.skip : it;
 const makeRoot = () => {
   const root = mkdtempSync(join(tmpdir(), "tuari-verify-test-"));
   roots.push(root);
@@ -67,12 +68,19 @@ afterEach(() => {
 });
 
 describe("verifyStandaloneSnapshot", () => {
-  it("checks a plain snapshot and leaves its files and metadata unchanged", async () => {
+  itPrivateTemp("checks a plain snapshot and leaves its files and metadata unchanged", async () => {
     const { snapshot } = makeSnapshot({ attachment: Buffer.from("synthetic attachment") });
     const before = sourceFingerprint(snapshot);
     const result = await verifyStandaloneSnapshot(snapshot, "", open);
     expect(result).toEqual({ status: "checks-passed", schemaVersion: 3, attachmentsVerified: 1, databaseIntegrity: "ok", applicationSchemaCompatibility: "not-checked" });
     expect(sourceFingerprint(snapshot)).toEqual(before);
+  });
+
+  it.skipIf(process.platform === "linux")("rejects unsupported platforms before creating a private temp directory", async () => {
+    const { snapshot } = makeSnapshot();
+    const ownedBefore = readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort();
+    await expect(verifyStandaloneSnapshot(snapshot, "", open)).rejects.toThrow(/unsupported on this platform/);
+    expect(readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort()).toEqual(ownedBefore);
   });
 
   it("reports encrypted content unverified when no key is supplied", async () => {
@@ -84,7 +92,7 @@ describe("verifyStandaloneSnapshot", () => {
     expect(sourceFingerprint(snapshot)).toEqual(before);
   });
 
-  it("opens encrypted content with the supplied key and rejects a wrong key", async () => {
+  itPrivateTemp("opens encrypted content with the supplied key and rejects a wrong key", async () => {
     const key = randomBytes(32).toString("hex");
     const { snapshot } = makeSnapshot({ encrypted: true, key });
     const before = sourceFingerprint(snapshot);
@@ -103,7 +111,7 @@ describe("verifyStandaloneSnapshot", () => {
     await expect(verifyStandaloneSnapshot(snapshot, "", open)).rejects.toThrow(/database/);
   });
 
-  it("rejects corrupt databases and schema-version mismatches", async () => {
+  itPrivateTemp("rejects corrupt databases and schema-version mismatches", async () => {
     const corrupt = makeSnapshot();
     writeFileSync(corrupt.databasePath, "SQLite format 3\0broken");
     await expect(verifyStandaloneSnapshot(corrupt.snapshot, "", open)).rejects.toThrow();
@@ -114,7 +122,7 @@ describe("verifyStandaloneSnapshot", () => {
     await expect(verifyStandaloneSnapshot(mismatch.snapshot, "", open)).rejects.toThrow(/schema version/);
   });
 
-  it("rejects missing, mismatched, and escaping attachment references", async () => {
+  itPrivateTemp("rejects missing, mismatched, and escaping attachment references", async () => {
     const missing = makeSnapshot({ attachment: Buffer.from("expected") });
     rmSync(join(missing.snapshot, "attachments", "receipt", "item.bin"));
     await expect(verifyStandaloneSnapshot(missing.snapshot, "", open)).rejects.toThrow();
@@ -146,13 +154,13 @@ describe("verifyStandaloneSnapshot", () => {
     await expect(verifyStandaloneSnapshot(snapshot, "", openDatabase)).rejects.toThrow(/byte limit/);
   });
 
-  it("rejects hardlinked snapshot files", async () => {
+  itPrivateTemp("rejects hardlinked snapshot files", async () => {
     const { snapshot, databasePath } = makeSnapshot();
     linkSync(databasePath, join(makeRoot(), "outside-link.sqlite"));
     await expect(verifyStandaloneSnapshot(snapshot, "", open)).rejects.toThrow(/hardlinked/);
   });
 
-  it("rejects symbolic links when the platform permits creating the fixture", async () => {
+  itPrivateTemp("rejects symbolic links when the platform permits creating the fixture", async () => {
     const { snapshot, root } = makeSnapshot();
     const attachmentRoot = join(snapshot, "attachments");
     mkdirSync(attachmentRoot);
@@ -178,7 +186,7 @@ describe("verifyStandaloneSnapshot", () => {
     expect(ownedAfter).toEqual(ownedBefore);
   });
 
-  it("does not leave a verifier-owned temporary directory after a completed check", async () => {
+  itPrivateTemp("does not leave a verifier-owned temporary directory after a completed check", async () => {
     const { snapshot } = makeSnapshot();
     const ownedBefore = readdirSync(tmpdir()).filter(name => name.startsWith("tuari-verify-snapshot-")).sort();
     await verifyStandaloneSnapshot(snapshot, "", open);

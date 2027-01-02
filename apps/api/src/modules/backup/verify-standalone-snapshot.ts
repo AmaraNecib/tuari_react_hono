@@ -14,7 +14,39 @@ export type StandaloneSnapshotVerification =
   | { status: "checks-passed"; schemaVersion: number; attachmentsVerified: number; databaseIntegrity: "ok"; applicationSchemaCompatibility: "not-checked" }
   | { status: "content-unverified-key-required"; schemaVersion: number; reason: "encrypted snapshot requires APP_DB_KEY"; applicationSchemaCompatibility: "not-checked" };
 
+export class PrivateSnapshotTempUnsupportedError extends Error {
+  constructor() {
+    super("Verify-only snapshot checks are unsupported on this platform because private temporary-directory access cannot be established.");
+    this.name = "PrivateSnapshotTempUnsupportedError";
+  }
+}
+
 type SnapshotFile = { relativePath: string; sourcePath: string; size: number; identity: string };
+
+async function createPrivateTempRoot(): Promise<string> {
+  if (process.platform !== "linux") throw new PrivateSnapshotTempUnsupportedError();
+  if (typeof process.getuid !== "function") throw new PrivateSnapshotTempUnsupportedError();
+  const parentPath = resolve(tmpdir());
+  const parentInfo = await lstat(parentPath).catch(() => { throw new PrivateSnapshotTempUnsupportedError(); });
+  const uid = process.getuid();
+  const parentIsOwnedPrivate = parentInfo.uid === uid && (parentInfo.mode & 0o022) === 0;
+  const parentIsRootSticky = parentInfo.uid === 0 && (parentInfo.mode & 0o1000) !== 0;
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (!parentIsOwnedPrivate && !parentIsRootSticky)) {
+    throw new PrivateSnapshotTempUnsupportedError();
+  }
+  const privateRoot = await mkdtemp(join(parentPath, "tuari-verify-snapshot-"));
+  try {
+    const info = await lstat(privateRoot);
+    if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== uid || (info.mode & 0o077) !== 0 || info.nlink !== 2) {
+      throw new PrivateSnapshotTempUnsupportedError();
+    }
+    return privateRoot;
+  } catch (error) {
+    await rm(privateRoot, { recursive: true, force: false }).catch(() => undefined);
+    if (error instanceof PrivateSnapshotTempUnsupportedError) throw error;
+    throw new PrivateSnapshotTempUnsupportedError();
+  }
+}
 
 const within = (root: string, candidate: string): boolean => {
   const pathFromRoot = relative(root, candidate);
@@ -155,7 +187,7 @@ export async function verifyStandaloneSnapshot(
     return { status: "content-unverified-key-required", schemaVersion: marker.schemaVersion, reason: "encrypted snapshot requires APP_DB_KEY", applicationSchemaCompatibility: "not-checked" };
   }
 
-  const privateRoot = await mkdtemp(join(tmpdir(), "tuari-verify-snapshot-"));
+  const privateRoot = await createPrivateTempRoot();
   let database: BetterSqliteDatabase | undefined;
   try {
     const copiedHashes = await copySnapshot(before.files, privateRoot, signal);
