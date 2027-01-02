@@ -169,6 +169,7 @@ test('private USER launch retains exact owned handles and release never claims n
   assert.match(objects, /fn release_requires_reap_restoration_and_exact_order_with_retry_progress/);
   assert.match(objects, /fn partial_collision_panic_and_restore_failure_keep_owned_state/);
   assert.match(objects, /fn exact_descriptor_and_visibility_reject_broad_or_changed_grants/);
+  assert.match(objects, /use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;/);
   const cargo = readFileSync(new URL('../apps/desktop/src-tauri/Cargo.toml', import.meta.url), 'utf8');
   assert.match(cargo, /"Win32_Graphics_Gdi"/);
 });

@@ -561,6 +561,7 @@ impl PrivateUserObjects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
     #[derive(Default)]
     struct Fake {
         calls: Vec<&'static str>,
