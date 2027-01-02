@@ -16,6 +16,7 @@ const cipherAvailable = (() => {
   try { cipherRequire.resolve("better-sqlite3-multiple-ciphers"); return true; }
   catch { return false; }
 })();
+const itCipherPrivateTemp = process.platform === "linux" && cipherAvailable ? it : it.skip;
 const loadCipherDatabase = () => cipherRequire("better-sqlite3-multiple-ciphers") as typeof PlainDatabase;
 const makeRoot = () => {
   const root = mkdtempSync(join(tmpdir(), "tuari-verify-test-"));
@@ -103,7 +104,7 @@ describe("verifyStandaloneSnapshot", () => {
     expect(sourceFingerprint(snapshot)).toEqual(before);
   });
 
-  itPrivateTemp.skipIf(!cipherAvailable)("opens encrypted content with the supplied key and rejects a wrong key", async () => {
+  itCipherPrivateTemp("opens encrypted content with the supplied key and rejects a wrong key", async () => {
     const key = randomBytes(32).toString("hex");
     const { snapshot } = makeSnapshot({ encrypted: true, key });
     const before = sourceFingerprint(snapshot);
