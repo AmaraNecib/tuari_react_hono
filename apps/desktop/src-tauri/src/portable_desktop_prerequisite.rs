@@ -41,10 +41,29 @@ impl Drop for Object {
         }
     }
 }
-fn require_name(raw: *mut std::ffi::c_void, expected: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum NameStage {
+    CurrentStation = 1,
+    OpenedStation = 2,
+    OpenedDesktop = 3,
+}
+fn validate_name_query(returned: bool, native: u32, required: u32, capacity: u32) -> Result<()> {
+    if !returned {
+        return Err(Failure {
+            operation: "desktop prerequisite object name query",
+            native,
+        });
+    }
+    if required == 0 || required > capacity || required % 2 != 0 {
+        return Err(invalid("desktop prerequisite object name bounds"));
+    }
+    Ok(())
+}
+fn require_name(raw: *mut std::ffi::c_void, expected: &str, stage: NameStage) -> Result<()> {
     let mut name = [0u16; 128];
     let mut required = 0;
-    if unsafe {
+    let returned = unsafe {
         GetUserObjectInformationW(
             raw,
             UOI_NAME,
@@ -52,13 +71,19 @@ fn require_name(raw: *mut std::ffi::c_void, expected: &str) -> Result<()> {
             std::mem::size_of_val(&name) as u32,
             &mut required,
         )
-    } == 0
-    {
-        return Err(failure("desktop prerequisite object name query"));
-    }
-    if required == 0 || required > std::mem::size_of_val(&name) as u32 || required % 2 != 0 {
-        return Err(invalid("desktop prerequisite object name bounds"));
-    }
+    } != 0;
+    let native = if !returned {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    validate_name_query(returned, native, required, std::mem::size_of_val(&name) as u32)
+        .map_err(|error| {
+            // One fixed-buffer full query, not an insufficient-buffer size probe.
+            // Never include UTF16 content or the compared object name.
+            let _ = writeln!(std::io::stderr(), "CAPABILITY_DESKTOP_NAME_QUERY stage={} class=2 callphase=1 returned={} required={} native={}", stage as u32, returned, required.min(257), error.native);
+            error
+        })?;
     let end = name[..required as usize / 2]
         .iter()
         .position(|value| *value == 0)
@@ -200,7 +225,7 @@ pub(super) fn inspect(identity: &Identity, selected: &str) -> Result<()> {
     if current.is_null() {
         return Err(failure("desktop prerequisite process station"));
     }
-    require_name(current, "WinSta0")?;
+    require_name(current, "WinSta0", NameStage::CurrentStation)?;
     let raw = unsafe { OpenWindowStationW(wide("WinSta0").as_ptr(), 0, READ_CONTROL) };
     if raw.is_null() {
         return Err(failure("desktop prerequisite station open query"));
@@ -209,7 +234,7 @@ pub(super) fn inspect(identity: &Identity, selected: &str) -> Result<()> {
         raw,
         desktop: false,
     };
-    require_name(station.raw, "WinSta0")?;
+    require_name(station.raw, "WinSta0", NameStage::OpenedStation)?;
     let raw = unsafe {
         OpenDesktopW(
             wide("Default").as_ptr(),
@@ -222,7 +247,7 @@ pub(super) fn inspect(identity: &Identity, selected: &str) -> Result<()> {
         return Err(failure("desktop prerequisite desktop open query"));
     }
     let mut desktop = Object { raw, desktop: true };
-    require_name(desktop.raw, "Default")?;
+    require_name(desktop.raw, "Default", NameStage::OpenedDesktop)?;
     let mut raw_token = std::ptr::null_mut();
     if unsafe {
         DuplicateTokenEx(
@@ -253,6 +278,29 @@ pub(super) fn inspect(identity: &Identity, selected: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn name_query_validator_preserves_api_failure_and_never_uses_stale_structural_error() {
+        assert!(validate_name_query(true, 5, 16, 256).is_ok());
+        assert_eq!(validate_name_query(false, 5, 0, 256).unwrap_err().native, 5);
+        assert_eq!(
+            validate_name_query(false, ERROR_INSUFFICIENT_BUFFER, 300, 256)
+                .unwrap_err()
+                .native,
+            ERROR_INSUFFICIENT_BUFFER
+        );
+        for required in [0, 1, 257, 258, u32::MAX] {
+            assert_eq!(
+                validate_name_query(true, 5, required, 256)
+                    .unwrap_err()
+                    .native,
+                0
+            );
+        }
+        assert!(validate_name_query(true, 0, 256, 256).is_ok());
+        assert_eq!(NameStage::CurrentStation as u32, 1);
+        assert_eq!(NameStage::OpenedStation as u32, 2);
+        assert_eq!(NameStage::OpenedDesktop as u32, 3);
+    }
     #[test]
     fn discretionary_decision_distinguishes_query_failure_partial_denial_and_allowed() {
         assert!(require_allowed(true, 87, true, 0x37f, 0x37f).is_ok());

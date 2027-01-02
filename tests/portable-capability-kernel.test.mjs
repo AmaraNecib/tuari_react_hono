@@ -156,8 +156,14 @@ test('first ordinary launch diagnoses the explicit desktop without shared-object
   const launch = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
   assert.ok(launch.indexOf('desktop_prerequisite::inspect') < launch.indexOf('CreateProcessWithTokenW('));
   for (const api of ['GetProcessWindowStation', 'OpenWindowStationW', 'OpenDesktopW', 'GetUserObjectSecurity', 'GetUserObjectInformationW', 'DuplicateTokenEx', 'TokenImpersonation', 'AccessCheck', 'CloseDesktop', 'CloseWindowStation']) assert.ok(query.includes(api));
-  assert.match(query, /require_name\(current, "WinSta0"\)\?/);
-  assert.match(query, /require_name\(desktop.raw, "Default"\)\?/);
+  assert.match(query, /require_name\(current, "WinSta0", NameStage::CurrentStation\)\?/);
+  assert.match(query, /require_name\(station.raw, "WinSta0", NameStage::OpenedStation\)\?/);
+  assert.match(query, /require_name\(desktop.raw, "Default", NameStage::OpenedDesktop\)\?/);
+  assert.match(query, /CAPABILITY_DESKTOP_NAME_QUERY stage=\{\} class=2 callphase=1/);
+  assert.match(query, /required.min\(257\)/);
+  assert.match(query, /let native = if !returned/);
+  assert.match(query, /fn name_query_validator_preserves_api_failure_and_never_uses_stale_structural_error/);
+  assert.match(query, /validate_name_query\(/);
   assert.match(query, /discretionary_only=true/);
   assert.match(query, /fn discretionary_decision_distinguishes_query_failure_partial_denial_and_allowed/);
   assert.doesNotMatch(query, /SetUserObjectSecurity|SetProcessWindowStation|SetThreadDesktop|CreateWindowStation|CreateDesktop|ImpersonateLoggedOnUser|AdjustTokenPrivileges/);
