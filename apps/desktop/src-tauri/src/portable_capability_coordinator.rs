@@ -824,6 +824,7 @@ impl Drop for Probe {
 
 pub(super) struct Coordinator {
     identities: Vec<Identity>,
+    private_user: Option<private_user_objects::PrivateUserObjects>,
     probes: Vec<Probe>,
     cleaned: bool,
 }
@@ -858,6 +859,7 @@ impl Coordinator {
         }
         let nonce = rand::random::<u64>();
         let mut coordinator = Self {
+            private_user: None,
             identities: Vec::new(),
             probes: Vec::new(),
             cleaned: false,
@@ -1040,11 +1042,16 @@ impl Coordinator {
                 }
             }
         }
+        // Publish ownership before any fallible setup/association mutation.
+        self.private_user = Some(private_user_objects::PrivateUserObjects::new(
+            &self.identities,
+        )?);
+        self.private_user.as_mut().unwrap().prepare()?;
         Ok(())
     }
     pub(super) fn cleanup(&mut self) -> CleanupReport {
         let mut report = CleanupReport::default();
-        if self.identities.is_empty() && self.probes.is_empty() {
+        if self.identities.is_empty() && self.probes.is_empty() && self.private_user.is_none() {
             self.cleaned = true;
             return report;
         }
@@ -1061,6 +1068,13 @@ impl Coordinator {
             return report;
         }
         self.probes.clear();
+        if let Some(objects) = &mut self.private_user {
+            if let Err(error) = objects.release(true) {
+                report.errors.push(error);
+                return report;
+            }
+        }
+        self.private_user = None;
         for (slot, identity) in self.identities.iter_mut().enumerate().rev() {
             if let Err(unresolved) =
                 account_cleanup_authority(identity.created, identity.identity_binding, slot)
@@ -1214,6 +1228,8 @@ impl Drop for Coordinator {
 
 #[path = "portable_capability_kernel.rs"]
 mod kernel_matrix;
+#[path = "portable_private_user_objects.rs"]
+mod private_user_objects;
 #[path = "portable_capability_privileges.rs"]
 mod privileges;
 
@@ -1504,6 +1520,7 @@ mod tests {
     #[test]
     fn empty_supervisor_cleans_after_probe_failure_without_native_operations() {
         let mut coordinator = Coordinator {
+            private_user: None,
             identities: Vec::new(),
             probes: Vec::new(),
             cleaned: false,
@@ -1520,6 +1537,7 @@ mod tests {
     #[test]
     fn empty_supervisor_cleans_after_caught_probe_panic_without_native_operations() {
         let mut coordinator = Coordinator {
+            private_user: None,
             identities: Vec::new(),
             probes: Vec::new(),
             cleaned: false,

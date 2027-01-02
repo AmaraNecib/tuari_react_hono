@@ -1570,6 +1570,9 @@ fn resolve_legacy_tuari_dir(app: &AppHandle) -> Result<Option<PathBuf>, String> 
     }
 }
 
+#[cfg(all(test, unix))]
+mod unix_flock_diagnostics;
+
 #[cfg(test)]
 fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
     let runtime_dir = data_dir.join("runtime");
@@ -1593,6 +1596,9 @@ fn acquire_portable_instance_lock(data_dir: &Path) -> Result<File, String> {
         const LOCK_EX: i32 = 2;
         const LOCK_NB: i32 = 4;
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "TUARI_TEST_FLOCK_FAILURE category={} errno_present={} errno={}", unix_flock_diagnostics::category(errno), errno.is_some(), errno.unwrap_or(0));
             return Err(
                 "This Portable data folder is already open in another process.".to_string(),
             );

@@ -149,32 +149,59 @@ test('diagnostic stages are first ordinary matrix only and snapshot precedes fai
   for (const stage of [1, 2, 3, 4, 5, 6]) assert.ok(source.includes(`probe_status::mark(&mut diagnostic_status, ${stage})`));
 });
 
-test('first ordinary launch diagnoses the explicit desktop without shared-object mutation', () => {
+test('private USER launch retains exact owned handles and release never claims namespace absence', () => {
+  const objects = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_private_user_objects.rs', import.meta.url), 'utf8');
   const query = readFileSync(new URL('../apps/desktop/src-tauri/src/portable_desktop_prerequisite.rs', import.meta.url), 'utf8');
-  assert.match(source, /desktop_prerequisite::inspect\(identity, EXPLICIT_DESKTOP\)\?/);
-  assert.match(source, /let desktop = wide\(EXPLICIT_DESKTOP\)/);
-  const launch = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
-  assert.ok(launch.indexOf('desktop_prerequisite::inspect') < launch.indexOf('CreateProcessWithTokenW('));
-  for (const api of ['GetProcessWindowStation', 'OpenWindowStationW', 'OpenDesktopW', 'GetUserObjectSecurity', 'GetUserObjectInformationW', 'DuplicateTokenEx', 'TokenImpersonation', 'AccessCheck', 'CloseDesktop', 'CloseWindowStation']) assert.ok(query.includes(api));
-  assert.match(query, /require_name\(current, "WinSta0", NameStage::CurrentStation\)\?/);
-  assert.match(query, /require_name\(station.raw, "WinSta0", NameStage::OpenedStation\)\?/);
-  assert.match(query, /require_name\(desktop.raw, "Default", NameStage::OpenedDesktop\)\?/);
-  assert.match(query, /CAPABILITY_DESKTOP_NAME_QUERY stage=\{\} class=2 callphase=1/);
-  assert.match(query, /required.min\(257\)/);
-  assert.match(query, /let native = if !returned/);
-  assert.match(query, /fn name_query_validator_preserves_api_failure_and_never_uses_stale_structural_error/);
-  assert.match(query, /validate_name_query\(/);
-  assert.match(query, /OpenWindowStationW\(\s*wide\("WinSta0"\).as_ptr\(\),\s*0,\s*READ_CONTROL \| STATION_READ_ATTRIBUTES/);
-  assert.match(query, /const STATION_READ_ATTRIBUTES: u32 = 0x0002/);
-  assert.match(query, /discretionary_only=true/);
-  assert.match(query, /fn discretionary_decision_distinguishes_query_failure_partial_denial_and_allowed/);
-  assert.doesNotMatch(query, /SetUserObjectSecurity|SetProcessWindowStation|SetThreadDesktop|CreateWindowStation|CreateDesktop|ImpersonateLoggedOnUser|AdjustTokenPrivileges/);
+  for (const api of ['CreateWindowStationW', 'CREATE_ONLY', 'CreateDesktopW', 'GetProcessWindowStation', 'GetThreadDesktop', 'SetProcessWindowStation', 'SetThreadDesktop', 'CloseDesktop', 'CloseWindowStation']) assert.ok(objects.includes(api));
+  assert.doesNotMatch(objects, /EnumWindowStations|EnumDesktops|OpenWindowStation|OpenDesktop|SetUserObjectSecurity|SwitchDesktop|ALL_APPLICATION_PACKAGES|;;;AC|Everyone/);
+  assert.match(objects, /validate_grants/);
+  assert.match(objects, /validate_visibility/);
+  assert.match(objects, /owned_user_handles_released=true namespace_absence=not_proven/);
+  assert.match(source, /\.launch\(\)\?\s*\.to_vec\(\)/);
+  assert.match(source, /TokenAppContainerSid/);
+  assert.match(source, /actual child package identity mismatch/);
+  assert.match(query, /inspect_retained/);
+  assert.doesNotMatch(query, /OpenDesktopW|OpenWindowStationW|GetProcessWindowStation/);
+  assert.match(lifecycle, /private_user = Some/);
+  const cleanup = lifecycle.slice(lifecycle.indexOf('pub(super) fn cleanup'));
+  assert.ok(cleanup.indexOf('objects.release(true)') < cleanup.indexOf('for (slot, identity)'));
+  assert.ok(cleanup.indexOf('self.probes.clear()') < cleanup.indexOf('objects.release(true)'));
+  assert.match(objects, /fn release_requires_reap_restoration_and_exact_order_with_retry_progress/);
+  assert.match(objects, /fn partial_collision_panic_and_restore_failure_keep_owned_state/);
+  assert.match(objects, /fn exact_descriptor_and_visibility_reject_broad_or_changed_grants/);
+  assert.match(objects, /use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;/);
   const cargo = readFileSync(new URL('../apps/desktop/src-tauri/Cargo.toml', import.meta.url), 'utf8');
-  assert.match(cargo, /"Win32_System_StationsAndDesktops"/);
+  assert.match(cargo, /"Win32_Graphics_Gdi"/);
+});
+
+test('kernel probe uses the original test image while retaining the synthetic working directory', () => {
+  assert.match(source, /let exe = std::env::current_exe\(\).map_err/);
+  assert.doesNotMatch(source, /kernel-probe\.exe|copy synthetic probe image|std::fs::copy\(/);
+  const launch = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(launch, /CreateProcessWithTokenW\(\s*source_token.as_raw_handle\(\),\s*0,\s*wide\(exe\).as_ptr\(\)/);
+  assert.match(launch, /environment.as_ptr\(\).cast\(\),\s*wide\(base\).as_ptr\(\)/);
+  assert.match(launch, /--exact \{CHILD\} --ignored --nocapture/);
+  assert.match(source, /run_probe\(coordinator, identity, capability, &exe, &base/);
+  assert.match(source, /image_context=original_test_binary/);
+});
+
+test('single entry-exit control precedes matrix and makes no post-open claim', () => {
+  const child = source.slice(source.indexOf('fn capability_open_probe('));
+  const branch = child.indexOf('Ok("entry-exit")');
+  assert.ok(branch > child.indexOf('panic!("probe opt-in missing")'));
+  assert.ok(branch < child.indexOf('probe_status::Writer::optional()'));
+  assert.ok(branch < child.indexOf('OpenProcessToken('));
+  assert.match(child.slice(branch, child.indexOf('probe_status::Writer::optional()')), /std::process::exit\(88\)/);
+  assert.equal((source.match(/deadline, "entry-exit"\)/g) ?? []).length, 1);
+  assert.ok(source.indexOf('deadline, "entry-exit")') < source.indexOf('for (identity, capability, allow)'));
+  assert.doesNotMatch(source, /Ok\("exit"\)|deadline, "exit"\)/);
+  const probe = source.slice(source.indexOf('fn run_probe('), source.indexOf('fn report_windows_version'));
+  assert.match(probe, /opted_in_entry=true owned_exit=88 post_open=not_proven/);
+  assert.ok(probe.indexOf('post_open=not_proven') < probe.indexOf('CAPABILITY_CASE'));
 });
 
 test('parent and child inspect actual primary token and standard AppContainer identity', () => {
-  for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer']) assert.ok(source.includes(symbol));
+  for (const symbol of ['TokenUser', 'TokenType', 'TokenGroups', 'TokenCapabilities', 'TokenIsAppContainer', 'TokenAppContainerSid']) assert.ok(source.includes(symbol));
   assert.match(source, /probe capability identity or flags/);
   assert.match(source, /probe has administrator group/);
   assert.match(source, /SECURITY_CAPABILITIES/);
@@ -184,7 +211,7 @@ test('parent and child inspect actual primary token and standard AppContainer id
   assert.doesNotMatch(source, /TokenIsLessPrivilegedAppContainer|lpac=false|unexpected LPAC mode/);
   assert.doesNotMatch(launcher, /lpac=false|lpac-not-tested/);
   assert.match(source, /std::process::exit\(77\)/);
-  assert.match(source, /exit != if behavior == "exit" \{ 88 \} else \{ 77 \}/);
+  assert.match(source, /exit != if behavior == "entry-exit" \{ 88 \} else \{ 77 \}/);
   assert.match(source, /CAPABILITY_WINDOWS_KERNEL_FILE_VERSION/);
 });
 

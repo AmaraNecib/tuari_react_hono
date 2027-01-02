@@ -27,6 +27,19 @@ test('normal shutdown arrival timing shares the original deadline and never wait
   assert.match(timing, /ErrorKind::BrokenPipe/);
 });
 
+test('Unix test flock errors preserve policy and reveal only errno category and identity equality', () => {
+  const lib = readFileSync(new URL('../apps/desktop/src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const classify = readFileSync(new URL('../apps/desktop/src-tauri/src/unix_flock_diagnostics.rs', import.meta.url), 'utf8');
+  const lock = lib.slice(lib.indexOf('fn acquire_portable_instance_lock'), lib.indexOf('fn resolve_private_runtime_dir'));
+  assert.match(lock, /let errno = std::io::Error::last_os_error\(\).raw_os_error\(\)/);
+  assert.match(lock, /TUARI_TEST_FLOCK_FAILURE category=/);
+  assert.match(lock, /This Portable data folder is already open in another process/);
+  assert.doesNotMatch(lock, /LOCK_UN|sleep|retry/);
+  assert.match(classify, /value == libc::EWOULDBLOCK \|\| value == libc::EAGAIN/);
+  assert.match(classify, /fn actual_errno_classifier_distinguishes_contention_from_other_errors/);
+  assert.match(source, /TUARI_TEST_FLOCK_REACQUIRE identity_known=\{\} same_identity=\{\}/);
+});
+
 test('helper uses anonymous bounded stderr channel without filesystem marker machinery', () => {
   assert.doesNotMatch(helper, /MarkerCleanup|marker_identity|rename_marker|pending|create_new|remove_file|read_to_string|STARTED_FILE|MARKER_ID/);
   assert.match(helper, /UnixStream::pair\(\)/);

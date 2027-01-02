@@ -3,8 +3,7 @@ use super::*;
 #[path = "portable_aap_control.rs"]
 mod aap_control;
 #[path = "portable_desktop_prerequisite.rs"]
-mod desktop_prerequisite;
-const EXPLICIT_DESKTOP: &str = "winsta0\\default";
+pub(super) mod desktop_prerequisite;
 #[path = "portable_probe_status.rs"]
 mod probe_status;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -38,7 +37,7 @@ impl Drop for Sid {
         unsafe { FreeSid(self.0) };
     }
 }
-fn sid_text(sid: PSID) -> Result<String> {
+pub(super) fn sid_text(sid: PSID) -> Result<String> {
     let mut raw = std::ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
         return Err(failure("SID text"));
@@ -416,7 +415,7 @@ fn token_query_failure(
     );
     error
 }
-fn token_bytes(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>> {
+pub(super) fn token_bytes(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>> {
     let mut size = 0;
     unsafe { SetLastError(0) };
     let returned = unsafe {
@@ -446,7 +445,9 @@ fn token_bytes(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Ve
         )
     } != 0;
     let native = unsafe { GetLastError() };
-    let minimum = if class == TokenUser {
+    let minimum = if class == TokenAppContainerSid {
+        std::mem::size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32
+    } else if class == TokenUser {
         std::mem::size_of::<TOKEN_USER>() as u32
     } else if class == TokenIntegrityLevel {
         std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32
@@ -484,6 +485,7 @@ fn inspect_probe_token(
     user: PSID,
     sandbox: bool,
     capability: Option<PSID>,
+    expected_package: Option<PSID>,
 ) -> Result<()> {
     super::privileges::require_probe_privileges_disabled(token)?;
     let actual = token_bytes(token, TokenUser)?;
@@ -500,6 +502,28 @@ fn inspect_probe_token(
             operation: "probe token flags mismatch",
             native: 0,
         });
+    }
+    if sandbox {
+        let package = token_bytes(token, TokenAppContainerSid)?;
+        let actual_package = unsafe {
+            (*package.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        };
+        if actual_package.is_null()
+            || unsafe {
+                EqualSid(
+                    actual_package,
+                    expected_package.ok_or(Failure {
+                        operation: "owned package expectation missing",
+                        native: 0,
+                    })?,
+                )
+            } == 0
+        {
+            return Err(Failure {
+                operation: "actual child package identity mismatch",
+                native: 0,
+            });
+        }
     }
     // Owner-approved claim: public AppContainer launch plus observed AAP access.
     // No supported LPAC flag query is established; do not fabricate that result.
@@ -851,7 +875,14 @@ fn run_probe(
     let context = (identity_index as u32) * 2 + u32::from(capability.is_some());
     let identity = &coordinator.identities[identity_index];
     if identity_index == 0 && capability.is_none() && behavior == "matrix" {
-        desktop_prerequisite::inspect(identity, EXPLICIT_DESKTOP)?;
+        coordinator
+            .private_user
+            .as_ref()
+            .ok_or(Failure {
+                operation: "private USER objects unavailable",
+                native: 0,
+            })?
+            .preflight(identity)?;
     }
     let mut diagnostic_status =
         if identity_index == 0 && capability.is_none() && behavior == "matrix" {
@@ -900,7 +931,15 @@ fn run_probe(
     let mut startup = STARTUPINFOEXW::default();
     // Explicit desktop prevents WithToken from automatically granting the user
     // inherited desktop/window-station ACLs. Missing existing access is failure.
-    let desktop = wide(EXPLICIT_DESKTOP);
+    let desktop = coordinator
+        .private_user
+        .as_ref()
+        .ok_or(Failure {
+            operation: "private USER launch missing",
+            native: 0,
+        })?
+        .launch()?
+        .to_vec();
     startup.StartupInfo.lpDesktop = desktop.as_ptr().cast_mut();
     startup.StartupInfo.cb = if attrs.is_some() {
         std::mem::size_of::<STARTUPINFOEXW>()
@@ -954,6 +993,21 @@ fn run_probe(
             ready.path.to_string_lossy().into_owned(),
         );
         variables.insert("TUARI_CAPABILITY_READY_NONCE", ready.nonce.clone());
+    }
+    if capability.is_some() {
+        variables.insert(
+            "TUARI_CAPABILITY_PACKAGE",
+            sid_text(
+                coordinator
+                    .private_user
+                    .as_ref()
+                    .ok_or(Failure {
+                        operation: "private USER package missing",
+                        native: 0,
+                    })?
+                    .package(identity_index)?,
+            )?,
+        );
     }
     if let Some(value) = capability {
         variables.insert(
@@ -1032,6 +1086,20 @@ fn run_probe(
         coordinator.identities[identity_index].sid_ptr(),
         capability.is_some(),
         capability.map(|value| value.as_ptr().cast_mut().cast()),
+        if capability.is_some() {
+            Some(
+                coordinator
+                    .private_user
+                    .as_ref()
+                    .ok_or(Failure {
+                        operation: "private USER expected package missing",
+                        native: 0,
+                    })?
+                    .package(identity_index)?,
+            )
+        } else {
+            None
+        },
     )?;
     probe_phase(4, context, probe_started);
     coordinator.resume_probe(index)?;
@@ -1114,11 +1182,17 @@ fn run_probe(
     }
     let exit = observed_exit;
     coordinator.probes[index].stop()?;
-    if exit != if behavior == "exit" { 88 } else { 77 } {
+    if exit != if behavior == "entry-exit" { 88 } else { 77 } {
         return Err(Failure {
             operation: "probe kernel assertion or initialization failed",
             native: exit,
         });
+    }
+    if behavior == "entry-exit" {
+        eprintln!(
+            "CAPABILITY_ENTRY_CONTROL opted_in_entry=true owned_exit=88 post_open=not_proven"
+        );
+        return Ok(());
     }
     eprintln!("CAPABILITY_CASE user_match=true nonadmin=true appcontainer={} lpac_flag=not_queried installed_lpac=not_tested capability_match={} target_allowed={} control_pass=true", capability.is_some(), capability.is_some(), target_allow);
     if identity_index == 0 {
@@ -1248,6 +1322,13 @@ fn capability_open_probe() {
     if !hosted_opt_in() || std::env::var("TUARI_CAPABILITY_PROBE").as_deref() != Ok("1") {
         panic!("probe opt-in missing");
     }
+    // This one existing control proves entry only, before diagnostic or file work.
+    if matches!(
+        std::env::var("TUARI_CAPABILITY_BEHAVIOR").as_deref(),
+        Ok("entry-exit")
+    ) {
+        std::process::exit(88);
+    }
     let mut diagnostic_status = probe_status::Writer::optional();
     probe_status::mark(&mut diagnostic_status, 1);
     let result = (|| -> Result<()> {
@@ -1293,7 +1374,26 @@ fn capability_open_probe() {
         } else {
             None
         };
-        inspect_probe_token(&token, user, sandbox, sandbox.then_some(cap))?;
+        let mut package = std::ptr::null_mut();
+        let _package = if sandbox {
+            let expected = std::env::var("TUARI_CAPABILITY_PACKAGE").map_err(|_| Failure {
+                operation: "probe owned package expected",
+                native: 0,
+            })?;
+            if unsafe { ConvertStringSidToSidW(wide(expected).as_ptr(), &mut package) } == 0 {
+                return Err(failure("probe owned package encoding"));
+            }
+            Some(Local(package))
+        } else {
+            None
+        };
+        inspect_probe_token(
+            &token,
+            user,
+            sandbox,
+            sandbox.then_some(cap),
+            sandbox.then_some(package),
+        )?;
         probe_status::mark(&mut diagnostic_status, 2);
         let control =
             PathBuf::from(std::env::var_os("TUARI_CAPABILITY_CONTROL").ok_or(Failure {
@@ -1346,7 +1446,6 @@ fn capability_open_probe() {
             probe_status::mark(&mut diagnostic_status, 6);
             std::process::exit(77)
         }
-        Ok("exit") => std::process::exit(88),
         Ok("timeout") => {
             signal_post_open_readiness().expect("post-open owned-child readiness");
             loop {
@@ -1391,8 +1490,10 @@ fn required_capability_kernel_proof() {
         let wrong_text = sid_text(wrong.as_ptr().cast_mut().cast())?;
         std::fs::create_dir(&base).map_err(|_| Failure { operation: "exclusive synthetic fixture", native: 0 })?;
         install_sd(&base, &format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;{foreign})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;{cap})(A;OICI;GRGX;;;{wrong_text})"))?;
-        let exe = base.join("kernel-probe.exe");
-        std::fs::copy(std::env::current_exe().map_err(|_| Failure { operation: "probe image source", native: 0 })?, &exe).map_err(|_| Failure { operation: "copy synthetic probe image", native: 0 })?;
+        // Preserve the built test image's dependency search context. Synthetic
+        // working directory and all control/target paths remain unchanged.
+        let exe = std::env::current_exe().map_err(|_| Failure { operation: "probe image source", native: 0 })?;
+        let _ = writeln!(std::io::stderr(), "CAPABILITY_PROBE_IMAGE image_context=original_test_binary");
         let control = base.join("control.txt");
         std::fs::write(&control, b"independent sandbox positive control").map_err(|_| Failure { operation: "control fixture", native: 0 })?;
         install_sd(&control, &format!("D:P(A;;FA;;;{owner})(A;;FA;;;{foreign})(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001301bf;;;{cap})(A;;0x001301bf;;;{wrong_text})"))?;
@@ -1409,14 +1510,16 @@ fn required_capability_kernel_proof() {
             Ok((directory, require_inherited_child(&private.join("child.txt"), coordinator.identities[0].sid_ptr(), exact.as_ptr().cast_mut().cast())?))
         })?;
         let aap = as_identity(&coordinator.identities[0], || aap_control::Controls::create(&base, coordinator.identities[0].sid_ptr()))?;
+        // Reuse the single controlled-exit process as an entry-only oracle.
+        // No post-open completion is inferred; all matrix controls remain below.
+        run_probe(coordinator, 0, None, &exe, &base, true, deadline, "entry-exit")?;
         // Both owner-context and foreign-context processes use actual primary tokens.
         for (identity, capability, allow) in [(0, None, true), (1, None, false),
             (0, Some(exact.as_slice()), true), (1, Some(exact.as_slice()), false), (0, Some(wrong.as_slice()), false)] {
             run_probe(coordinator, identity, capability, &exe, &base, allow, deadline, "matrix")?;
         }
-        // Separate lifecycle oracles: exact controlled unexpected exit and a
-        // bounded live process timeout. Neither substitutes for the five opens.
-        run_probe(coordinator, 0, None, &exe, &base, true, deadline, "exit")?;
+        // The live timeout still requires its original post-open readiness.
+        // Entry-only exit above does not substitute for any of the five opens.
         run_probe(coordinator, 0, None, &exe, &base, true, deadline, "timeout")?;
         as_identity(&coordinator.identities[0], || {
             if descriptor(&private)? != directory_sd || descriptor(&private.join("child.txt"))? != file_sd
@@ -1440,10 +1543,10 @@ fn required_capability_kernel_proof() {
         );
     }
     // Remaining known synthetic files, no recursion or profile traversal.
-    for name in ["kernel-probe.exe", "control.txt"] {
+    for name in ["control.txt"] {
         std::fs::remove_file(base.join(name)).expect("exact fixture cleanup");
     }
     std::fs::remove_dir(&base).expect("empty fixture cleanup");
     assert!(coordinator.cleaned, "cleanup must precede success");
-    println!("CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned aap-read-observed lpac_flag=not_queried installed_lpac=not_tested");
+    println!("CAPABILITY_KERNEL_APPCONTAINER_COMPLETE own-ordinary own-capability foreign-ordinary-denied foreign-same-capability-denied wrong-capability-denied controls-preserved profiles-accounts-cleaned owned_user_handles_released=true namespace_absence=not_proven aap-read-observed lpac_flag=not_queried installed_lpac=not_tested");
 }
