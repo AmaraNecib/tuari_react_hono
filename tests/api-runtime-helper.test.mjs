@@ -20,6 +20,11 @@ test('normal shutdown arrival timing shares the original deadline and never wait
   assert.match(timing, /const LIMIT: usize = 512/);
   assert.match(timing, /receiver.try_iter\(\).take\(PHASES.len\(\)\)/);
   assert.match(timing, /fn actual_parser_bounds_split_duplicate_unknown_and_oversized_phase_lines/);
+  assert.match(timing, /snapshot_to\(&mut std::io::stderr\(\), receiver, spawn, ready\)/);
+  assert.match(timing, /let _ = writeln!/);
+  assert.doesNotMatch(timing, /eprintln!|\.lock\(/);
+  assert.match(timing, /fn broken_diagnostic_sink_does_not_unwind_or_bypass_next_owned_cleanup/);
+  assert.match(timing, /ErrorKind::BrokenPipe/);
 });
 
 test('helper uses anonymous bounded stderr channel without filesystem marker machinery', () => {
