@@ -1,55 +1,37 @@
-# V1 standalone snapshot verification design
+# V1 standalone snapshot verification
 
 ## Pinned work
 
 - Worktree: `D:/worktrees/tuari_react_hono/t3-8518f6b5-0cf2bde5509210ec`
 - Base: `3509905179b58522e506c41da85103213e0ad34c`
-- Starting HEAD: `581cefacd2645fd8cd4059992d0489e9a6e6ff7b`
+- Starting HEAD: `da7ba1951c76a55bc40b4b37091df80454d6cd3f`
 - Verification mode: `focused-local / CI-final-pending`
-- Review tier: high assurance. The verifier reads backup databases and attachments, and its central contract is that verification never changes the source or creates a restore destination.
-- Reachable failure: opening a supplied snapshot with the normal database factory can change journal mode and create SQLite sidecars. The existing restore helper also writes a destination database and assigns new workspace lineage.
+- Review tier: high assurance. The verifier reads backup databases and attachments. Its primary contract is that verification never changes the source or creates a restore destination.
+- Reachable failure: opening a supplied snapshot with the normal factory changes journal mode and may create SQLite sidecars. The existing restore helper writes a destination database and assigns new workspace lineage.
 
-## Domain terms and existing behavior
+## Design and implementation
 
-A **snapshot** is a directory containing `snapshot.json`, `tuari.sqlite`, and optionally `attachments/`. The marker is format 1 and already defines `app`, `format`, `schemaVersion`, `databaseFile`, `encrypted`, `takenAt`, optional `lineageId`, and optional attachment-copy metadata. Backup discovery treats this marker plus a non-empty database as a usable snapshot. For plain databases it also checks the SQLite header. It does not run SQLite integrity or validate attachment content.
+A snapshot is a directory containing `snapshot.json`, `tuari.sqlite`, and optionally `attachments/`. Marker format 1 and its parser remain the source of truth. The verifier reuses the existing parser and attachment verifier. It does not touch restore code, assign lineage, add an RPC, or alter the backup format.
 
-A **verify-only operation** reports what it actually checked. It does not restore a workspace, assign lineage, change any source path, or claim that marker metadata alone verifies encrypted content. `restoreStandaloneSnapshot` remains the existing write-and-assign operation and is outside this change's behavior.
+`verifyStandaloneSnapshot(snapshotPath, databaseKey?, openDatabase?, signal?)` is the internal seam. The optional database opener lets synthetic tests use the actual installed plain or cipher binding without changing the production factory. Production defaults to `createDatabaseConnection` and gives it only a private database copy. The CLI is a separate adapter and reads encryption material only through the existing `APP_DB_KEY` mechanism.
 
-## Intended module and interface
+Before opening SQLite, the verifier enumerates an allowlisted snapshot tree, rejects symlinks, unexpected entries, non-regular or hardlinked files, directory trees above 4,096 entries or depth 64, and inputs above 2,048 files or 256 MiB total. It copies with exclusive file creation into an invocation-owned `mkdtemp` root. It compares source file identity and metadata before/after and hashes source bytes against the copied bytes. The database and attachment checks run against the copy. The verifier removes only the temporary root it created. It has no restore destination argument.
 
-Add `verifyStandaloneSnapshot(snapshotPath, databaseKey?)` in `apps/api/src/modules/backup/verify-standalone-snapshot.ts`. Return a bounded result that distinguishes `verified` from `content-unverified-key-required`; include only checks performed and attachment count. Fail closed for malformed marker, invalid database, integrity failure, attachment mismatch, unsupported schema version, unsafe path/file layout, or exceeded input bounds.
+For encrypted snapshots without a key, the result is `content-unverified-key-required`; it does not open the database or report a pass. For opened snapshots, it checks SQLite `integrity_check`, exact agreement between marker `schemaVersion` and `PRAGMA user_version`, and all referenced attachment sizes/hashes through `verifyRestoredAttachments`. The result says application schema compatibility was not checked. It does not claim complete application-schema verification.
 
-Add a separate CLI entry point with `--help`, explicit verify-only wording, and exit code 0 only for fully verified content. Preserve the established `APP_DB_KEY` input path; do not add a key argument, environment variable, or output that reveals key material. Missing key on an encrypted snapshot must exit nonzero with a key-required/content-unverified message.
+The source producer uses `VACUUM INTO`, so ordinary output is a standalone database. The verifier nevertheless rejects unexpected WAL/SHM/journal entries. The existing read-only-WAL lesson applies to live databases; the verifier instead reads a copied snapshot. File identity and byte checks detect ordinary changes during verification. They do not provide race-free descriptor-relative traversal against a hostile concurrent writer on Windows. No such claim is made. Cancellation is checked between filesystem operations and before synchronous SQLite checks; it cannot interrupt a synchronous SQLite pragma already running.
 
-Reuse `verifyRestoredAttachments` after passing a read-only storage adapter over the verifier's private copy. Reuse the marker parser and constants from `backup.service.ts` through a narrow export rather than copying format rules. Compare the marker's schema version with `PRAGMA user_version`; do not open an unknown version as verified. This is an exact version comparison, not a claim that the entire application schema is compatible.
+## Tests and evidence
 
-## Read-only plan
+The focused test file uses real SQLite bindings through an ignored Vitest config with explicit aliases into the existing tool library. The cipher tests use the shared `SQLCIPHER_CONFIG_PRAGMAS` and `escapeSqliteString` exports. The production factory's dynamic `createRequire` default is not exercised in this isolated worktree because its dependency tree is intentionally absent; that default path remains CI-only here.
 
-The normal `createDatabaseConnection` factory is not suitable for the source snapshot. It creates the parent directory, opens a default writable database handle, applies key pragmas, and sets `journal_mode = WAL` unless configured to preserve it. There is no read-only or `fileMustExist` option in its interface. The existing restore path also copies to a user-selected destination and calls `assignIndependentWorkspaceLineage`.
+Covered cases: plaintext integrity and source byte/metadata preservation; encrypted correct, wrong, and missing key; invalid/missing marker or database; corrupt database; schema-version mismatch; missing, mismatched, and escaping attachment references; unexpected sidecar; oversized snapshot; hardlinked file; symlink rejection where fixture creation is permitted; pre-aborted cancellation; and temporary-root cleanup after completed verification. The separate CLI `--help` attempt was blocked because this worktree has no `zod` install for direct `tsx` resolution. Vitest aliases cover tests only and do not change CLI runtime resolution.
 
-Use a private, exclusively created temporary root and copy only an allowlisted snapshot tree into it. Before copying, enumerate with `lstat`; reject symlinks/reparse points, non-regular files, hardlinked files where link count is available, unexpected paths, and path escapes. Enforce a documented maximum file count and total byte count before copying. Create every destination with exclusive creation. Open only the private database copy through the existing key-aware factory, run SQLite `integrity_check`, compare `user_version`, and verify all referenced attachments against the copied attachment tree. Remove only the temporary root created by this invocation. Never recurse-delete a path derived from snapshot contents.
+Installed bindings were hashed before loading. `better-sqlite3@12.6.2` plain binary hash was `f83faac0db0c2737b259073402d83e05eafdde7ff046582ecee280a66056586e`. `better-sqlite3-multiple-ciphers@13.0.3` cipher binary hash was `d4f29082cde7efd5c1e85e794ba532efeef4f2f968c58cc54fe97c2095270262`. Their lock integrity values identify the pinned packages, but no claim is made that an installed file was checked against a tarball receipt. Node was `v22.14.0`, module ABI `127`, N-API `10`.
 
-The source snapshot can change between enumeration and copy. Compare its file names, size, identity and metadata before and after the operation; reject any difference. A content digest over each copied source file can strengthen this check, but cannot provide race-free directory traversal on platforms without descriptor-relative APIs. The implementation must state this limit and must not claim protection against a hostile concurrent writer unless the platform adapter provides it.
+## Architecture and wisdom
 
-The snapshot producer uses `VACUUM INTO`, which creates a consistent standalone database even when the live database uses WAL. Verification must still reject unexpected `-wal`, `-shm`, or journal files rather than assuming that every input came from the producer. The known wisdom lesson says a read-only open of a live WAL database can hide uncheckpointed data. The private-copy approach avoids reading a live database, but sidecar handling still needs explicit tests.
+The verifier owns marker admission, bounded private-copy lifecycle, integrity checking, attachment checks and cleanup behind one function. The test opener is a narrow internal dependency, not a production factory override. Deleting the verifier removes verify-only behavior without changing restore semantics. No public interface or persistence seam moved.
 
-## Test seams and cases
-
-The public seam is the verifier function and separate CLI. Tests should use synthetic snapshots and the real installed SQLite binding, not mock the database checks. Capture source file names, bytes, size, mtime and inode/file identity before and after each run.
-
-Required cases: valid plain snapshot; corrupt and truncated database; missing, malformed and wrong-format marker; missing database; valid encrypted snapshot with correct, wrong and missing key when the installed SQLCipher binding supports it; missing attachment; size and SHA-256 mismatch; symlink/hardlink/path escape; unexpected sidecar; unsupported schema version; input count/byte limit; cancellation if the chosen implementation supports cancellation. Assert no destination or lineage write exists and no temporary artifact owned by the verifier remains.
-
-## Current blocker
-
-The checkout has no `node_modules/.bin/tsx`, no Vitest binary, no API-local Vitest binary, and no `better-sqlite3` or `better-sqlite3-multiple-ciphers` package directory. The repository explicitly prohibits package-manager commands that might hydrate dependencies. The required synthetic SQLite red-first tests therefore cannot execute here, and the runtime behavior of the proposed private-copy path cannot be checked against either installed native binding.
-
-I did not add unexecutable implementation or tests. With this recovery/filesystem/crypto contract, an unchecked copy/open/delete implementation would be an unsafe claim of source non-mutation. Resume when the parent supplies an already-installed compatible binding and test runner in this worktree, or approves a narrowly specified platform-safe copy primitive that can be verified without dependency hydration. No public contract, backup format, restore semantics, or production data needs to change.
-
-## Architecture notes
-
-The verifier should own marker admission, bounded private-copy lifecycle, SQLite integrity and attachment checks behind one small function interface. The CLI is an adapter. No interface or restore behavior moved in this blocked attempt. Deleting the verifier should remove the verify-only behavior; it must not force changes into the existing restore module.
-
-## Wisdom
-
-- Applied: `testing/read-only-better-sqlite3-hides-wal-mode-data.md`. Its live-WAL warning rules out treating a read-only file handle as proof of a complete database.
-- Excluded: no other task-scoped backup or filesystem lesson matched the source inspected in this attempt.
+- Applied: `testing/read-only-better-sqlite3-hides-wal-mode-data.md`. A read-only handle on a live WAL database can hide uncheckpointed records; this implementation checks a private copy of a standalone snapshot instead.
+- Excluded: no other task-scoped backup or filesystem lesson matched the source inspected.
