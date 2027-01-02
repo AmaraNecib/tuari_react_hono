@@ -929,9 +929,23 @@ mod tests {
             "the owned helper child must be waited on"
         );
         assert!(crate::acquire_portable_instance_lock(&root).is_err());
+        #[cfg(unix)]
+        let original_lock_identity = {
+            use std::os::unix::fs::MetadataExt;
+            guard.lock.as_ref().and_then(|file| file.metadata().ok()).map(|metadata| (metadata.dev(), metadata.ino()))
+        };
         drop(guard);
-        let reacquired = crate::acquire_portable_instance_lock(&root)
-            .expect("the root lock is released after child cleanup");
+        let reacquired = crate::acquire_portable_instance_lock(&root).unwrap_or_else(|error| {
+            #[cfg(unix)] {
+                use std::os::unix::fs::MetadataExt;
+                let observed = std::fs::symlink_metadata(root.join("runtime/portable-instance.lock")).ok()
+                    .filter(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+                    .map(|metadata| (metadata.dev(), metadata.ino()));
+                let identity_known = original_lock_identity.is_some() && observed.is_some();
+                let _ = writeln!(std::io::stderr(), "TUARI_TEST_FLOCK_REACQUIRE identity_known={} same_identity={}", identity_known, identity_known && original_lock_identity == observed);
+            }
+            panic!("the root lock is released after child cleanup: {}", error);
+        });
         drop(reacquired);
         std::fs::remove_dir_all(root).unwrap();
     }
