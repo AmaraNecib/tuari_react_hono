@@ -6,7 +6,7 @@ vi.mock("@/lib/toast", () => ({ showErrorToast: bridge.error }))
 vi.mock("@/lib/runtime-bridge", () => ({ getRecentDiagnosticEvents: bridge.load, exportSupportBundle: bridge.save }))
 vi.mock("react-i18next", async () => {
   const { ar } = await import("@/i18n/resources/ar")
-  const t = (key: string) => key.startsWith("settings.diagnostics.values.") ? key.split(".").reduce<unknown>((node, part) => node && typeof node === "object" ? Reflect.get(node, part) : undefined, ar.translation) ?? key : key
+  const t = (key: string) => key.startsWith("settings.diagnostics.values.") || key.startsWith("settings.diagnostics.exportPreview.") ? key.split(".").reduce<unknown>((node, part) => node && typeof node === "object" ? Reflect.get(node, part) : undefined, ar.translation) ?? key : key
   return { useTranslation: () => ({ t, i18n: { language: "ar" } }) }
 })
 import { DiagnosticsSettings } from "./diagnostics-settings"
@@ -35,10 +35,14 @@ describe("Diagnostics settings", () => {
     bridge.load.mockResolvedValue({ events: [{ occurredAt: "2026-01-01T12:00:00Z", level: "error", category: "ui", errorId: 12, message: "PRIVATE_SENTINEL" }], status: { enabled: true, initialized: true, bufferedEventCount: 1, droppedEventCount: 0 } })
     render(<DiagnosticsSettings />)
     await screen.findByText("TUARI-0000000C")
-    expect(screen.getByRole("heading", { name: "settings.diagnostics.exportPreview.title" })).toBeTruthy()
-    expect(screen.getByRole("group", { name: "settings.diagnostics.exportPreview.title" })).toBeTruthy()
-    expect(screen.getByRole("list", { name: "settings.diagnostics.exportPreview.includedTitle" })).toBeTruthy()
-    expect(screen.getByRole("list", { name: "settings.diagnostics.exportPreview.excludedTitle" })).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "محتويات حزمة الدعم" })).toBeTruthy()
+    expect(screen.getByRole("group", { name: "محتويات حزمة الدعم" })).toBeTruthy()
+    expect(screen.getByRole("list", { name: "الحقول المضمّنة" })).toBeTruthy()
+    expect(screen.getByRole("list", { name: "غير مضمّن" })).toBeTruthy()
+    expect(screen.getByText("بيانات الحدث: إصدار المخطط والوقت والخطورة والمصدر والفئة والعدد ورمز خطأ رقمي اختياري.")).toBeTruthy()
+    expect(screen.getByText("البيان: إصدار المخطط والمنتج وإصدار التطبيق ونظام التشغيل والبناء وأوقات الإنشاء والأحداث وعدد الأحداث ومقاطع السجل ونوع الإسقاط واكتماله.")).toBeTruthy()
+    expect(screen.getByText("كلمات المرور ومفاتيح التشفير أو الوصول.")).toBeTruthy()
+    expect(screen.getByText("محتوى قاعدة البيانات والسجلات المالية.")).toBeTruthy()
     expect(screen.queryByText("PRIVATE_SENTINEL")).toBeNull()
     expect(bridge.save).not.toHaveBeenCalled()
   })
