@@ -200,6 +200,14 @@ async function bootstrapUser(run: Running, name: string, phone: string) {
 }
 
 describe("normal API entry", { timeout: 60_000 }, () => {
+  it("installed entry reaches normal health with closed stdin and emits no retired Portable announcement", async () => {
+    const run = await launch(workspace());
+    run.child.stdin?.end();
+    await ready(run);
+    expect(run.output()).toContain("API listening on http://");
+    expect(run.output()).not.toContain("TUARI_PORTABLE_BOUND_PORT=");
+    await stop(run);
+  });
   it("keeps durable bootstrap users isolated between Portable roots and across restart", async () => {
     const firstDirectory = workspace();
     const secondDirectory = workspace();
