@@ -70,7 +70,10 @@ it("runs the CLI help and hides sentinel paths at the process boundary", () => {
   db.close();
   const failed = spawnSync(process.execPath, [tsxCli, cliPath, snapshot], { cwd: apiRoot, encoding: "utf8", env, timeout: 30_000 });
   expect(failed.status).toBe(1);
-  expect(failed.stderr).toContain("Snapshot verification failed.");
+  const expectedFailure = process.platform === "linux"
+    ? "Snapshot verification failed. No restore was created. Check the snapshot and retry."
+    : "Snapshot verification is unsupported on this platform. No restore was created.";
+  expect(failed.stderr.trim()).toBe(expectedFailure);
   expect(`${failed.stdout}\n${failed.stderr}`).not.toContain(sentinel);
   expect(`${failed.stdout}\n${failed.stderr}`).not.toContain("ENOENT");
 });
